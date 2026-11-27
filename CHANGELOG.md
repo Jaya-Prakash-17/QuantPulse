@@ -6,7 +6,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 5 — Look-ahead-free MTF Backtester, effective-dated April 2026 Indian Cost Engine, 12-Metric P&L Audit, seeded 10,000-run Monte Carlo, and `POST /api/v1/backtest/run`.)*
+- *(Next: Phase 6 — Paper fill simulator, SQLite trade journal w/ `-1` behavioral penalty, formula-injection-safe 4-sheet `.xlsx` exporter, Groww CSV importer, and opt-in Desktop/Telegram alerts.)*
+
+## [0.6.0-phase5] - 2026-11-27
+### Added
+- **[Antigravity]** `backend/app/backtest/cost_engine.py`: Effective-dated `IndianCostEngine` reading `config/cost_schedules.yaml` (`effective_from: 2026-04-01`: Cash Delivery `0.10%` STT B&S, Cash Intraday `0.025%` sell STT, Equity Futures `0.05%` sell STT, Options V2 `0.15%` sell STT, NSE txn, SEBI, Stamp, 18% GST, optional DP, configurable slippage, Cost Drawer overrides, `BT-004`).
+- **[Antigravity]** `backend/app/backtest/metrics.py`: All 12 enumerated Sahil P&L Audit metrics (`compute_12_metric_audit`) + `compute_split_performance()` (`All | Long | Short`) with `ddof=1` sample SD, `scipy.stats.skew(bias=False)`, `Mean <= 0` CV guard (`"Negative Mean"`), and zero-denominator `None` guards (`BT-005`).
+- **[Antigravity]** `backend/app/backtest/monte_carlo.py`: Seeded 10,000-run vectorized NumPy Monte Carlo (`bootstrap` + `permutation`, `fixed_R` + `compounded_OBS`) reporting 5th–95th percentile equity bands, 95th/99th drawdown, and simulated empirical streak probabilities (`BT-006`).
+- **[Antigravity]** `backend/app/backtest/engine.py`: Look-ahead-free `BacktestEngine` enforcing conservative same-bar SL-before-Target, gap-through SL fills (`Open +/- slippage`), 2-lot replay with `Breakeven-Trailed Stop` & Pivotal ATR runner trailing, survivorship warnings, SHA-256 `data_hash`, and 4-tab TradingView payload (`BT-001`–`BT-003`).
+- **[Antigravity]** `backend/app/routers/backtest.py` & `backend/app/main.py`: FastAPI `POST /api/v1/backtest/run` executing backtest + Monte Carlo off the event loop (`ARCH-002`) and persisting frozen reproducibility records into SQLite `backtest_runs` (`BT-002`).
+- **[Antigravity]** `backend/tests/test_backtest_mc.py`: 8 Phase 5 gate tests verifying April 2026 costs, hand-calculated 12-metric audit + negative-mean guard, seeded 10k bootstrap & permutation Monte Carlo, same-bar SL-first + gap-through SL + 2-lot BE trail, and `POST /api/v1/backtest/run`.
+
+### Changed
+- **[Antigravity]** `backend/app/models/database.py`: Bound `_write_locks` via `WeakKeyDictionary` per running asyncio event loop so TestClient & multi-loop async callers never collide on `asyncio.Lock`.
+
+### Verified
+- **[Antigravity]** `.\.venv\Scripts\pytest.exe backend/tests/test_backtest_mc.py -v` → **8/8 passed** (3.07s); `.\.venv\Scripts\pytest.exe -v` → **94/94 passed** (5.31s); `.\.venv\Scripts\ruff.exe check backend` → **0 errors**; `.\.venv\Scripts\mypy.exe backend/app` → **0 issues (40 files)**.
 
 ## [0.5.0-phase4] - 2026-11-27
 ### Added

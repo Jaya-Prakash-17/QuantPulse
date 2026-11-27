@@ -1,0 +1,169 @@
+"""FastAPI Backtest Lab router (POST /api/v1/backtest/run).
+
+Runs CPU-bound MTF backtest + 10,000-run Monte Carlo off the asyncio event loop
+(ARCH-002), persists reproducibility metadata to SQLite backtest_runs (BT-002),
+and returns the TradingView-style 4-tab payload (BT-005).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import asdict
+from typing import Any, Literal
+
+import pandas as pd
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from backend.app.backtest.cost_engine import CostOverrides
+from backend.app.backtest.engine import BacktestEngine, BacktestReport
+from backend.app.models.database import write_session
+from backend.app.models.tables import BacktestRun
+from backend.app.storage.parquet_store import read_candles
+from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
+
+router = APIRouter(prefix="/api/v1/backtest", tags=["backtest"])
+
+
+class CostOverrideSchema(BaseModel):
+    stt_sell_pct: float | None = Field(default=None, ge=0.0, le=0.05)
+    stt_buy_pct: float | None = Field(default=None, ge=0.0, le=0.05)
+    brokerage_flat: float | None = Field(default=None, ge=0.0, le=500.0)
+    slippage_mode: Literal["ticks", "rupees", "percent"] | None = None
+    slippage_value: float | None = Field(default=None, ge=0.0, le=100.0)
+    include_dp_charges: bool | None = None
+
+
+class BacktestRunRequest(BaseModel):
+    symbol: str = Field(pattern=r"^[A-Za-z0-9._-]{1,50}$")
+    exchange: Literal["NSE", "BSE"] = "NSE"
+    segment: Literal["CASH", "FNO"] = "CASH"
+    strategy_key: str = Field(default="sahil_5param", pattern=r"^[a-z0-9_]{1,50}$")
+    style_profile: StyleProfile = StyleProfile.SWING_CORE
+    initial_capital: float = Field(default=1_000_000.0, gt=0.0)
+    tick_size: float = Field(default=0.05, gt=0.0)
+    lot_size: int = Field(default=1, ge=1)
+    directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
+    random_seed: int = Field(default=42, ge=0)
+    mc_runs: int = Field(default=10_000, ge=1_000, le=25_000)
+    mc_mode: Literal["bootstrap", "permutation"] = "bootstrap"
+    cost_overrides: CostOverrideSchema | None = None
+
+
+def _load_mtf_frames(
+    exchange: str, segment: str, symbol: str, style: StyleProfile
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    tf = STYLE_MATRIX[style]
+    exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
+    if exec_df.empty:
+        raise FileNotFoundError(
+            f"No historical {tf.exec_tf} candles found in Parquet lake for "
+            f"{exchange}/{segment}/{symbol}."
+        )
+    mom_df = (
+        exec_df
+        if tf.momentum_tf == tf.exec_tf
+        else read_candles(exchange, segment, tf.momentum_tf, symbol)
+    )
+    trend_df = (
+        mom_df
+        if tf.trend_tf == tf.momentum_tf
+        else read_candles(exchange, segment, tf.trend_tf, symbol)
+    )
+    if mom_df.empty:
+        mom_df = exec_df
+    if trend_df.empty:
+        trend_df = mom_df
+    return trend_df, mom_df, exec_df
+
+
+def _serialize_report(report: BacktestReport) -> dict[str, Any]:
+    return {
+        "overview": report.overview,
+        "performance_summary": {
+            k: asdict(v) for k, v in report.performance_summary.items()
+        },
+        "list_of_trades": [asdict(t) for t in report.list_of_trades],
+        "properties": report.properties,
+        "monte_carlo": asdict(report.monte_carlo),
+        "warnings": report.warnings,
+        "data_hash": report.data_hash,
+        "engine_version": report.engine_version,
+        "cost_schedule_version": report.cost_schedule_version,
+        "random_seed": report.random_seed,
+    }
+
+
+@router.post("/run")
+async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
+    """Run look-ahead-free MTF backtest + Monte Carlo and persist run metadata."""
+    try:
+        trend_df, mom_df, exec_df = await asyncio.to_thread(
+            _load_mtf_frames,
+            payload.exchange,
+            payload.segment,
+            payload.symbol,
+            payload.style_profile,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    overrides = (
+        CostOverrides(
+            stt_sell_pct=payload.cost_overrides.stt_sell_pct,
+            stt_buy_pct=payload.cost_overrides.stt_buy_pct,
+            brokerage_flat=payload.cost_overrides.brokerage_flat,
+            slippage_mode=payload.cost_overrides.slippage_mode,
+            slippage_value=payload.cost_overrides.slippage_value,
+            include_dp_charges=payload.cost_overrides.include_dp_charges,
+        )
+        if payload.cost_overrides is not None
+        else None
+    )
+
+    engine = BacktestEngine()
+    try:
+        report = await asyncio.to_thread(
+            engine.run,
+            symbol=payload.symbol,
+            segment=payload.segment,
+            exchange=payload.exchange,
+            strategy_key=payload.strategy_key,
+            style=payload.style_profile,
+            trend_df=trend_df,
+            momentum_df=mom_df,
+            exec_df=exec_df,
+            initial_capital=payload.initial_capital,
+            tick_size=payload.tick_size,
+            lot_size=payload.lot_size,
+            directions=tuple(payload.directions),
+            random_seed=payload.random_seed,
+            mc_runs=payload.mc_runs,
+            mc_mode=payload.mc_mode,
+            cost_overrides=overrides,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    serialized = _serialize_report(report)
+
+    async with write_session() as session:
+        session.add(
+            BacktestRun(
+                strategy_key=payload.strategy_key,
+                style_profile=payload.style_profile.value,
+                universe_name=payload.symbol,
+                start_date=str(report.properties["start_date"]),
+                end_date=str(report.properties["end_date"]),
+                data_hash=report.data_hash,
+                engine_version=report.engine_version,
+                cost_schedule_version=report.cost_schedule_version,
+                random_seed=report.random_seed,
+                properties_json=json.dumps(report.properties),
+                summary_metrics_json=json.dumps(serialized["performance_summary"]),
+                monte_carlo_json=json.dumps(serialized["monte_carlo"]),
+            )
+        )
+
+    return serialized

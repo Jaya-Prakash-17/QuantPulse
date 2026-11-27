@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -29,15 +30,17 @@ from backend.app.core.config import REPO_ROOT, settings
 
 logger = logging.getLogger(__name__)
 
-_write_lock: asyncio.Lock | None = None
+_write_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
 
 def _get_write_lock() -> asyncio.Lock:
-    """Lazily bind a module-level asyncio.Lock to the running event loop."""
-    global _write_lock
-    if _write_lock is None:
-        _write_lock = asyncio.Lock()
-    return _write_lock
+    """Return an asyncio.Lock bound to the currently running event loop."""
+    loop = asyncio.get_running_loop()
+    lock = _write_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _write_locks[loop] = lock
+    return lock
 
 
 def _db_file_path() -> Path:

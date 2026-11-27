@@ -37,3 +37,8 @@
   - Implemented `backend/app/risk/{matrix,sizer,circuit_breaker}.py` and portfolio caps in `config.yaml` / `config.py` (exact 13-tier table `21%–81%`, 30-loss lock per strategy/style, Cash/Futures sizer w/ 2-lot cap & `DEC-04` 1-lot fallback, persistent SQLite `INDIFFERENT -> ALERT -> REACT -> QUIT` circuit breaker + CAPA audit log, and `Breakeven-Trailed Stop`).
   - **Verification:** `pytest backend/tests/test_risk_engine.py -v` (19/19 passed), `pytest -v` (86/86 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 34 files).
   - **Next:** Phase 5 — Look-ahead-free MTF backtester, effective-dated `2026-04-01` Indian Cost Engine, 12-Metric audit formulas, seeded 10,000-run Monte Carlo, and `POST /api/v1/backtest/run`.
+
+- **2026-11-27 | [Antigravity] | Phase 5 COMPLETE — Backtester, Effective-Dated Cost Engine, 12 Metrics & 10k Monte Carlo**
+  - Implemented `backend/app/backtest/{cost_engine,metrics,monte_carlo,engine}.py`, `backend/app/routers/backtest.py`, and `backend/app/main.py` (`effective_from: 2026-04-01` STT `0.05%` Futures / `0.15%` Options, 12-metric audit w/ `Mean <= 0` CV guard, seeded 10k bootstrap/permutation MC, conservative SL-first + gap-through SL + 2-lot BE trail, and `POST /api/v1/backtest/run` 4-tab endpoint + SQLite `backtest_runs` freeze). Also made `database._write_locks` event-loop-safe via `WeakKeyDictionary`.
+  - **Verification:** `pytest backend/tests/test_backtest_mc.py -v` (8/8 passed), `pytest -v` (94/94 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 40 files).
+  - **Next:** Phase 6 — Paper fill simulator, SQLite trade journal w/ `-1` penalty, formula-injection-safe 4-sheet `openpyxl` exporter, Groww CSV importer, and opt-in Desktop/Telegram alerts (`SEC-006`, `SEC-008`).
