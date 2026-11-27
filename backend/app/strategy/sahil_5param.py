@@ -1,0 +1,545 @@
+"""Sahil 5-Parameter Multi-Timeframe Strategy Engine (Long & Short) (STRAT-001 to STRAT-007).
+
+Implements:
+- BaseStrategy protocol + registry (Open/Closed principle, AGENT-013)
+- 5 runnable style profiles (STRAT-004): Trend/Invest, Positional, Swing Core,
+  Day Trading (Alert Only for Options per DEC-06), Scalping
+- 3-TF EMA Scoring Matrix (0-3) (STRAT-005)
+- Options 1H/2H ADX Regime Alert banner ONLY (STRAT-006, DEC-06)
+- Symmetric Long & Short 5-Parameter evaluation with strict causal alignment
+  (htf.bar_close_time <= exec_bar.bar_close_time, STRAT-002) and PROVISIONAL guard
+- Complete tax-rule separation (STRAT-007)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+import numpy as np
+import pandas as pd
+
+from backend.app.indicators.technical import (
+    adx_dmi,
+    atr,
+    cci,
+    check_obv_divergence,
+    ema,
+    modified_bollinger,
+    round_to_tick,
+    rsi,
+    stoch_rsi,
+    stochastic_k,
+)
+from backend.app.strategy.mtf import filter_closed_htf_bars
+from backend.app.strategy.price_action import evaluate_price_action
+
+
+class StyleProfile(str, Enum):
+    """5 runnable Sahil MTF styles (STRAT-004)."""
+
+    TREND_INVEST = "trend_invest"
+    POSITIONAL = "positional"
+    SWING_CORE = "swing_core"
+    DAY_TRADING = "day_trading"
+    SCALPING = "scalping"
+
+
+@dataclass(frozen=True, slots=True)
+class StyleTimeframes:
+    """Canonical Trend / Momentum / Execution timeframe specification."""
+
+    style: StyleProfile
+    trend_tf: str
+    momentum_tf: str
+    exec_tf: str
+    atr_period: int
+    v1_scope: str  # CASH | CASH_AND_FNO | FNO | ALERT_ONLY
+
+
+STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
+    StyleProfile.TREND_INVEST: StyleTimeframes(
+        style=StyleProfile.TREND_INVEST,
+        trend_tf="1M",
+        momentum_tf="1W",
+        exec_tf="1D",
+        atr_period=5,
+        v1_scope="CASH",
+    ),
+    StyleProfile.POSITIONAL: StyleTimeframes(
+        style=StyleProfile.POSITIONAL,
+        trend_tf="1W",
+        momentum_tf="1D",
+        exec_tf="1D",
+        atr_period=14,
+        v1_scope="CASH_AND_FNO",
+    ),
+    StyleProfile.SWING_CORE: StyleTimeframes(
+        style=StyleProfile.SWING_CORE,
+        trend_tf="1D",
+        momentum_tf="1H",
+        exec_tf="1H",
+        atr_period=14,
+        v1_scope="FNO",
+    ),
+    StyleProfile.DAY_TRADING: StyleTimeframes(
+        style=StyleProfile.DAY_TRADING,
+        trend_tf="1H",
+        momentum_tf="15m",
+        exec_tf="3m",
+        atr_period=14,
+        v1_scope="ALERT_ONLY",
+    ),
+    StyleProfile.SCALPING: StyleTimeframes(
+        style=StyleProfile.SCALPING,
+        trend_tf="15m",
+        momentum_tf="5m",
+        exec_tf="1m",
+        atr_period=14,
+        v1_scope="FNO",
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class EMAScoreResult:
+    """3-TF EMA Scoring Matrix (0-3) output (STRAT-005)."""
+
+    score: int
+    monthly_bullish: bool
+    weekly_bullish: bool
+    daily_bullish: bool
+    routing: str  # FNO_AND_CASH | CASH_ONLY | EXCLUDED
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsRegimeAlert:
+    """STRAT-006 / DEC-06: Options regime alert banner only (never executable in V1)."""
+
+    adx_14: float | None
+    regime_label: str
+    banner_text: str
+
+
+@dataclass(frozen=True, slots=True)
+class StrategySignalResult:
+    """Structured output of Sahil 5-Parameter evaluation."""
+
+    symbol: str
+    segment: str
+    strategy_key: str
+    style_profile: StyleProfile
+    direction: str  # LONG | SHORT
+    bar_state: str  # CONFIRMED | PROVISIONAL
+    is_confirmed_entry: bool
+    status: str  # SIGNAL_FIRED | PULLBACK_READY | WATCHING | REJECTED | PROVISIONAL_WAIT
+    rejection_reason: str | None
+    tf_score: int
+    adx_14: float | None
+    plus_di: float | None
+    minus_di: float | None
+    rsi_5: float | None
+    atr_value: float | None
+    obv_status: str
+    price_action_tag: str
+    fib_zone: str
+    entry_price: float | None
+    stop_loss: float | None
+    lot1_target: float | None
+    bar_close_time_utc: pd.Timestamp
+    options_regime_alert: OptionsRegimeAlert | None = None
+
+
+class BaseStrategy(Protocol):
+    """Open/Closed strategy interface (AGENT-013)."""
+
+    strategy_key: str
+
+    def evaluate(
+        self,
+        *,
+        symbol: str,
+        segment: str,
+        style: StyleProfile,
+        direction: str,
+        trend_df: pd.DataFrame,
+        momentum_df: pd.DataFrame,
+        exec_df: pd.DataFrame,
+        tick_size: float = 0.05,
+        monthly_df: pd.DataFrame | None = None,
+        weekly_df: pd.DataFrame | None = None,
+        daily_df: pd.DataFrame | None = None,
+        manual_macro_tag: str | None = None,
+    ) -> StrategySignalResult:
+        ...
+
+
+def compute_3tf_ema_score(
+    *,
+    as_of_close_time: pd.Timestamp,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+) -> EMAScoreResult:
+    """STRAT-005: 1 pt per TF (M, W, D) where Close > EMA(20) > EMA(50)."""
+
+    def _is_bullish(frame: pd.DataFrame | None) -> bool:
+        if frame is None or frame.empty:
+            return False
+        closed = filter_closed_htf_bars(frame, as_of_close_time=as_of_close_time)
+        if len(closed) < 50:
+            return False
+        e20 = ema(closed["close"], 20)
+        e50 = ema(closed["close"], 50)
+        last_close = float(closed["close"].iloc[-1])
+        last_e20 = float(e20.iloc[-1])
+        last_e50 = float(e50.iloc[-1])
+        if np.isnan(last_e20) or np.isnan(last_e50):
+            return False
+        return last_close > last_e20 > last_e50
+
+    m_ok = _is_bullish(monthly_df)
+    w_ok = _is_bullish(weekly_df)
+    d_ok = _is_bullish(daily_df)
+    score = int(m_ok) + int(w_ok) + int(d_ok)
+    if score == 3:
+        routing = "FNO_AND_CASH"
+    elif score >= 1:
+        routing = "CASH_ONLY"
+    else:
+        routing = "EXCLUDED"
+    return EMAScoreResult(
+        score=score,
+        monthly_bullish=m_ok,
+        weekly_bullish=w_ok,
+        daily_bullish=d_ok,
+        routing=routing,
+    )
+
+
+def evaluate_options_regime_alert(trend_df: pd.DataFrame) -> OptionsRegimeAlert:
+    """STRAT-006 / DEC-06: Surface 1H/2H ADX < 20 vs > 25 strictly as regime alert."""
+    closed = (
+        trend_df[trend_df["is_closed"].astype(bool)]
+        if "is_closed" in trend_df.columns
+        else trend_df
+    )
+    if len(closed) < 28:
+        return OptionsRegimeAlert(
+            adx_14=None,
+            regime_label="INSUFFICIENT_DATA",
+            banner_text="Regime Alert Only (V2 Execution): Insufficient 1H/2H bars for ADX(14).",
+        )
+    adx_val = float(adx_dmi(closed, 14)["adx"].iloc[-1])
+    if np.isnan(adx_val):
+        return OptionsRegimeAlert(
+            adx_14=None,
+            regime_label="UNAVAILABLE",
+            banner_text="Regime Alert Only (V2 Execution): ADX(14) undefined.",
+        )
+    if adx_val < 20.0:
+        return OptionsRegimeAlert(
+            adx_14=round(adx_val, 2),
+            regime_label="RANGE_SHORT_STRANGLE_REGIME",
+            banner_text=(
+                f"Regime Alert Only (V2 Execution): ADX(14)={adx_val:.1f} < 20 "
+                "(Non-Trending / Short Strangle Regime — V1 Options Execution Disabled)"
+            ),
+        )
+    if adx_val > 25.0:
+        return OptionsRegimeAlert(
+            adx_14=round(adx_val, 2),
+            regime_label="TREND_OPTION_BUYING_REGIME",
+            banner_text=(
+                f"Regime Alert Only (V2 Execution): ADX(14)={adx_val:.1f} > 25 "
+                "(Trending / Option Buying Regime — V1 Options Execution Disabled)"
+            ),
+        )
+    return OptionsRegimeAlert(
+        adx_14=round(adx_val, 2),
+        regime_label="TRANSITION_WATCHLIST",
+        banner_text=(
+            f"Regime Alert Only (V2 Execution): ADX(14)={adx_val:.1f} in 20-25 watchlist band."
+        ),
+    )
+
+
+class Sahil5ParamStrategy:
+    """Sahil Rohmehtra 5-Parameter Multi-Timeframe Strategy (Long + Short)."""
+
+    strategy_key: str = "sahil_5param"
+
+    def __init__(self, *, adx_threshold: float = 25.0) -> None:
+        self._adx_threshold = adx_threshold
+
+    def evaluate(
+        self,
+        *,
+        symbol: str,
+        segment: str,
+        style: StyleProfile,
+        direction: str,
+        trend_df: pd.DataFrame,
+        momentum_df: pd.DataFrame,
+        exec_df: pd.DataFrame,
+        tick_size: float = 0.05,
+        monthly_df: pd.DataFrame | None = None,
+        weekly_df: pd.DataFrame | None = None,
+        daily_df: pd.DataFrame | None = None,
+        manual_macro_tag: str | None = None,
+    ) -> StrategySignalResult:
+        if direction not in ("LONG", "SHORT"):
+            raise ValueError(f"Unsupported direction: {direction!r}")
+        if exec_df.empty:
+            raise ValueError("exec_df must contain at least one bar")
+
+        latest_exec = exec_df.iloc[-1]
+        bar_close_ts = pd.Timestamp(latest_exec["bar_close_time"])
+        if bar_close_ts.tzinfo is None:
+            bar_close_ts = bar_close_ts.tz_localize("UTC")
+        else:
+            bar_close_ts = bar_close_ts.tz_convert("UTC")
+
+        is_closed_bar = (
+            bool(latest_exec["is_closed"]) if "is_closed" in exec_df.columns else True
+        )
+        bar_state = "CONFIRMED" if is_closed_bar else "PROVISIONAL"
+
+        # STRAT-002: Strictly read HTF bars closed at or before exec bar close
+        trend_closed = filter_closed_htf_bars(trend_df, as_of_close_time=bar_close_ts)
+        mom_closed = filter_closed_htf_bars(momentum_df, as_of_close_time=bar_close_ts)
+        exec_closed = (
+            exec_df[exec_df["is_closed"].astype(bool)].reset_index(drop=True)
+            if "is_closed" in exec_df.columns
+            else exec_df.reset_index(drop=True)
+        )
+
+        tf_score = compute_3tf_ema_score(
+            as_of_close_time=bar_close_ts,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+        ).score
+
+        options_alert = (
+            evaluate_options_regime_alert(trend_closed)
+            if style == StyleProfile.DAY_TRADING
+            else None
+        )
+
+        # Rank #1: Trend Evaluation
+        trend_ok, trend_reason, adx_v, pdi_v, mdi_v = self._check_trend(
+            trend_closed, direction=direction
+        )
+
+        # Rank #2: Momentum Evaluation (1 TF below Trend)
+        mom_ok, mom_reason, rsi_v = self._check_momentum(
+            mom_closed, style=style, direction=direction
+        )
+
+        # Rank #3: Volatility & S/R levels
+        atr_period = STYLE_MATRIX[style].atr_period
+        atr_series = (
+            atr(exec_closed, period=atr_period)
+            if len(exec_closed) >= atr_period
+            else pd.Series(dtype=float)
+        )
+        atr_val = (
+            float(atr_series.iloc[-1])
+            if not atr_series.empty and np.isfinite(atr_series.iloc[-1])
+            else None
+        )
+        entry_px, stop_px, target_px = self._compute_trade_levels(
+            exec_closed=exec_closed,
+            atr_val=atr_val,
+            direction=direction,
+            tick_size=tick_size,
+        )
+
+        # Rank #4: OBV Divergence Filter (closed bars only, DATA-006)
+        obv_ok, obv_status = check_obv_divergence(exec_closed, direction=direction)
+
+        # Rank #5: Deterministic Price Action (DEC-05)
+        pa = evaluate_price_action(
+            exec_closed, direction=direction, manual_macro_tag=manual_macro_tag
+        )
+
+        def _result(
+            status: str, reason: str | None, confirmed: bool
+        ) -> StrategySignalResult:
+            return StrategySignalResult(
+                symbol=symbol,
+                segment=segment,
+                strategy_key=self.strategy_key,
+                style_profile=style,
+                direction=direction,
+                bar_state=bar_state,
+                is_confirmed_entry=confirmed,
+                status=status,
+                rejection_reason=reason,
+                tf_score=tf_score,
+                adx_14=adx_v,
+                plus_di=pdi_v,
+                minus_di=mdi_v,
+                rsi_5=rsi_v,
+                atr_value=atr_val,
+                obv_status=obv_status if is_closed_bar else "PENDING_CLOSE",
+                price_action_tag=pa.tag,
+                fib_zone=pa.fib_zone,
+                entry_price=entry_px,
+                stop_loss=stop_px,
+                lot1_target=target_px,
+                bar_close_time_utc=bar_close_ts,
+                options_regime_alert=options_alert,
+            )
+
+        # Never trigger confirmed entries on PROVISIONAL forming bars (STRAT-002)
+        if not is_closed_bar:
+            return _result("PROVISIONAL_WAIT", "PROVISIONAL_BAR_NOT_CLOSED", False)
+
+        if style == StyleProfile.TREND_INVEST and segment == "FNO":
+            return _result("REJECTED", "TREND_INVEST_CASH_ONLY_IN_V1", False)
+        if style == StyleProfile.DAY_TRADING:
+            return _result("WATCHING", "OPTIONS_REGIME_ALERT_ONLY_IN_V1", False)
+        if not trend_ok:
+            status = "WATCHING" if trend_reason == "ADX_WATCHLIST_20_25" else "REJECTED"
+            return _result(status, trend_reason, False)
+        if not mom_ok:
+            return _result("REJECTED", mom_reason, False)
+        if atr_val is None or entry_px is None or stop_px is None:
+            return _result("REJECTED", "INSUFFICIENT_ATR_WARMUP", False)
+        if not obv_ok:
+            return _result("REJECTED", obv_status, False)
+        if not pa.triggered:
+            return _result("PULLBACK_READY", pa.tag, False)
+
+        return _result("SIGNAL_FIRED", None, True)
+
+    def _check_trend(
+        self, trend_df: pd.DataFrame, *, direction: str
+    ) -> tuple[bool, str | None, float | None, float | None, float | None]:
+        if len(trend_df) < 28:
+            return False, "INSUFFICIENT_TREND_BARS", None, None, None
+
+        adx_df = adx_dmi(trend_df, 14)
+        adx_v = float(adx_df["adx"].iloc[-1])
+        pdi_v = float(adx_df["plus_di"].iloc[-1])
+        mdi_v = float(adx_df["minus_di"].iloc[-1])
+        if np.isnan(adx_v) or np.isnan(pdi_v) or np.isnan(mdi_v):
+            return False, "TREND_IND_NAN", None, None, None
+
+        if adx_v < 20.0:
+            return False, "ADX_BELOW_20_NO_TREND", adx_v, pdi_v, mdi_v
+        if adx_v <= self._adx_threshold:
+            return False, "ADX_WATCHLIST_20_25", adx_v, pdi_v, mdi_v
+        if adx_v > 75.0:
+            return False, "ADX_ABOVE_75_EXHAUSTION", adx_v, pdi_v, mdi_v
+
+        if direction == "LONG" and pdi_v > mdi_v:
+            return True, None, adx_v, pdi_v, mdi_v
+        if direction == "SHORT" and mdi_v > pdi_v:
+            return True, None, adx_v, pdi_v, mdi_v
+
+        # Secondary Trend fallback via EMA(20)/EMA(50) alignment (STRAT-003)
+        if len(trend_df) >= 50:
+            e20 = float(ema(trend_df["close"], 20).iloc[-1])
+            e50 = float(ema(trend_df["close"], 50).iloc[-1])
+            close_px = float(trend_df["close"].iloc[-1])
+            if direction == "LONG" and close_px > e20 > e50:
+                return True, None, adx_v, pdi_v, mdi_v
+            if direction == "SHORT" and close_px < e20 < e50:
+                return True, None, adx_v, pdi_v, mdi_v
+
+        return False, "DI_DIRECTION_MISMATCH", adx_v, pdi_v, mdi_v
+
+    def _check_momentum(
+        self, mom_df: pd.DataFrame, *, style: StyleProfile, direction: str
+    ) -> tuple[bool, str | None, float | None]:
+        if len(mom_df) < 10:
+            return False, "INSUFFICIENT_MOMENTUM_BARS", None
+
+        rsi_v = float(rsi(mom_df["close"], 5).iloc[-1])
+        stoch_v = float(stochastic_k(mom_df, 5).iloc[-1])
+        s_rsi_v = float(stoch_rsi(mom_df["close"], 5, 5).iloc[-1])
+
+        if np.isnan(rsi_v):
+            return False, "MOMENTUM_RSI_NAN", None
+
+        if direction == "LONG":
+            if rsi_v > 70.0:
+                return False, "OVERBOUGHT_RSI_GT_70", rsi_v
+            if style == StyleProfile.SCALPING:
+                ok = s_rsi_v < 20.0 or stoch_v < 20.0
+            elif style == StyleProfile.DAY_TRADING and len(mom_df) >= 20:
+                cci_v = float(cci(mom_df, 20).iloc[-1])
+                ok = cci_v < -100.0 or s_rsi_v < 20.0 or rsi_v < 30.0
+            else:
+                ok = rsi_v < 30.0 or stoch_v < 20.0 or s_rsi_v < 20.0
+            return (True, None, rsi_v) if ok else (False, "NO_PULLBACK_EXHAUSTION", rsi_v)
+
+        if rsi_v < 30.0:
+            return False, "OVERSOLD_RSI_LT_30", rsi_v
+        if style == StyleProfile.SCALPING:
+            ok = s_rsi_v > 80.0 or stoch_v > 80.0
+        elif style == StyleProfile.DAY_TRADING and len(mom_df) >= 20:
+            cci_v = float(cci(mom_df, 20).iloc[-1])
+            ok = cci_v > 100.0 or s_rsi_v > 80.0 or rsi_v > 70.0
+        else:
+            ok = rsi_v > 70.0 or stoch_v > 80.0 or s_rsi_v > 80.0
+        return (True, None, rsi_v) if ok else (False, "NO_THROWBACK_EXHAUSTION", rsi_v)
+
+    @staticmethod
+    def _compute_trade_levels(
+        *,
+        exec_closed: pd.DataFrame,
+        atr_val: float | None,
+        direction: str,
+        tick_size: float,
+    ) -> tuple[float | None, float | None, float | None]:
+        if exec_closed.empty or atr_val is None or atr_val <= 0:
+            return None, None, None
+
+        sig_high = float(exec_closed["high"].iloc[-1])
+        sig_low = float(exec_closed["low"].iloc[-1])
+
+        bb_upper = float("nan")
+        bb_lower = float("nan")
+        if len(exec_closed) >= 20:
+            bb = modified_bollinger(exec_closed["close"], period=20, num_std=1.0)
+            bb_upper = float(bb["upper"].iloc[-1])
+            bb_lower = float(bb["lower"].iloc[-1])
+
+        if direction == "LONG":
+            entry = round_to_tick(sig_high + atr_val, tick_size)
+            sl = round_to_tick(sig_low - atr_val, tick_size)
+            # Hard floor: SL distance >= 1 * ATR (STRAT-003)
+            if (entry - sl) < atr_val:
+                sl = round_to_tick(entry - atr_val, tick_size)
+            risk_pts = entry - sl
+            fallback_target = entry + 1.5 * risk_pts
+            raw_target = (
+                max(bb_upper, entry + risk_pts)
+                if np.isfinite(bb_upper) and bb_upper > entry
+                else fallback_target
+            )
+            return entry, sl, round_to_tick(raw_target, tick_size)
+
+        entry = round_to_tick(sig_low - atr_val, tick_size)
+        sl = round_to_tick(sig_high + atr_val, tick_size)
+        if (sl - entry) < atr_val:
+            sl = round_to_tick(entry + atr_val, tick_size)
+        risk_pts = sl - entry
+        fallback_target = entry - 1.5 * risk_pts
+        raw_target = (
+            min(bb_lower, entry - risk_pts)
+            if np.isfinite(bb_lower) and bb_lower < entry
+            else fallback_target
+        )
+        return entry, sl, round_to_tick(raw_target, tick_size)
+
+
+# Open/Closed Strategy Registry (AGENT-013)
+STRATEGY_REGISTRY: dict[str, BaseStrategy] = {
+    Sahil5ParamStrategy.strategy_key: Sahil5ParamStrategy(),
+}

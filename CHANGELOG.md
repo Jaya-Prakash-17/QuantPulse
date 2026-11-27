@@ -6,7 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 3 — Deterministic Wilder indicators & Sahil 5-Parameter MTF Strategy Long+Short; review `DEC-05` & `DEC-06` before implementation.)*
+- *(Next: Phase 4 — 13-Tier Statistical Risk State Machine & Cash/Futures Position Sizer; check `DEC-02`, `DEC-03`, `DEC-04` before implementation.)*
+
+## [0.4.0-phase3] - 2026-11-27
+### Added
+- **[Antigravity]** `backend/app/indicators/technical.py`: Pure NumPy/Pandas deterministic indicators (`STRAT-001`, `DATA-006`) — Wilder's RMA, `ATR(5/14)`, `ADX(14)`/`DMI(14)` with 28-bar warm-up & zero-denominator `NaN` guards, SMA-seeded `EMA(20/50)`, `SMA(20/21)`, `Modified Bollinger (20, 1.0 SD)`, `RSI(5)` with edge guards (`0.0`/`50.0`/`100.0`), `Stochastic(5)`/`StochRSI` (`HH==LL -> 50.0`), `CCI(20)`, closed-bar `OBV` (`is_closed=False` -> `NaN`/`PENDING_CLOSE`), `check_obv_divergence()` (20–60 bar swing Long/Short filter), and `Decimal`-exact `round_to_tick()`.
+- **[Antigravity]** `backend/app/strategy/mtf.py`: Causal multi-timeframe alignment (`filter_closed_htf_bars`, `align_htf_to_exec`) strictly enforcing `htf.bar_close_time <= exec_bar.bar_close_time` and excluding provisional bars (`STRAT-002`).
+- **[Antigravity]** `backend/app/strategy/price_action.py`: Deterministic Rank #5 triggers (`DEC-05` Option A) — Hammer, Piercing, Doji+Gap-Up (Long) / Shooting Star, Dark Cloud, Doji+Gap-Down (Short) + N-bar swing-pivot Fibonacci `38.2%`/`61.8%` classification; macro patterns kept as manual tags.
+- **[Antigravity]** `backend/app/strategy/sahil_5param.py`: `BaseStrategy` protocol + `STRATEGY_REGISTRY` (`AGENT-013`), `STYLE_MATRIX` across all 5 runnable styles (`STRAT-004`), `compute_3tf_ema_score()` (`STRAT-005`), `evaluate_options_regime_alert()` (`STRAT-006` / `DEC-06` Option A banner only), symmetric Long+Short `Sahil5ParamStrategy` (`STRAT-003`), ADX `<20`/`20-25`/`>75` precedence, and `PROVISIONAL` bar gating.
+- **[Antigravity]** `backend/tests/test_sahil_strategy.py`: 15 Phase 3 gate tests covering Wilder warm-up/edge cases, causal HTF alignment, deterministic candlesticks/Fib, golden Long & Short signals, future-bar mutation invariance, OBV divergence rejections, provisional gating, Options regime banner, 3-TF EMA scoring, and ADX precedence/style scope guards.
+
+### Verified
+- **[Antigravity]** `.\.venv\Scripts\pytest.exe backend/tests/test_sahil_strategy.py -v` → **15/15 passed** (0.92s); `.\.venv\Scripts\pytest.exe -v` → **67/67 passed** (3.36s); `.\.venv\Scripts\ruff.exe check backend` → **0 errors**; `.\.venv\Scripts\mypy.exe backend/app` → **0 issues (31 files)**.
 
 ## [0.3.0-phase2] - 2026-11-27
 ### Added

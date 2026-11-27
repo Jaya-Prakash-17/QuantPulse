@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.6] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 3 COMPLETE** (`indicators/technical.py`, `strategy/{mtf,price_action,sahil_5param}.py`), noted `DEC-05`/`DEC-06` V1 Option A defaults applied, and flagged `DEC-02`–`DEC-04` before Phase 4.
+
 ## [2.0.5] - 2026-11-27
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 2 COMPLETE** (broker adapters, Groww SDK `1.5.0`, non-blocking feed worker, LTP-only aggregator, `DEC-07` reconciler/poller) and noted `DEC-05`/`DEC-06` gate before Phase 3.
