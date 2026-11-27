@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+:root {
+  --qp-bg: #0b0f17;
+  --qp-card: #111827;
+  --qp-card-elevated: #161f30;
+  --qp-border: #1f2937;
+  --qp-emerald: #10b981;
+  --qp-cyan: #06b6d4;
+  --qp-amber: #f59e0b;
+  --qp-orange: #f97316;
+  --qp-crimson: #ef4444;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: var(--qp-bg);
+    color: #f1f5f9;
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  /* UI-005: Explicit high-contrast keyboard focus ring across all controls */
+  :focus-visible {
+    outline: 2px solid #06b6d4;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-mono {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-card {
+  background-color: var(--qp-card);
+  border: 1px solid var(--qp-border);
+  border-radius: 0.75rem;
+}
+
+.bento-card-elevated {
+  background-color: var(--qp-card-elevated);
+  border: 1px solid var(--qp-border);
+  border-radius: 0.75rem;
+}

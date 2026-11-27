@@ -6,7 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 8 — Frontend React/Vite + Tailwind + Lightweight Charts v5 shell and Screens 1–2, gated on explicit `AGENT-002` `npm install` approval.)*
+- *(Next: Phase 9 — Screen 3 Backtest Lab + Monte Carlo Fan + April 2026 Cost Drawer, Screen 4 4-Stage Risk Circuit Breaker + Trade Journal + Excel Export, Screen 5 Groww Connection + Telemetry + Storage Cap Slider, and full 5-screen UI smoke suite.)*
+
+## [0.9.0-phase8] - 2026-11-27
+### Added
+- **[Antigravity]** **Phase 8 — Frontend Shell, Opportunity Screener & Multi-Pane Lightweight Charts v5** (`UI-001`–`UI-006`, `SRC-11`):
+  - **Local Frontend Tooling & Design Tokens (`frontend/`):**
+    - `frontend/package.json` & `frontend/package-lock.json`: User-approved (`AGENT-002`) local-only install in `frontend/node_modules/` (`152.67 MB`): `react@19.3.1`, `react-dom@19.3.1`, `lightweight-charts@5.3.0`, `lucide-react@1.81.0`, `vite@8.4.0`, `@vitejs/plugin-react@6.3.0`, `typescript@7.0.2`, `tailwindcss@4.3.5`, `@tailwindcss/vite@4.3.5`, `vitest@5.1.2`, `@testing-library/react@16.3.3`, `@testing-library/dom@10.4.2`, `jsdom@31.0.1`.
+    - `frontend/tsconfig.json`, `frontend/vite.config.ts`, `frontend/vitest.config.ts`, `frontend/index.html`, `frontend/src/vite-env.d.ts`, `frontend/src/index.css`: Strict TypeScript (`tsconfig.json`), Vite dev proxy to `127.0.0.1:8000`, Obsidian Dark Bento CSS custom properties (`#0B0F17`, `#111827`, `#1F2937`, `#10B981`, `#06B6D4`, `#F59E0B`, `#EF4444`), tabular monospace utility `.tabular-mono`, and high-contrast keyboard focus rings (`UI-005`).
+  - **Shared API Client, WebSocket & Safe Shortcuts (`frontend/src/`):**
+    - `frontend/src/types/api.ts` & `frontend/src/constants/styles.ts`: Typed FastAPI `/api/v1/*` and `/ws/live` contracts, 5 Sahil MTF style definitions (`Trend / Invest`, `Positional`, `Swing Core`, `Day Trading`, `Scalping`), and `en-IN` currency/number formatters.
+    - `frontend/src/api/client.ts`: Injectable `QuantPulseApiClient` bootstrapping per-boot `X-QuantPulse-Token` from `/api/v1/system/session` before mutating requests and retrying once on CSRF rotation.
+    - `frontend/src/hooks/useQuantPulseWs.ts`: Reconnecting `/ws/live?token=...` hook updating per-symbol LTP ticks and explicit `isFeedStale` health state.
+    - `frontend/src/hooks/useSafeShortcuts.ts`: `UI-004` keyboard navigation (`J/K`, `1-5`, `/`, `T`) ignored inside editable controls (`<input>`, `<textarea>`, `<select>`, `contenteditable`) and never submitting orders via keyboard.
+  - **Obsidian Dark Shell, Operational Banners & Screens 1–2 (`frontend/src/components/`):**
+    - `frontend/src/components/AppShell.tsx` & `frontend/src/components/OperationalBanners.tsx`: Persistent `PAPER MODE • PAPER_ONLY` pill, 5-screen navigation rail (Screens 1–2 live, Screens 3–5 Phase 9 previews with live health counters), feed stale banner, `QUIT (0.0R)` circuit-breaker banner, `REACT (0.5R)` alert, and `DEC-06` Options Regime Alert banner.
+    - `frontend/src/components/ScreenerDashboard.tsx` & `frontend/src/components/PaperTradeTicket.tsx`: Opportunity Screener (`LONG` & `SHORT`, `3-TF` score, `ADX(14)`, `RSI(5)`, `OBV` filter, live LTP), loading skeletons, empty watchlist CTA, mini-chart preview, and Paper Trade Ticket with live `/api/v1/risk/size-preview` 2-lot calculation, inline 0-lot rejection, and `QUIT`/stale guards.
+    - `frontend/src/components/LightweightChartPanel.tsx` & `frontend/src/components/ChartInspector.tsx`: Multi-pane TradingView Lightweight Charts v5 (`attributionLogo: true`, Candles + `EMA20`/`EMA50` + `Modified BB` + horizontal Buy/Sell Stop, SL, Target lines; Pane 1 `RSI(5)`; Pane 2 toggleable `OBV`/`ADX(14)`), explicit `OBV: PENDING CLOSE` badge on forming bars, Sahil 5-Parameter HUD, and headless canvas fallback.
+    - `frontend/src/App.tsx`, `frontend/src/main.tsx`, `frontend/src/App.test.tsx`: Application wiring and 4 Vitest + Testing Library component tests.
+- **SOLID / Architectural Notes:** `QuantPulseApiClient` uses injected `fetch` (`Dependency Inversion`); `LightweightChartPanel` isolates `lightweight-charts` canvas lifecycle from page business logic; `PaperTradeTicket` reuses shared sizing & safety logic cleanly across Screens 1 and 2 (`AGENT-013`).
+- **Verified Checks:**
+  - `npm run typecheck` (`tsc --noEmit`) -> `0` errors
+  - `npm test` (`vitest run`) -> `4 passed` (`src/App.test.tsx`)
+  - `npm run build` (`vite build`) -> built `frontend/dist/` (`dist/index.html` `0.60 kB`, CSS `24.63 kB`, JS `449.66 kB`) in `338ms`
+  - FastAPI static `frontend/dist/` check on `http://127.0.0.1:8000` -> `/` `200`, `/api/v1/system/session` `200`, `/api/v1/system/health` `200`
+  - `.\.venv\Scripts\ruff.exe check backend` -> `All checks passed!`
+  - `.\.venv\Scripts\mypy.exe backend/app` -> `Success: no issues found in 52 source files`
+  - `.\.venv\Scripts\pytest.exe -v` -> `105 passed`
 
 ## [0.8.0-phase7] - 2026-11-27
 ### Added

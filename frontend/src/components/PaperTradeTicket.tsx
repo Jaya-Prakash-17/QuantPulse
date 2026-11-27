@@ -1,0 +1,398 @@
+import { useEffect, useState } from "react";
+import type { FormEvent, RefObject } from "react";
+import { Lock, ShieldCheck } from "lucide-react";
+
+import type { QuantPulseApiClient } from "../api/client";
+import { ApiError } from "../api/client";
+import { formatInr } from "../constants/styles";
+import type {
+  CircuitState,
+  Direction,
+  OrderType,
+  PaperTradeUpdateResponse,
+  PositionSizePreviewResponse,
+  Segment,
+  StyleProfile,
+} from "../types/api";
+
+interface PaperTradeTicketProps {
+  api: QuantPulseApiClient;
+  symbol: string;
+  segment: Segment;
+  styleProfile: StyleProfile;
+  direction: Direction;
+  entryPrice: number | null;
+  stopLoss: number | null;
+  lot1Target: number | null;
+  barState: string;
+  isFeedStale: boolean;
+  circuitState: CircuitState | null;
+  drawerRef?: RefObject<HTMLDivElement | null>;
+  onDirectionChange?: (dir: Direction) => void;
+  onTradeStaged?: (receipt: PaperTradeUpdateResponse) => void;
+}
+
+export function PaperTradeTicket({
+  api,
+  symbol,
+  segment,
+  styleProfile,
+  direction,
+  entryPrice,
+  stopLoss,
+  lot1Target,
+  barState,
+  isFeedStale,
+  circuitState,
+  drawerRef,
+  onDirectionChange,
+  onTradeStaged,
+}: PaperTradeTicketProps) {
+  const [orderType, setOrderType] = useState<OrderType>(
+    direction === "SHORT" ? "SELL_STOP" : "BUY_STOP",
+  );
+  const [triggerPriceStr, setTriggerPriceStr] = useState<string>(
+    entryPrice ? entryPrice.toFixed(2) : "100.00",
+  );
+  const [stopLossStr, setStopLossStr] = useState<string>(
+    stopLoss ? stopLoss.toFixed(2) : "95.00",
+  );
+  const [targetStr, setTargetStr] = useState<string>(
+    lot1Target ? lot1Target.toFixed(2) : "",
+  );
+  const [lotSizeStr, setLotSizeStr] = useState<string>("1");
+  const [capitalStr, setCapitalStr] = useState<string>("1000000");
+
+  const [sizePreview, setSizePreview] = useState<PositionSizePreviewResponse | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [isSizing, setIsSizing] = useState(false);
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<PaperTradeUpdateResponse | null>(null);
+
+  // Sync ticket defaults when user selects a different screener row
+  useEffect(() => {
+    setOrderType(direction === "SHORT" ? "SELL_STOP" : "BUY_STOP");
+    if (entryPrice && entryPrice > 0) {
+      setTriggerPriceStr(entryPrice.toFixed(2));
+    }
+    if (stopLoss && stopLoss > 0) {
+      setStopLossStr(stopLoss.toFixed(2));
+    }
+    setTargetStr(lot1Target && lot1Target > 0 ? lot1Target.toFixed(2) : "");
+    setReceipt(null);
+    setSubmitError(null);
+  }, [symbol, direction, entryPrice, stopLoss, lot1Target]);
+
+  const parsedEntry = Number.parseFloat(triggerPriceStr);
+  const parsedSl = Number.parseFloat(stopLossStr);
+  const parsedTarget = Number.parseFloat(targetStr);
+  const parsedLotSize = Math.max(1, Number.parseInt(lotSizeStr, 10) || 1);
+  const parsedCapital = Number.parseFloat(capitalStr);
+
+  // Compute live sizing preview whenever parameters change
+  useEffect(() => {
+    if (
+      !Number.isFinite(parsedEntry) ||
+      parsedEntry <= 0 ||
+      !Number.isFinite(parsedSl) ||
+      parsedSl <= 0 ||
+      parsedEntry === parsedSl ||
+      !Number.isFinite(parsedCapital) ||
+      parsedCapital <= 0
+    ) {
+      setSizePreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSizing(true);
+    setPreviewError(null);
+
+    api
+      .previewPositionSize({
+        strategy_key: "sahil_5param",
+        style_profile: styleProfile,
+        segment,
+        entry_price: parsedEntry,
+        stop_loss: parsedSl,
+        lot_size: parsedLotSize,
+        total_capital: parsedCapital,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setSizePreview(res);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setPreviewError(err instanceof Error ? err.message : "Sizing preview failed");
+          setSizePreview(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsSizing(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, segment, styleProfile, parsedEntry, parsedSl, parsedLotSize, parsedCapital]);
+
+  const isQuitLocked = circuitState === "QUIT";
+  const isProvisionalBlocked = barState === "PROVISIONAL" && isFeedStale;
+  const isRejectedZeroLot = sizePreview !== null && !sizePreview.approved;
+  const isButtonDisabled =
+    isQuitLocked ||
+    isProvisionalBlocked ||
+    isRejectedZeroLot ||
+    isSubmitting ||
+    !symbol ||
+    !Number.isFinite(parsedEntry) ||
+    !Number.isFinite(parsedSl) ||
+    parsedEntry === parsedSl;
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (isButtonDisabled) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const res = await api.stagePaperTrade({
+        symbol,
+        segment,
+        strategy_key: "sahil_5param",
+        style_profile: styleProfile,
+        direction,
+        order_type: orderType,
+        trigger_price: parsedEntry,
+        initial_sl: parsedSl,
+        lot1_target: Number.isFinite(parsedTarget) && parsedTarget > 0 ? parsedTarget : null,
+        lot_size: parsedLotSize,
+        tick_size: 0.05,
+        total_capital: parsedCapital,
+      });
+      setReceipt(res);
+      onTradeStaged?.(res);
+    } catch (err) {
+      setSubmitError(err instanceof ApiError ? err.detail : "Failed to stage paper trade");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <div
+      ref={drawerRef}
+      tabIndex={-1}
+      data-testid="paper-trade-ticket"
+      className="bento-card flex flex-col justify-between p-4"
+    >
+      <div>
+        <div className="flex items-center justify-between gap-2 border-b border-[#1F2937] pb-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">Paper Trade Ticket</h2>
+            <p className="text-[11px] text-slate-400">
+              {symbol || "Select symbol"} • {segment} • {styleProfile}
+            </p>
+          </div>
+          <span className="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#F59E0B]">
+            PAPER MODE • SIMULATED FILLS
+          </span>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-3 space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="ticket-direction" className="block text-[11px] font-medium text-slate-400">
+                Direction
+              </label>
+              <select
+                id="ticket-direction"
+                value={direction}
+                onChange={(e) => {
+                  const nextDir = e.target.value as Direction;
+                  onDirectionChange?.(nextDir);
+                  setOrderType(nextDir === "SHORT" ? "SELL_STOP" : "BUY_STOP");
+                }}
+                className="mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-slate-100"
+              >
+                <option value="LONG">LONG</option>
+                <option value="SHORT">SHORT</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="ticket-order-type" className="block text-[11px] font-medium text-slate-400">
+                Order Type
+              </label>
+              <select
+                id="ticket-order-type"
+                value={orderType}
+                onChange={(e) => setOrderType(e.target.value as OrderType)}
+                className="mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-slate-100"
+              >
+                <option value="BUY_STOP">BUY STOP</option>
+                <option value="SELL_STOP">SELL STOP</option>
+                <option value="BUY_LIMIT">BUY LIMIT</option>
+                <option value="SELL_LIMIT">SELL LIMIT</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label htmlFor="ticket-entry" className="block text-[11px] font-medium text-slate-400">
+                Trigger Price
+              </label>
+              <input
+                id="ticket-entry"
+                type="number"
+                step="0.05"
+                min="0.05"
+                value={triggerPriceStr}
+                onChange={(e) => setTriggerPriceStr(e.target.value)}
+                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="ticket-sl" className="block text-[11px] font-medium text-slate-400">
+                Initial SL
+              </label>
+              <input
+                id="ticket-sl"
+                type="number"
+                step="0.05"
+                min="0.05"
+                value={stopLossStr}
+                onChange={(e) => setStopLossStr(e.target.value)}
+                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="ticket-target" className="block text-[11px] font-medium text-slate-400">
+                Lot 1 Target
+              </label>
+              <input
+                id="ticket-target"
+                type="number"
+                step="0.05"
+                min="0.05"
+                placeholder="Auto"
+                value={targetStr}
+                onChange={(e) => setTargetStr(e.target.value)}
+                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="ticket-lot-size" className="block text-[11px] font-medium text-slate-400">
+                Contract Lot Size
+              </label>
+              <input
+                id="ticket-lot-size"
+                type="number"
+                min="1"
+                step="1"
+                value={lotSizeStr}
+                onChange={(e) => setLotSizeStr(e.target.value)}
+                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="ticket-capital" className="block text-[11px] font-medium text-slate-400">
+                Account Capital (INR)
+              </label>
+              <input
+                id="ticket-capital"
+                type="number"
+                min="1000"
+                step="1000"
+                value={capitalStr}
+                onChange={(e) => setCapitalStr(e.target.value)}
+                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* Risk Sizing Summary & 0-Lot Inline Rejection (UI-003) */}
+          <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5 text-xs">
+            {isSizing ? (
+              <p className="text-slate-400">Calculating 13-tier position size…</p>
+            ) : sizePreview ? (
+              sizePreview.approved ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>
+                      Qty: <strong className="tabular-mono text-slate-100">{sizePreview.total_qty}</strong>{" "}
+                      ({sizePreview.lots_count} lots • L1 {sizePreview.lot1_qty} / L2 {sizePreview.lot2_qty})
+                    </span>
+                    <span className="rounded bg-[#10B981]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                      {sizePreview.split_mode}
+                    </span>
+                  </div>
+                  <div className="tabular-mono flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Effective 1R: {formatInr(sizePreview.effective_r_rupees, 0)}</span>
+                    <span>Notional: {formatInr(sizePreview.notional_value, 0)}</span>
+                  </div>
+                  {sizePreview.warning && (
+                    <p className="text-[11px] text-[#F59E0B]">{sizePreview.warning}</p>
+                  )}
+                </div>
+              ) : (
+                <div data-testid="zero-lot-rejection" className="text-red-300">
+                  <p className="font-semibold text-[#EF4444]">
+                    REJECT: {sizePreview.rejection_reason ?? "Insufficient Capital / 0-Lot"}
+                  </p>
+                  {sizePreview.warning && <p className="mt-0.5 text-[11px]">{sizePreview.warning}</p>}
+                </div>
+              )
+            ) : previewError ? (
+              <p className="text-amber-300">{previewError}</p>
+            ) : (
+              <p className="text-slate-500">Enter distinct Entry & Stop-Loss to preview 2-lot size.</p>
+            )}
+          </div>
+
+          {submitError && (
+            <p role="alert" className="rounded border border-red-500/40 bg-red-950/40 px-2.5 py-1.5 text-xs text-red-200">
+              {submitError}
+            </p>
+          )}
+
+          {receipt && (
+            <div
+              role="status"
+              data-testid="paper-stage-receipt"
+              className="rounded border border-[#10B981]/40 bg-[#10B981]/12 px-2.5 py-2 text-xs text-emerald-100"
+            >
+              <div className="flex items-center gap-1.5 font-semibold text-[#10B981]">
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                Paper Trade #{receipt.trade_id} Staged ({receipt.status})
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-300">{receipt.fill_badge}</p>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={isButtonDisabled}
+            data-testid="stage-paper-trade-btn"
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#10B981] px-4 py-2.5 text-xs font-bold tracking-wide text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+          >
+            {isQuitLocked && <Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+            {isQuitLocked
+              ? "Blocked: QUIT Lock Active"
+              : isProvisionalBlocked
+                ? "Blocked: Feed Stale (PROVISIONAL)"
+                : isSubmitting
+                  ? "Staging Paper Order…"
+                  : "Stage Paper Trade"}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

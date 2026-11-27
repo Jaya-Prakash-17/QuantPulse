@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.11] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 8 COMPLETE** (local `frontend/` Vite + React 19 + Lightweight Charts v5 SPA serving Screens 1–2 on `127.0.0.1:8000`) and queued Phase 9.
+
 ## [2.0.10] - 2026-11-27
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 7 COMPLETE** (`core/{logging_setup,lockfile,security}.py`, `services/runtime_state.py`, `routers/{system,screener,risk,paper,ws,backtest}.py`, `main.py`) and queued Phase 8.

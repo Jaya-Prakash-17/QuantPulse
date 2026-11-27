@@ -1,0 +1,358 @@
+import { useEffect, useState } from "react";
+import { ArrowLeft, CheckCircle2, Clock, XCircle } from "lucide-react";
+
+import type { QuantPulseApiClient } from "../api/client";
+import { ApiError } from "../api/client";
+import { formatNum, getStyleMeta } from "../constants/styles";
+import type {
+  ChartInterval,
+  ChartSeriesResponse,
+  CircuitState,
+  Direction,
+  Exchange,
+  LiveTickItem,
+  ScreenerSignalRow,
+  Segment,
+  StyleProfile,
+} from "../types/api";
+import { LightweightChartPanel } from "./LightweightChartPanel";
+import { PaperTradeTicket } from "./PaperTradeTicket";
+
+const INTERVALS: readonly ChartInterval[] = ["1m", "3m", "5m", "15m", "30m", "1H", "1D", "1W", "1M"];
+
+interface ChartInspectorProps {
+  api: QuantPulseApiClient;
+  symbol: string;
+  exchange: Exchange;
+  segment: Segment;
+  styleProfile: StyleProfile;
+  selectedSignal: ScreenerSignalRow | null;
+  isFeedStale: boolean;
+  circuitState: CircuitState | null;
+  latestTick?: LiveTickItem;
+  onBackToScreener: () => void;
+  onSymbolChange: (nextSymbol: string) => void;
+}
+
+function ParamStatusPill({ ok, label }: { ok: boolean | null; label: string }) {
+  if (ok === true) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-[#10B981]/20 px-2 py-0.5 text-[10px] font-bold text-[#10B981]">
+        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+        {label}
+      </span>
+    );
+  }
+  if (ok === null) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-[#F59E0B]/20 px-2 py-0.5 text-[10px] font-bold text-[#F59E0B]">
+        <Clock className="h-3 w-3" aria-hidden="true" />
+        {label}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded bg-[#EF4444]/15 px-2 py-0.5 text-[10px] font-bold text-[#EF4444]">
+      <XCircle className="h-3 w-3" aria-hidden="true" />
+      {label}
+    </span>
+  );
+}
+
+export function ChartInspector({
+  api,
+  symbol,
+  exchange,
+  segment,
+  styleProfile,
+  selectedSignal,
+  isFeedStale,
+  circuitState,
+  latestTick,
+  onBackToScreener,
+  onSymbolChange,
+}: ChartInspectorProps) {
+  const styleMeta = getStyleMeta(styleProfile);
+  const [interval, setInterval] = useState<ChartInterval>(styleMeta.execTf);
+  const [pane2Indicator, setPane2Indicator] = useState<"obv" | "adx14">("obv");
+  const [chartData, setChartData] = useState<ChartSeriesResponse | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [symbolInput, setSymbolInput] = useState<string>(symbol);
+  const [showTicketDrawer, setShowTicketDrawer] = useState<boolean>(false);
+  const [directionOverride, setDirectionOverride] = useState<Direction | null>(null);
+
+  useEffect(() => {
+    setSymbolInput(symbol);
+  }, [symbol]);
+
+  useEffect(() => {
+    setInterval(styleMeta.execTf);
+  }, [styleMeta.execTf]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoading(true);
+    setError(null);
+
+    api
+      .fetchChartSeries({
+        exchange,
+        segment,
+        interval,
+        symbol,
+        limit: 300,
+      })
+      .then((res) => {
+        if (!cancelled) setChartData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof ApiError ? err.detail : "Failed to load chart candles");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, exchange, segment, interval, symbol]);
+
+  const candles = chartData?.candles ?? [];
+  const lastCandle = candles.length > 0 ? candles[candles.length - 1] : null;
+  const obvPendingClose = chartData?.obv_state === "PENDING_CLOSE";
+
+  const adxVal = selectedSignal?.adx_14 ?? lastCandle?.adx14 ?? null;
+  const rsiVal = selectedSignal?.rsi_5 ?? lastCandle?.rsi5 ?? null;
+  const atrVal = selectedSignal?.atr_value ?? null;
+  const effectiveDirection: Direction = directionOverride ?? selectedSignal?.direction ?? "LONG";
+
+  const adxOk = adxVal !== null ? adxVal >= 20 : null;
+  const rsiOk =
+    rsiVal !== null
+      ? effectiveDirection === "SHORT"
+        ? rsiVal >= 60
+        : rsiVal <= 40
+      : null;
+  const obvOk = obvPendingClose
+    ? null
+    : selectedSignal?.obv_status.includes("PASS")
+      ? true
+      : selectedSignal
+        ? false
+        : lastCandle?.obv !== null;
+  const paTag = selectedSignal?.price_action_tag ?? "Closed-Bar Inspection";
+
+  return (
+    <div className="space-y-4" data-testid="screen-chart-inspector">
+      {/* Inspector Header Bar */}
+      <div className="bento-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={onBackToScreener}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Screener
+          </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = symbolInput.trim().toUpperCase();
+              if (clean) onSymbolChange(clean);
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              aria-label="Chart symbol"
+              value={symbolInput}
+              onChange={(e) => setSymbolInput(e.target.value)}
+              className="tabular-mono w-36 rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1 text-xs font-bold text-slate-100 uppercase"
+            />
+            <button
+              type="submit"
+              className="rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1 text-xs font-semibold text-cyan-300 hover:border-cyan-500/50"
+            >
+              Load
+            </button>
+          </form>
+
+          <span className="rounded border border-[#1F2937] bg-[#0B0F17] px-2 py-1 text-xs text-slate-300">
+            {exchange} • {segment} • {styleMeta.trendTf} + {styleMeta.momentumTf} + {styleMeta.execTf} Synced
+          </span>
+
+          {latestTick && (
+            <span className="tabular-mono rounded border border-[#10B981]/40 bg-[#10B981]/10 px-2 py-1 text-xs font-semibold text-[#10B981]">
+              LTP {formatNum(latestTick.ltp)}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center rounded-lg border border-[#1F2937] bg-[#0B0F17] p-0.5">
+            {INTERVALS.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => setInterval(tf)}
+                className={`tabular-mono rounded px-2 py-1 text-[11px] font-semibold transition ${
+                  interval === tf
+                    ? "bg-[#06B6D4] text-slate-950"
+                    : "text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center rounded-lg border border-[#1F2937] bg-[#0B0F17] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setPane2Indicator("obv")}
+              className={`rounded px-2.5 py-1 font-semibold ${
+                pane2Indicator === "obv" ? "bg-slate-700 text-slate-100" : "text-slate-400"
+              }`}
+            >
+              Pane 2: OBV
+            </button>
+            <button
+              type="button"
+              onClick={() => setPane2Indicator("adx14")}
+              className={`rounded px-2.5 py-1 font-semibold ${
+                pane2Indicator === "adx14" ? "bg-slate-700 text-slate-100" : "text-slate-400"
+              }`}
+            >
+              Pane 2: ADX(14)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main 3-Pane Chart + 5-Param HUD Bento */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <div className="bento-card p-3 xl:col-span-9">
+          {error ? (
+            <div role="alert" className="rounded-lg border border-red-500/40 bg-red-950/40 p-4 text-xs text-red-200">
+              {error}
+            </div>
+          ) : isLoading ? (
+            <div className="h-[520px] animate-pulse rounded-lg bg-[#0B0F17]" aria-busy="true" />
+          ) : (
+            <LightweightChartPanel
+              candles={candles}
+              multiPane={true}
+              pane2Indicator={pane2Indicator}
+              height={520}
+              obvState={chartData?.obv_state ?? "CLOSED"}
+              levels={{
+                direction: effectiveDirection,
+                entryPrice: selectedSignal?.entry_price ?? lastCandle?.close ?? null,
+                stopLoss: selectedSignal?.stop_loss ?? null,
+                lot1Target: selectedSignal?.lot1_target ?? null,
+              }}
+            />
+          )}
+        </div>
+
+        {/* Sahil 5-Parameter HUD */}
+        <aside className="flex flex-col gap-4 xl:col-span-3">
+          <div className="bento-card p-4" data-testid="sahil-5param-hud">
+            <h2 className="border-b border-[#1F2937] pb-2.5 text-sm font-semibold text-slate-100">
+              Sahil 5-Parameter HUD
+            </h2>
+
+            <div className="mt-3 space-y-2.5 text-xs">
+              <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-300">1. Trend</span>
+                  <ParamStatusPill ok={adxOk} label={adxOk === true ? "PASS" : adxOk === false ? "REJECT" : "WAIT"} />
+                </div>
+                <p className="tabular-mono mt-1 text-slate-400">
+                  ADX(14): <strong className="text-slate-100">{formatNum(adxVal, 1)}</strong>
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-300">2. Momentum</span>
+                  <ParamStatusPill ok={rsiOk} label={rsiOk === true ? "PASS" : rsiOk === false ? "WATCH" : "WAIT"} />
+                </div>
+                <p className="tabular-mono mt-1 text-slate-400">
+                  RSI(5): <strong className="text-slate-100">{formatNum(rsiVal, 1)}</strong>
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-300">3. Volatility</span>
+                  <ParamStatusPill ok={lastCandle !== null} label="READY" />
+                </div>
+                <p className="tabular-mono mt-1 text-slate-400">
+                  ATR({styleProfile === "trend_invest" ? 5 : 14}):{" "}
+                  <strong className="text-slate-100">{formatNum(atrVal, 2)}</strong>
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-300">4. Volume (OBV)</span>
+                  <ParamStatusPill
+                    ok={obvOk}
+                    label={obvPendingClose ? "PENDING CLOSE" : obvOk ? "PASS" : "WAIT"}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {obvPendingClose
+                    ? "Forming bar live: OBV paused until closed-bar reconciliation."
+                    : `Status: ${selectedSignal?.obv_status ?? "Closed bars synced"}`}
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-300">5. Price Action</span>
+                  <ParamStatusPill ok={Boolean(selectedSignal?.price_action_tag)} label="TAGGED" />
+                </div>
+                <p className="mt-1 text-slate-200">{paTag}</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowTicketDrawer((prev) => !prev)}
+              className="mt-4 w-full rounded-lg bg-[#10B981] px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
+            >
+              {showTicketDrawer ? "Hide 2-Lot Paper Ticket" : "Stage 2-Lot Paper Trade"}
+            </button>
+          </div>
+
+          {showTicketDrawer && (
+            <PaperTradeTicket
+              api={api}
+              symbol={symbol}
+              segment={segment}
+              styleProfile={styleProfile}
+              direction={effectiveDirection}
+              entryPrice={selectedSignal?.entry_price ?? lastCandle?.close ?? null}
+              stopLoss={
+                selectedSignal?.stop_loss ??
+                (lastCandle ? Number((lastCandle.close * 0.97).toFixed(2)) : null)
+              }
+              lot1Target={selectedSignal?.lot1_target ?? null}
+              barState={obvPendingClose ? "PROVISIONAL" : selectedSignal?.bar_state ?? "CONFIRMED"}
+              isFeedStale={isFeedStale}
+              circuitState={circuitState}
+              onDirectionChange={setDirectionOverride}
+            />
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
