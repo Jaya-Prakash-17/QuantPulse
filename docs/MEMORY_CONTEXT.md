@@ -2,7 +2,7 @@
 
 > **Purpose:** Concise, verified shared architectural and domain memory for **Antigravity** and **Claude Code** sessions working in `d:\QuantPulse\QuantPluse`.
 > **Canonical Sources:** Synthesized from `..\Documentation&Prompts\QuantPulseMasterProductSpecBookv2.pdf` (v2.0, 11 pages) and the canonical Markdown specs in [`docs/`](./INDEX.md) (verified `2026-11-26`).
-> **Current Project Status:** **Phase 3 COMPLETE** — Phases 0–3 implemented and verified (`67/67` pytest, `ruff`, `mypy` clean across 31 source files): `.venv` (`growwapi 1.5.0`), DuckDB/Parquet lake + SQLite WAL/FK + Alembic, Groww/Mock adapters + daemon `FeedWorker` + `DEC-07` reconciler/poller, Wilder indicators (`technical.py`), causal MTF (`mtf.py`), deterministic Rank #5 price action (`price_action.py`, `DEC-05` V1 default), and symmetric Long+Short `Sahil5ParamStrategy` (`sahil_5param.py`, `DEC-06` V1 default). Ready for **Phase 4** (13-Tier Statistical Risk State Machine & Position Sizer — check `DEC-02`, `DEC-03`, `DEC-04`).
+> **Current Project Status:** **Phase 4 COMPLETE** — Phases 0–4 implemented and verified (`86/86` pytest, `ruff`, `mypy` clean across 34 source files): `.venv` (`growwapi 1.5.0`), DuckDB/Parquet lake + SQLite WAL/FK + Alembic, Groww/Mock adapters + daemon `FeedWorker` + `DEC-07` reconciler/poller, Wilder indicators + causal MTF + Sahil 5-Param Long/Short (`DEC-05`/`DEC-06` V1 Option A defaults), and 13-tier Risk Matrix + Cash/Futures Sizer + SQLite Circuit Breaker (`DEC-02`–`DEC-04` V1 Option A defaults). Ready for **Phase 5** (Backtester, April 2026 Cost Engine, 12 Metrics & 10k Monte Carlo).
 
 ---
 
@@ -71,7 +71,7 @@
 | :--- | :--- | :--- |
 | **Approved (`2026-11-27`)** | `DEC-07` (Live OBV reconciliation) | **Option A + Toggleable Option B in Settings:** Screener uses Option A (`get_historical_candles()` at close, OBV `PENDING_CLOSE` mid-bar); active Chart Inspector symbol supports toggleable `15s` `get_quote()` polling for live mid-candle volume |
 | **V1 Default Applied (Ph 3)** | `DEC-05` (Price Action), `DEC-06` (Options scope) | Option A: Deterministic candles + swing-pivot Fib (manual macro tags); Options `1H/2H ADX` regime-alert only |
-| **Before Phase 4** | `DEC-02` (Exact `Capital/OAS`), `DEC-03` (30-loss scope), `DEC-04` (1-lot fallback) | Exact `Capital/OAS` Conservative mode; 30 losses per `(strategy, style)`; 1-lot fallback allowed |
+| **V1 Default Applied (Ph 4)** | `DEC-02` (Exact `Capital/OAS`), `DEC-03` (30-loss scope), `DEC-04` (1-lot fallback) | Option A: Exact `Capital/OAS` Conservative mode; 30 losses per `(strategy, style)`; 1-lot fallback allowed |
 | **Before Phase 10** | `DEC-08` (Benchmark tier) | 200 live symbols + 1 active chart + 1 background screener |
 | **Before V2/V3** | `DEC-01` (SEBI/NSE legal posture) | Personal-only Paper V1; legal counsel required before V2/V3 commercialization |
 

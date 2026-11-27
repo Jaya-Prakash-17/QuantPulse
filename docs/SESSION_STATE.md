@@ -32,3 +32,8 @@
   - Implemented `backend/app/indicators/technical.py` (Wilder ADX/DMI w/ 28-bar warm-up & zero-denom `NaN` guards, ATR, EMA/SMA, RSI(5) edge cases, Stoch/StochRSI, CCI, Modified BB 20/1.0 SD, closed-bar OBV divergence) and `backend/app/strategy/{mtf,price_action,sahil_5param}.py` (zero-lookahead `bar_close_time <= T`, 5 styles, 3-TF EMA scoring, symmetric Long/Short, `PROVISIONAL` bar gating, `DEC-05` & `DEC-06` V1 Option A defaults).
   - **Verification:** `pytest backend/tests/test_sahil_strategy.py -v` (15/15 passed), `pytest -v` (67/67 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 31 files).
   - **Next / Open Decisions:** Review `DEC-02` (`Capital/OAS` vs rounded `OBS%`), `DEC-03` (30-loss counting scope), and `DEC-04` (1-lot fallback) or use stated V1 Option A defaults for **Phase 4** (13-Tier Risk Engine & Position Sizer).
+
+- **2026-11-27 | [Antigravity] | Phase 4 COMPLETE — 13-Tier Statistical Risk State Machine & Position Sizer**
+  - Implemented `backend/app/risk/{matrix,sizer,circuit_breaker}.py` and portfolio caps in `config.yaml` / `config.py` (exact 13-tier table `21%–81%`, 30-loss lock per strategy/style, Cash/Futures sizer w/ 2-lot cap & `DEC-04` 1-lot fallback, persistent SQLite `INDIFFERENT -> ALERT -> REACT -> QUIT` circuit breaker + CAPA audit log, and `Breakeven-Trailed Stop`).
+  - **Verification:** `pytest backend/tests/test_risk_engine.py -v` (19/19 passed), `pytest -v` (86/86 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 34 files).
+  - **Next:** Phase 5 — Look-ahead-free MTF backtester, effective-dated `2026-04-01` Indian Cost Engine, 12-Metric audit formulas, seeded 10,000-run Monte Carlo, and `POST /api/v1/backtest/run`.

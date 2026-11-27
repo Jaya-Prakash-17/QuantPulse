@@ -6,7 +6,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 4 — 13-Tier Statistical Risk State Machine & Cash/Futures Position Sizer; check `DEC-02`, `DEC-03`, `DEC-04` before implementation.)*
+- *(Next: Phase 5 — Look-ahead-free MTF Backtester, effective-dated April 2026 Indian Cost Engine, 12-Metric P&L Audit, seeded 10,000-run Monte Carlo, and `POST /api/v1/backtest/run`.)*
+
+## [0.5.0-phase4] - 2026-11-27
+### Added
+- **[Antigravity]** `backend/app/risk/matrix.py`: Verbatim 13-tier Statistical Risk Management Matrix (`21%`–`81%`, `OAS = 10 * Quit`), `resolve_risk_tier()` enforcing the 30-loss lock rule (`RISK-002`, `DEC-03`), and `compute_one_r()` supporting `DEC-02` Option A exact `Capital / OAS` default plus optional rounded OBS% / dedicated risk-capital modes.
+- **[Antigravity]** `backend/app/risk/sizer.py`: `calculate_position_size()` enforcing Cash `floor(qty/2)` 2-lot splits, `max_notional_pct`, `max_concurrent_positions`, Futures `min(2, ...)` lot cap, `DEC-04` Option A single-lot fallback warnings & 0-lot rejection, and `QUIT` lock enforcement; plus `evaluate_breakeven_trailed_stop()` (`RISK-006` labeled `"Breakeven-Trailed Stop"` with residual-risk disclosure).
+- **[Antigravity]** `backend/app/risk/circuit_breaker.py`: Persistent SQLite `RiskEngineService` (`INDIFFERENT 1.0R -> ALERT -> REACT 0.5R -> QUIT 0.0R Hard Lock`), single-win reset restricted to `INDIFFERENT`/`ALERT` (`RISK-004`), 2-win recovery in `REACT`, immutable `risk_audit_log` transitions, and mandatory CAPA unlock validation.
+- **[Antigravity]** `backend/tests/test_risk_engine.py`: 19 Phase 4 gate tests verifying all 13 matrix rows verbatim, 30-loss lock, Cash/Futures sizer & fallbacks, Breakeven-Trailed Stop, full circuit-breaker transition matrix, SQLite restart persistence, and CAPA unlock audit trail.
+
+### Changed
+- **[Antigravity]** `config.yaml`, `backend/app/core/config.py`: Added `max_notional_pct: 20.0` and `max_concurrent_positions: 5` under `risk:` (`RISK-003`).
+
+### Verified
+- **[Antigravity]** `.\.venv\Scripts\pytest.exe backend/tests/test_risk_engine.py -v` → **19/19 passed** (2.10s); `.\.venv\Scripts\pytest.exe -v` → **86/86 passed** (3.79s); `.\.venv\Scripts\ruff.exe check backend` → **0 errors**; `.\.venv\Scripts\mypy.exe backend/app` → **0 issues (34 files)**.
 
 ## [0.4.0-phase3] - 2026-11-27
 ### Added

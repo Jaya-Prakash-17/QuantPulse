@@ -68,8 +68,10 @@ alerts:
   telegram_enabled: false
   desktop_enabled: false
 
-# RISK-002: Default accuracy lock
+# RISK-002 / RISK-003: Default accuracy lock & portfolio caps
 risk:
   default_accuracy_pct: 21              # Locked until >= 30 closed losses per (strategy, style)
   min_losses_to_unlock: 30              # DEC-03
   max_futures_lots: 2                   # RISK-003
+  max_notional_pct: 20.0                # RISK-003 max % of capital in one Cash position
+  max_concurrent_positions: 5           # RISK-003 portfolio position cap

@@ -90,6 +90,8 @@ class RiskSettings(BaseSettings):
     default_accuracy_pct: int = 21
     min_losses_to_unlock: int = 30
     max_futures_lots: int = 2
+    max_notional_pct: float = 20.0
+    max_concurrent_positions: int = 5
 
 
 class AppSettings(BaseSettings):
