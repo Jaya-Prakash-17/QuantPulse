@@ -6,7 +6,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 10 — Reproducible 200-symbol hardware/latency benchmark script, `start_quantpulse.bat` / `start_quantpulse.sh` local-only launchers, and final benchmark audit against `ARCH-005`.)*
+- *(QuantPulse V1 Phases 0–10 complete; zero pending V1 build phases. Ready for live `start_quantpulse.bat` paper workstation launch or V2 planning after legal/broker review.)*
+
+## [1.0.0-v1-phase10] - 2026-11-27
+### Added
+- **[Antigravity]** **Phase 10 — Reproducible Hardware Benchmark & Safe One-Click Launchers** (`ARCH-001`, `ARCH-002`, `ARCH-005`, `DEC-08`, `AGENT-005`):
+  - `start_quantpulse.bat`, `start_quantpulse.sh`, & `backend/app/core/launcher_helper.py`: Created local-`.venv`-only single-process launchers enforcing `EXECUTION_MODE=PAPER_ONLY`, binding `127.0.0.1:8000` serving `frontend/dist/`, and opening the browser cleanly once loopback port `8000` is listening.
+  - `backend/benchmarks/__init__.py` & `backend/benchmarks/run_phase10_benchmark.py`: Implemented reproducible 200-symbol NSE F&O isolated benchmark (Parquet seed, DuckDB `LIVE`/`BACKTEST` cap checks, `MockBrokerAdapter` + `FeedWorker` + `CandleAggregator` burst, 200-symbol Sahil 5-Param scan, 50-query Chart Inspector latency probe, concurrent `ProcessPoolExecutor` 10k-MC Backtest + `/api/v1/system/health` ping, and `psutil` RSS telemetry).
+  - `backend/tests/test_benchmark_phase10.py`: Added 3 verification tests for launcher safety invariants, browser-readiness helper timeout, and benchmark target compliance.
+### Changed
+- **[Antigravity]** `backend/app/routers/screener.py`, `backend/app/routers/system.py`, & `backend/app/routers/backtest.py`: Parameterized Chart DuckDB SQL (`SEC-004`), replaced per-row Pandas `.iloc` indexing in `_load_chart_payload_sync` with array serialization (`p95` chart query improved from `258.63 ms` -> `28.13 ms`), moved `data/` disk sizing off the event loop in `/api/v1/system/health`, and isolated `POST /api/v1/backtest/run` into a bounded `ProcessPoolExecutor(max_workers=1)` (`ARCH-002` — health `p95` during backtest improved from `305.17 ms` -> `17.93 ms`).
+- **Verified Checks & Measured 200-Symbol Hardware Benchmark (`task-856`):**
+  - `.\.venv\Scripts\ruff.exe check backend` -> `All checks passed!`
+  - `.\.venv\Scripts\mypy.exe backend/app backend/benchmarks` -> `Success: no issues found in 55 source files`
+  - `.\.venv\Scripts\pytest.exe -v` -> `108 passed`
+  - `npm run typecheck`, `npm test` (`5 passed`), `npm run build` (`269ms`, zero warnings)
+  - `run_phase10_benchmark` (`200` symbols, `90` bars/TF, `2000` WS ticks, `50` chart queries, `10000` MC runs): `rss_live_200sym_mb=215.41 MB` (peak `218.10 MB`, ceiling `350 MB`), `chart_query_p50_ms=23.43 ms`, `chart_query_p95_ms=28.13 ms` (ceiling `100 ms`), `health_during_bt_p95_ms=17.93 ms` (ceiling `100 ms`), `dropped_overflow_ticks=0`, `duckdb_live_memory_limit=244.1 MiB` (`threads=2`), `duckdb_backtest_memory_limit=488.2 MiB`, `parquet_footprint_mb=3.66 MB`.
 
 ## [0.10.0-phase9] - 2026-11-27
 ### Added

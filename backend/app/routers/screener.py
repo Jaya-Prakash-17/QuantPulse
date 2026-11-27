@@ -216,10 +216,9 @@ def _load_chart_payload_sync(
         return {"symbol": symbol, "interval": interval, "candles": [], "obv_state": "EMPTY"}
 
     with duckdb_connection(mode=DuckDBMode.LIVE) as conn:
-        path_sql = str(path.resolve()).replace("'", "''")
         df = conn.execute(
-            f"SELECT * FROM read_parquet('{path_sql}') "
-            f"ORDER BY bar_open_time DESC LIMIT {int(limit)}"
+            "SELECT * FROM read_parquet(?) ORDER BY bar_open_time DESC LIMIT ?",
+            [str(path.resolve()), int(limit)],
         ).fetchdf()
 
     df = df.sort_values("bar_open_time").reset_index(drop=True)
@@ -257,28 +256,43 @@ def _load_chart_payload_sync(
     obv_s = obv(df, closed_only=True)
     adx_df = adx_dmi(df, 14) if len(df) >= 28 else pd.DataFrame({"adx": [float("nan")] * len(df)})
 
-    candles: list[dict[str, Any]] = []
-    for i in range(len(df)):
-        row = df.iloc[i]
-        t_sec = int(pd.Timestamp(row["bar_open_time"]).timestamp())
-        candles.append(
-            {
-                "time": t_sec,
-                "open": float(row["open"]),
-                "high": float(row["high"]),
-                "low": float(row["low"]),
-                "close": float(row["close"]),
-                "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
-                "is_closed": bool(row["is_closed"]),
-                "ema20": float(ema20.iloc[i]) if pd.notna(ema20.iloc[i]) else None,
-                "ema50": float(ema50.iloc[i]) if pd.notna(ema50.iloc[i]) else None,
-                "bb_upper": float(bb["upper"].iloc[i]) if pd.notna(bb["upper"].iloc[i]) else None,
-                "bb_lower": float(bb["lower"].iloc[i]) if pd.notna(bb["lower"].iloc[i]) else None,
-                "rsi5": float(rsi5.iloc[i]) if pd.notna(rsi5.iloc[i]) else None,
-                "obv": float(obv_s.iloc[i]) if pd.notna(obv_s.iloc[i]) else None,
-                "adx14": float(adx_df["adx"].iloc[i]) if pd.notna(adx_df["adx"].iloc[i]) else None,
-            }
-        )
+    def _opt_floats(series: pd.Series) -> list[float | None]:
+        return [None if pd.isna(v) else float(v) for v in series.tolist()]
+
+    times_sec = [int(pd.Timestamp(ts).timestamp()) for ts in df["bar_open_time"].tolist()]
+    opens = [float(v) for v in df["open"].tolist()]
+    highs = [float(v) for v in df["high"].tolist()]
+    lows = [float(v) for v in df["low"].tolist()]
+    closes = [float(v) for v in df["close"].tolist()]
+    volumes = [None if pd.isna(v) else int(v) for v in df["volume"].tolist()]
+    closed_flags = [bool(v) for v in df["is_closed"].tolist()]
+    ema20_vals = _opt_floats(ema20)
+    ema50_vals = _opt_floats(ema50)
+    bb_up_vals = _opt_floats(bb["upper"])
+    bb_low_vals = _opt_floats(bb["lower"])
+    rsi5_vals = _opt_floats(rsi5)
+    obv_vals = _opt_floats(obv_s)
+    adx14_vals = _opt_floats(adx_df["adx"])
+
+    candles: list[dict[str, Any]] = [
+        {
+            "time": times_sec[i],
+            "open": opens[i],
+            "high": highs[i],
+            "low": lows[i],
+            "close": closes[i],
+            "volume": volumes[i],
+            "is_closed": closed_flags[i],
+            "ema20": ema20_vals[i],
+            "ema50": ema50_vals[i],
+            "bb_upper": bb_up_vals[i],
+            "bb_lower": bb_low_vals[i],
+            "rsi5": rsi5_vals[i],
+            "obv": obv_vals[i],
+            "adx14": adx14_vals[i],
+        }
+        for i in range(len(df))
+    ]
 
     obv_state = "PENDING_CLOSE" if forming is not None else "CLOSED"
     return {

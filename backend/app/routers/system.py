@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Any
@@ -58,8 +59,12 @@ async def get_system_health(request: Request) -> dict[str, Any]:
     runtime = _get_runtime(request)
     proc = psutil.Process(os.getpid())
     rss_mb = round(proc.memory_info().rss / (1024 * 1024), 2)
-    data_mb = round(get_data_dir_size_bytes() / (1024 * 1024), 2)
-    free_disk_mb = round(get_free_disk_bytes() / (1024 * 1024), 2)
+    data_bytes, free_bytes = await asyncio.gather(
+        asyncio.to_thread(get_data_dir_size_bytes),
+        asyncio.to_thread(get_free_disk_bytes),
+    )
+    data_mb = round(data_bytes / (1024 * 1024), 2)
+    free_disk_mb = round(free_bytes / (1024 * 1024), 2)
 
     worker = runtime.feed_worker
     agg = runtime.aggregator

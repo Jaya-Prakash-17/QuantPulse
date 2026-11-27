@@ -8,6 +8,8 @@ and returns the TradingView-style 4-tab payload (BT-005).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import functools
 import json
 from dataclasses import asdict
 from typing import Any, Literal
@@ -96,6 +98,47 @@ def _serialize_report(report: BacktestReport) -> dict[str, Any]:
     }
 
 
+def _run_backtest_subprocess(
+    *,
+    symbol: str,
+    segment: str,
+    exchange: str,
+    strategy_key: str,
+    style: StyleProfile,
+    trend_df: pd.DataFrame,
+    mom_df: pd.DataFrame,
+    exec_df: pd.DataFrame,
+    initial_capital: float,
+    tick_size: float,
+    lot_size: int,
+    directions: tuple[str, ...],
+    random_seed: int,
+    mc_runs: int,
+    mc_mode: str,
+    overrides: CostOverrides | None,
+) -> BacktestReport:
+    """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
+    engine = BacktestEngine()
+    return engine.run(
+        symbol=symbol,
+        segment=segment,
+        exchange=exchange,
+        strategy_key=strategy_key,
+        style=style,
+        trend_df=trend_df,
+        momentum_df=mom_df,
+        exec_df=exec_df,
+        initial_capital=initial_capital,
+        tick_size=tick_size,
+        lot_size=lot_size,
+        directions=directions,
+        random_seed=random_seed,
+        mc_runs=mc_runs,
+        mc_mode=mc_mode,
+        cost_overrides=overrides,
+    )
+
+
 @router.post("/run")
 async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
     """Run look-ahead-free MTF backtest + Monte Carlo and persist run metadata."""
@@ -123,27 +166,29 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         else None
     )
 
-    engine = BacktestEngine()
+    loop = asyncio.get_running_loop()
     try:
-        report = await asyncio.to_thread(
-            engine.run,
-            symbol=payload.symbol,
-            segment=payload.segment,
-            exchange=payload.exchange,
-            strategy_key=payload.strategy_key,
-            style=payload.style_profile,
-            trend_df=trend_df,
-            momentum_df=mom_df,
-            exec_df=exec_df,
-            initial_capital=payload.initial_capital,
-            tick_size=payload.tick_size,
-            lot_size=payload.lot_size,
-            directions=tuple(payload.directions),
-            random_seed=payload.random_seed,
-            mc_runs=payload.mc_runs,
-            mc_mode=payload.mc_mode,
-            cost_overrides=overrides,
-        )
+        with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
+            fn = functools.partial(
+                _run_backtest_subprocess,
+                symbol=payload.symbol,
+                segment=payload.segment,
+                exchange=payload.exchange,
+                strategy_key=payload.strategy_key,
+                style=payload.style_profile,
+                trend_df=trend_df,
+                mom_df=mom_df,
+                exec_df=exec_df,
+                initial_capital=payload.initial_capital,
+                tick_size=payload.tick_size,
+                lot_size=payload.lot_size,
+                directions=tuple(payload.directions),
+                random_seed=payload.random_seed,
+                mc_runs=payload.mc_runs,
+                mc_mode=payload.mc_mode,
+                overrides=overrides,
+            )
+            report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

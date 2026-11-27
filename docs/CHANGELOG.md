@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.13] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 10 COMPLETE — V1 Feature-Complete** with measured 200-symbol `psutil` RSS, DuckDB limit, and Chart/Health `p95` latency benchmarks.
+
 ## [2.0.12] - 2026-11-27
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 9 COMPLETE** (Screens 3–5 implemented, code-split Vite bundle built cleanly, lifespan DB schema initialization added) and queued Phase 10.
