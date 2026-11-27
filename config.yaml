@@ -1,0 +1,73 @@
+# QuantPulse Application Configuration
+# AGENT-005: V1 PAPER-ONLY hard lock — do NOT change execution_mode in V1
+# AGENT-012: Volatile numbers (STT, API limits) live in config/cost_schedules.yaml and docs/SOURCE_REGISTER.md
+
+app:
+  name: "QuantPulse"
+  version: "0.1.0"
+  execution_mode: "PAPER_ONLY"           # PRD-001 — MUST remain PAPER_ONLY in V1
+  bind_host: "127.0.0.1"                 # SEC-002 — loopback only
+  bind_port: 8000
+
+# ARCH-005: DuckDB memory caps
+duckdb:
+  live_limit_mb: 256                     # Live screening cap (SET memory_limit)
+  backtest_limit_mb: 512                 # Backtest worker burst cap (isolated process)
+  threads: 2                             # SET threads
+
+# ARCH-004 / ARCH-005: Storage budget
+storage:
+  data_dir: "data"                       # Relative to repo root
+  data_storage_cap_gb: 2.0              # Total data/ cap (Parquet + SQLite + logs + exports)
+  os_free_disk_min_mb: 500              # Minimum free OS disk before halting ingestion
+  parquet_compression: "ZSTD"
+  rollup_1m_to_15m_after_days: 90       # Auto roll-up old 1m candles to 15m
+
+# ARCH-003: SQLite operational database
+sqlite:
+  db_path: "data/quantpulse.db"
+  journal_mode: "WAL"
+  foreign_keys: true
+  busy_timeout_ms: 5000
+  backup_keep_count: 7                   # Daily hot-backup retention
+
+# DATA-004: Per-category rate limit caps (conservative, below Groww provider ceilings)
+groww_rate_limits:
+  auth_max_per_day: 5                    # Normal: 1 daily token; 5 max on error retry
+  live_data_req_per_sec: 4               # Provider: 10/sec
+  live_data_req_per_min: 180             # Provider: 300/min
+  non_trading_req_per_sec: 8             # Provider: 20/sec
+  non_trading_req_per_min: 300           # Provider: 500/min
+  ws_max_instruments: 200                # DEC-08 default; Groww hard cap: 1000
+
+# DATA-006: Live feed health thresholds
+feed:
+  tick_queue_maxsize: 10000              # ARCH-002 bounded queue
+  stale_threshold_sec: 15               # Flag STALE if no tick > 15s during market hours
+  clock_drift_warn_ms: 3000             # Log warning if abs(local - tsInMillis) > 3s
+  market_hours_start_ist: "09:15"       # NSE session open
+  market_hours_end_ist: "15:30"         # NSE session close
+
+# SEC-005: Logging
+logging:
+  level: "INFO"
+  format: "json"
+  max_bytes: 10485760                    # 10 MB
+  backup_count: 5
+  redact_patterns:
+    - "Authorization"
+    - "api_key"
+    - "token"
+    - "secret"
+    - "bot_token"
+
+# SEC-008: Alerts (disabled by default)
+alerts:
+  telegram_enabled: false
+  desktop_enabled: false
+
+# RISK-002: Default accuracy lock
+risk:
+  default_accuracy_pct: 21              # Locked until >= 30 closed losses per (strategy, style)
+  min_losses_to_unlock: 30              # DEC-03
+  max_futures_lots: 2                   # RISK-003

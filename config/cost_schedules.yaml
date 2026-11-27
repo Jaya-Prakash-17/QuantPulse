@@ -1,0 +1,95 @@
+# QuantPulse Effective-Dated Indian Statutory Cost & Slippage Schedules
+# BT-004 / AGENT-012: Keyed by effective_from date, exchange, segment, side
+# Verified 2026-11-26 against SRC-06 (Groww Help STT page) and Union Budget 2026
+# DO NOT hardcode these rates as constants — always load from this file
+
+schedules:
+  - effective_from: "2026-04-01"
+    exchange: "NSE"
+    segments:
+
+      # --- NSE Cash Delivery (CNC) ---
+      cash_delivery:
+        brokerage:
+          type: "min_of"
+          flat_per_order: 20.00          # ₹20
+          pct_of_turnover: 0.001         # 0.1%
+          minimum: 5.00                  # ₹5 minimum
+        stt:
+          buy_pct: 0.001                 # 0.10% on buy
+          sell_pct: 0.001                # 0.10% on sell
+        exchange_txn_pct: 0.0000297      # 0.00297%
+        sebi_turnover_pct: 0.000001      # ₹10/Cr = 0.0001%
+        stamp_duty:
+          buy_pct: 0.00015              # 0.015% on buy
+          sell_pct: 0.0                  # None on sell
+        gst_pct: 0.18                    # 18% on (Brokerage + Exch + SEBI + IPFT)
+        dp_charges:
+          enabled: true
+          per_sell_scrip: 15.93          # ~₹15.93 (configurable, Groww DP charge)
+          gst_on_dp_pct: 0.18
+        slippage:
+          default_mode: "ticks"
+          default_value: 2               # 2 ticks
+
+      # --- NSE Cash Intraday (MIS) ---
+      cash_intraday:
+        brokerage:
+          type: "min_of"
+          flat_per_order: 20.00
+          pct_of_turnover: 0.001
+          minimum: 5.00
+        stt:
+          buy_pct: 0.0                   # None on buy
+          sell_pct: 0.00025              # 0.025% sell only
+        exchange_txn_pct: 0.0000297
+        sebi_turnover_pct: 0.000001
+        stamp_duty:
+          buy_pct: 0.00003              # 0.003% on buy
+          sell_pct: 0.0
+        gst_pct: 0.18
+        dp_charges:
+          enabled: false                 # No DP on intraday
+        slippage:
+          default_mode: "ticks"
+          default_value: 2
+
+      # --- NSE Equity Futures (NRML / MIS) ---
+      equity_futures:
+        brokerage:
+          type: "flat"
+          flat_per_order: 20.00          # Flat ₹20/order
+        stt:
+          buy_pct: 0.0                   # None on buy
+          sell_pct: 0.0005               # 0.05% sell only (Budget 2026, SRC-06)
+        exchange_txn_pct: 0.0000173      # 0.00173%
+        sebi_turnover_pct: 0.000001
+        stamp_duty:
+          buy_pct: 0.00002              # 0.002% on buy
+          sell_pct: 0.0
+        gst_pct: 0.18
+        dp_charges:
+          enabled: false
+        slippage:
+          default_mode: "ticks"
+          default_value: 2
+
+      # --- NSE Equity Options (V2 — not used in V1 backtesting) ---
+      equity_options:
+        brokerage:
+          type: "flat"
+          flat_per_order: 20.00
+        stt:
+          buy_pct: 0.0
+          sell_pct: 0.0015               # 0.15% sell premium (Budget 2026, SRC-06)
+        exchange_txn_pct: 0.0003503      # 0.03503% on premium
+        sebi_turnover_pct: 0.000001
+        stamp_duty:
+          buy_pct: 0.00003              # 0.003% on buy
+          sell_pct: 0.0
+        gst_pct: 0.18
+        dp_charges:
+          enabled: false
+        slippage:
+          default_mode: "percent"
+          default_value: 0.005           # 0.5% default

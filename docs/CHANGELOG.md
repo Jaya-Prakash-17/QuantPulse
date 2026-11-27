@@ -1,0 +1,25 @@
+# QuantPulse Documentation Changelog
+
+Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
+
+## [2.0.2] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md`: Updated project status from Pre-Phase 0 to **Phase 0 COMPLETE** with `.venv`, configs, backend scaffold, and passing gate tests.
+- **[Antigravity]** `docs/SESSION_STATE.md`: Appended Phase 0 completion handoff entry with gate results and Phase 1 next steps.
+
+## [2.0.1] - 2026-11-27
+### Added
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md`: Synthesized single-pass architectural, Groww contract, Sahil 5-Param MTF, 13-tier risk, Budget 2026 Indian cost, Paper Journal, UI/UX, and Open Decisions memory context from `QuantPulseMasterProductSpecBookv2.pdf` and v2.0 Markdown suite.
+- **[Antigravity]** `docs/SESSION_STATE.md`: Initialized cross-agent session handoff log (`AGENT-011`).
+- **[Antigravity]** `docs/CHANGELOG.md` and root `CHANGELOG.md`: Established dual-level changelog tracking indexed by `docs/INDEX.md`.
+
+### Changed
+- **[Antigravity]** `AGENTS.md`, `CLAUDE.md`, `README.md`, `docs/INDEX.md`, `docs/08_AI_AGENT_BUILD_PROMPTS_AND_SAFETY.md`: Added shared Antigravity ↔ Claude Code rules `AGENT-013` (SOLID principles), `AGENT-014` (mandatory changelog & docs updates), and `AGENT-015` (mandatory subagent delegation instructions), plus accurate reference to `QuantPulseMasterProductSpecBookv2.pdf`.
+
+## [2.0.0] - 2026-11-26
+### Changed
+- Full v1.0 -> v2.0 specification audit and refactoring (`AUD-01` through `AUD-16` resolved in `docs/DOCUMENTATION_AUDIT.md`):
+  - Fixed Groww `subscribe_ltp` contract (`tsInMillis` + `ltp` only) and mandated closed-bar volume/OI reconciliation (`DATA-006`).
+  - Migrated historical data spec from deprecated endpoint to `get_historical_candles`, `get_expiries`, and `get_contracts` (`DATA-002`).
+  - Updated statutory STT schedule to Budget 2026 (`effective_from: 2026-04-01`: Futures sell `0.05%`, Options sell premium `0.15%`, `BT-004`).
+  - Isolated blocking `feed.consume()` into daemon thread + bounded queue (`ARCH-002`), added Windows Threat Model (`SEC-001`–`008`), SEBI/NSE 58/2026 regulatory honesty (`PRD-006`), symmetric Short strategy rules (`STRAT-003`), and `OPEN_DECISIONS.md` (`DEC-01`–`DEC-08`).

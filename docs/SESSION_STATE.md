@@ -1,0 +1,17 @@
+# QuantPulse — Session State & Cross-Agent Handoff Log
+
+> **Policy (`AGENT-011`):** Every **Antigravity** or **Claude Code** session MUST append a concise 3–5 line entry at the end of a phase or handoff so the next session resumes immediately with zero redundant discovery.
+
+- **2026-11-27 | [Antigravity] | Pre-Phase 0 — Repo Initialization, Shared Rules & Memory Context**
+  - Initialized git repository in `d:\QuantPulse\QuantPluse` (`.gitignore` added) and imported canonical v2.0 spec suite (`docs/`, `assets/`) synthesized alongside `..\Documentation&Prompts\QuantPulseMasterProductSpecBookv2.pdf`.
+  - Established shared Antigravity ↔ Claude Code governance in `AGENTS.md` (`AGENT-001`–`AGENT-015`: SOLID mandate, mandatory changelog/doc synchronization, subagent prompting rules) and `CLAUDE.md` (`@AGENTS.md`).
+  - Created `docs/MEMORY_CONTEXT.md`, `CHANGELOG.md`, `docs/CHANGELOG.md`, and `docs/SESSION_STATE.md`. No dependencies installed (`AGENT-002` preserved).
+  - **Verification:** `git status` and directory/link inventory verified clean inside repo root.
+  - **Next / Open Blockers:** Review `docs/OPEN_DECISIONS.md` (`DEC-01`–`DEC-08`) with owner or proceed into **Phase 0** (explicit `Y/n` install permission gate before creating `./.venv`).
+
+- **2026-11-27 | [Antigravity] | Phase 0 COMPLETE — Project Scaffolding & Permission-Gated Python Environment**
+  - Created local `.venv` (Python 3.13.7) with 51 pinned packages (~490 MB, user-approved per `AGENT-002`), `pyproject.toml` (direct deps pinned per `ARCH-006`), and `requirements.lock`.
+  - Created `config.yaml` (`PAPER_ONLY`, DuckDB `256/512 MB`, storage `2.0 GB`, Groww rate limits, risk `21%/30` defaults), `config/cost_schedules.yaml` (Budget 2026 `effective_from: 2026-04-01`), and `.env.example`.
+  - Scaffolded `backend/app/{core,brokers,services,models,routers,indicators,strategy,risk,backtest,journal,storage}/` with `__init__.py`. Created `backend/app/core/config.py` (Pydantic-settings, PAPER_ONLY validator), `backend/app/core/exceptions.py`, and `backend/tests/test_config.py`.
+  - **Gate:** `pytest backend/tests/test_config.py -v` → **5/5 passed** (0.29s). `pytest --version` → `8.4.2` inside `.venv`. `git status` → all files inside repo root.
+  - **Next:** Phase 1 — `duckdb_client.py`, `parquet_store.py`, `storage_guard.py`, SQLite WAL+FK+Alembic migrations for 8 tables. Gate: `pytest backend/tests/test_data_lake.py`.

@@ -1,0 +1,41 @@
+# Volume 2: System Architecture, Concurrency, Schemas & Security
+
+**Version:** `2.0.0` | **Last Verified:** `2026-11-26`
+
+## 2.1 Single-Host Architecture & Concurrency Model
+| Requirement ID | Rule | Verification |
+| :--- | :--- | :--- |
+| **`ARCH-001`** | QuantPulse **MUST** run as one native Python 3.12+ `FastAPI` + `Uvicorn` process serving both `/api/v1/*`, `/ws/live`, and the pre-built static `Vite + React` bundle (`frontend/dist/`) on `127.0.0.1:8000` (no Docker, PostgreSQL, Redis, or persistent Node dev server). | Startup script launches single `uvicorn` process; `GET /` serves built SPA. |
+| **`ARCH-002`** | **Non-Blocking Event Loop & Bounded Queues:** Because Groww's `GrowwFeed.consume()` is blocking (`SRC-04`), it **MUST** execute in a dedicated daemon `threading.Thread` pushing raw ticks into a bounded `queue.Queue(maxsize=10000)` (drop-oldest on overflow with dropped-tick counter). CPU-bound backtests and Monte Carlo runs **MUST** run in a bounded `ProcessPoolExecutor(max_workers=1)` or worker thread so the FastAPI event loop never blocks. | Load test verifies `/api/v1/system/health` responds in `< 100 ms` during an active backtest and live tick burst. |
+| **`ARCH-003`** | **SQLite Concurrency & Integrity:** `data/quantpulse.db` **MUST** enable `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA busy_timeout=5000;`, and route writes through a serialized async write lock (single-writer policy). Automated daily `.db` hot-backup (`sqlite3.backup`) **SHOULD** keep last 7 snapshots. | `pytest` verifies FK constraint rejection and concurrent read/write stability without `database is locked` errors. |
+| **`ARCH-004`** | **Atomic Parquet Writes & Disk-Full Protection:** Every Parquet write or compaction **MUST** write to `*.parquet.tmp`, flush/fsync, and atomically `os.replace()` into place. Before writing, `storage_guard.py` **MUST** check free disk space (`>= 500 MB` OS safety margin) and halt non-essential ingestion gracefully if disk is full. | Crash-simulation test verifies zero corrupt Parquet files; low-disk mock triggers graceful pause + UI alert. |
+| **`ARCH-005`** | **Reconciled RAM & Storage Benchmark Specifications (Not Unmeasured Claims):** DuckDB **MUST** enforce `SET memory_limit='256MB'; SET threads=2;` during live screening and **MAY** burst to `512MB` exclusively inside isolated backtest worker runs. Storage cap (`2.0 GB` default) explicitly governs **`data/` (Parquet + SQLite + logs + exports)**, separate from the ~1.0 GB Python `.venv` + frontend build footprint. Target benchmark (to be measured on target 8 GB HP Victus in Phase 10, `DEC-08`): 200 live symbols + 1 active chart tab -> Python backend RSS `<= 350 MB`, single browser tab `<= 200 MB`, historical chart query `p95 <= 100 ms`. | Phase 10 benchmark script records actual `psutil` RSS, DuckDB memory, and query `p95` latency; never claim pass without observed output. |
+| **`ARCH-006`** | **Lean Dependency Policy:** Standardize on `NumPy` + `Pandas` for indicators/backtesting (avoid duplicating both `Polars` and `Pandas` in V1) and pin direct dependencies in `pyproject.toml` + lockfile (`uv.lock` or `requirements.lock`). | Single dataframe library verified in `pyproject.toml`; lockfile committed. |
+
+## 2.2 DuckDB + Parquet Candle Lake Schema
+Partition path: `data/parquet/{exchange}/{segment}/{interval}/{symbol}.parquet` (`compression='ZSTD'`).
+All timestamps **MUST** be stored in UTC (`TIMESTAMPTZ`) and converted to `Asia/Kolkata` (`IST`) at display/session boundaries:
+- `bar_open_time` (`TIMESTAMPTZ`), `bar_close_time` (`TIMESTAMPTZ`), `open`, `high`, `low`, `close` (`DOUBLE`), `volume` (`BIGINT`, nullable on provisional live bars), `oi` (`BIGINT`, nullable on provisional live bars), `is_closed` (`BOOLEAN`), `source` (`VARCHAR`: `GROWW_HIST` | `GROWW_LTP_AGG`).
+
+## 2.3 SQLite Operational Database DDL (`data/quantpulse.db`)
+All tables require `PRAGMA foreign_keys = ON`. Key tables:
+- `watchlists(id, name, segment, symbols_json, created_at)`
+- `instruments(groww_symbol PRIMARY KEY, exchange, segment, trading_symbol, exchange_token, lot_size, tick_size, expiry_date, strike_price, option_type, refreshed_at)` — refreshed daily from Groww instruments CSV (`SRC-04`).
+- `strategy_configs(id, strategy_key, style_profile, params_json, is_active, updated_at)`
+- `screener_signals(id, detected_at_utc, bar_close_time_utc, symbol, segment, strategy_key, style_profile, direction, bar_state, tf_score, adx_14, plus_di, minus_di, rsi_5, atr_value, obv_status, price_action_tag, status, entry_price, stop_loss, lot1_target, suggested_qty, risk_rupees)` — supports both `LONG` and `SHORT`.
+- `paper_trades(id, signal_id, symbol, segment, strategy_key, style_profile, direction, order_type, entry_time_utc, entry_price, initial_sl, current_sl, planned_r_rupees, total_qty, lot1_qty, lot2_qty, lot1_status, lot1_exit_price, lot1_exit_time_utc, lot2_status, lot2_exit_price, lot2_exit_time_utc, gross_pnl, total_charges, net_pnl, realized_r, behavior_penalty, five_param_snapshot_json, entry_chart_png, exit_chart_png, capa_notes, status)`
+- `risk_state(strategy_key, style_profile, total_capital, risk_mode, logged_losses_count, system_accuracy_pct, current_loss_streak, circuit_state, current_obs_pct, current_oas, current_r_value, size_multiplier, updated_at_utc, PRIMARY KEY(strategy_key, style_profile))`
+- `risk_audit_log(id, strategy_key, style_profile, event_time_utc, prev_state, new_state, trigger_reason, capa_note, operator_confirmed)`
+- `backtest_runs(id, created_at_utc, strategy_key, style_profile, universe_name, start_date, end_date, data_hash, engine_version, cost_schedule_version, random_seed, properties_json, summary_metrics_json, monte_carlo_json)`
+
+## 2.4 Windows Local Workstation Security & Threat Model (`SEC-001` to `SEC-008`)
+> **Honest Residual Risk:** Binding to `127.0.0.1` does NOT make an app immune to compromise. Any malware or unauthorized process running under the same Windows user account can still inspect local files, memory, or loopback ports. The controls below defend against accidental network exposure, malicious browser tabs (DNS rebinding / CSRF), secret leakage, and spreadsheet injection.
+
+- **`SEC-001` (Credential Storage):** Long-lived secrets (Groww API Key/Secret, TOTP secret if used, Telegram Bot Token) **MUST** be stored via OS-protected Windows Credential Manager (`keyring` / DPAPI). Plaintext `.env` is permitted **only** for local dev overrides, is `.gitignore`d, and **MUST NEVER** be described as encrypted. Broker credentials/tokens **MUST NEVER** be sent to the browser.
+- **`SEC-002` (Loopback, Host/Origin & Session Auth):** FastAPI **MUST** bind exclusively to `127.0.0.1`, enforce strict `Host` header allowlist (`127.0.0.1:8000`, `localhost:8000`), reject cross-origin CORS/WebSocket `Origin` headers, and require a per-boot random CSRF/session token for all mutating `POST/PUT/DELETE` endpoints and `/ws/live`.
+- **`SEC-003` (Path & Input Validation):** Validate all symbols, filenames, and paths via Pydantic strict regexes; reject `..`, drive letters, and symlinks outside `./data/`.
+- **`SEC-004` (SQL & XSS Safety):** Parameterized SQLAlchemy/DuckDB queries only; zero raw string interpolation; React auto-escaping with zero `dangerouslySetInnerHTML`.
+- **`SEC-005` (Secret-Redacting Logs):** Rotating JSON logs (`maxBytes=10MB`, 5 backups) with automatic redaction of `Authorization`, `api_key`, `token`, `secret`, and `bot_token`.
+- **`SEC-006` (CSV/Excel Formula Injection Protection):** All string cells exported to `.xlsx`/`.csv` starting with `=`, `+`, `-`, `@`, `	`, or `` **MUST** be prefixed with a single quote (`'`) unless explicitly generated as a trusted `12_Metric_Audit` formula cell. Imported CSVs **MUST** be parsed as plain text with size cap (`<= 25 MB`).
+- **`SEC-007` (Single-Instance Lock):** Use a local PID/lockfile (`data/quantpulse.lock`) to prevent two instances from corrupting SQLite/Parquet or double-minting Groww tokens.
+- **`SEC-008` (Opt-In External Alerts):** Telegram notifications **MUST** be disabled by default, require explicit user opt-in, and send minimal non-account-identifying alert payloads (no broker account ID or total net worth).

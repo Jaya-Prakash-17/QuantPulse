@@ -1,0 +1,39 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Secrets & local overrides (SEC-001)
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies & built static bundle (ARCH-001 / Phase 8-9)
+frontend/node_modules/
+frontend/dist/
+
+# Local runtime data lake, SQLite DB, exports, locks & logs (ARCH-003..005, SEC-005, SEC-007)
+data/
+logs/
+*.parquet
+*.parquet.tmp
+*.db
+*.db-wal
+*.db-shm
+*.lock
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
