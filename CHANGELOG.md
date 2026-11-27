@@ -6,7 +6,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 9 — Screen 3 Backtest Lab + Monte Carlo Fan + April 2026 Cost Drawer, Screen 4 4-Stage Risk Circuit Breaker + Trade Journal + Excel Export, Screen 5 Groww Connection + Telemetry + Storage Cap Slider, and full 5-screen UI smoke suite.)*
+- *(Next: Phase 10 — Reproducible 200-symbol hardware/latency benchmark script, `start_quantpulse.bat` / `start_quantpulse.sh` local-only launchers, and final benchmark audit against `ARCH-005`.)*
+
+## [0.10.0-phase9] - 2026-11-27
+### Added
+- **[Antigravity]** **Phase 9 — Backtest Lab (Screen 3), Risk & Paper Journal (Screen 4), Data Lake Health (Screen 5) & Backend Startup Schema Ensure** (`UI-001`–`UI-006`, `BT-004`–`BT-006`, `RISK-001`–`RISK-006`, `ARCH-003`–`ARCH-005`):
+  - **Screen 3 — Backtest Lab & Monte Carlo (`frontend/src/components/BacktestLab.tsx`, `frontend/src/components/BacktestChartsSvg.tsx`):**
+    - 4 TradingView-style tabs (`Overview`, `Performance Summary`, `List of Trades`, `Properties`), 6 summary KPI cards, SVG Equity Curve & Monte Carlo 10,000-run percentile fan (`Sim. P(Quit Streak)` + i.i.d. note), 12-metric `All / Long / Short` table, frozen reproducibility hashes, survivorship disclosure, and April 1, 2026 Cost & Slippage Drawer (`0.05%` Futures Sell STT / `0.10%` CNC default, brokerage, slippage, optional DP charge, MC mode/runs/seed).
+  - **Screen 4 — Risk Circuit Breaker & Paper Journal (`frontend/src/components/RiskJournalScreen.tsx`):**
+    - 4-stage `INDIFFERENT / ALERT / REACT / QUIT` monitor with 30-loss lock status, toggleable 13-tier heuristic matrix, strictly empty guided CAPA unlock form (`UI-006` #4), Paper Trade Journal displaying `Breakeven-Trailed` badges (`RISK-006`) and `-1 SL PENALTY` vs `PASS`, manual close action, formula-safe `.xlsx` export, Groww CSV upload (`<= 25 MB`), and `risk_audit_log` trail.
+  - **Screen 5 — Groww Connection, Telemetry & Data Lake Health (`frontend/src/components/DataLakeHealthScreen.tsx`):**
+    - Write-only BYOK OS Credential Manager form (`SEC-001`), WS live queue/tick/drop counters, toggleable `DEC-07` 15s active Chart Quote Polling, Laptop 8 GB RAM RSS/DuckDB/disk telemetry, interactive `data/` Storage Cap Slider (`0.5–20.0 GB`), SQLite hot backup trigger, `V2 Planned` broker slots (`Zerodha Kite`, `Dhan HQ`, `Upstox`), and opt-in Desktop/Telegram alert toggles (`SEC-008`).
+  - **App Wiring, Lazy Chunking, API Extensions & 5-Screen Smoke Tests (`frontend/src/`):**
+    - Extended `frontend/src/types/api.ts` & `frontend/src/api/client.ts`; removed Phase 9 preview badges in `frontend/src/components/AppShell.tsx`; code-split Screens 3–5 via `React.lazy` in `frontend/src/App.tsx`; expanded `frontend/src/App.test.tsx` to 5 full-stack smoke tests verifying all 5 screens across loading, empty, stale-feed, and `QUIT`-lock states.
+### Fixed
+- **[Antigravity]** `backend/app/models/database.py`, `backend/app/main.py`, & `backend/tests/test_api_security.py`: Added idempotent `ensure_database_schema()` invoked inside FastAPI `_lifespan()` so clean first-boot startups serve `/api/v1/backtest/runs`, `/api/v1/paper/trades`, `/api/v1/risk/state`, and `/api/v1/screener/watchlists` `200 OK` without manual pre-migration.
+- **Verified Checks:**
+  - `npm run typecheck` (`tsc --noEmit`) -> `0` errors
+  - `npm test` (`vitest run`) -> `5 passed` (`src/App.test.tsx` in `1718ms`)
+  - `npm run build` (`vite build`) -> zero warnings (`279ms`, lazy Screen 3–5 chunks + `451.58 kB` core bundle in `frontend/dist/`)
+  - `.\.venv\Scripts\ruff.exe check backend` -> `All checks passed!`
+  - `.\.venv\Scripts\mypy.exe backend/app` -> `Success: no issues found in 52 source files`
+  - `.\.venv\Scripts\pytest.exe -v` -> `105 passed`
 
 ## [0.9.0-phase8] - 2026-11-27
 ### Added

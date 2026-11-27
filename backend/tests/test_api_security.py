@@ -119,47 +119,52 @@ class TestHealthOpenAPIAndStaticSPA:
         (dist_dir / "index.html").write_text("<html><body>QuantPulse</body></html>")
 
         app = create_app(frontend_dist_dir=dist_dir)
-        client = TestClient(app, base_url="http://127.0.0.1:8000")
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+            health = client.get("/api/v1/system/health")
+            assert health.status_code == 200
+            body = health.json()
+            assert body["execution_mode"] == "PAPER_ONLY"
+            assert body["process_rss_mb"] > 0
+            assert body["duckdb_live_limit_mb"] == 256
+            assert body["duckdb_backtest_limit_mb"] == 512
+            assert "data_dir_used_mb" in body
+            assert "dropped_overflow_ticks" in body
 
-        health = client.get("/api/v1/system/health")
-        assert health.status_code == 200
-        body = health.json()
-        assert body["execution_mode"] == "PAPER_ONLY"
-        assert body["process_rss_mb"] > 0
-        assert body["duckdb_live_limit_mb"] == 256
-        assert body["duckdb_backtest_limit_mb"] == 512
-        assert "data_dir_used_mb" in body
-        assert "dropped_overflow_ticks" in body
+            # Lifespan schema initialization ensures UI endpoints respond 200 OK cleanly
+            assert client.get("/api/v1/screener/watchlists").status_code == 200
+            assert client.get("/api/v1/backtest/runs").status_code == 200
+            assert client.get("/api/v1/paper/trades").status_code == 200
+            assert client.get("/api/v1/risk/state").status_code == 200
 
-        # OpenAPI schema clean & exposes all core Phase 1-7 routes
-        openapi = client.get("/api/openapi.json")
-        assert openapi.status_code == 200
-        paths = set(openapi.json()["paths"].keys())
-        expected_routes = {
-            "/api/v1/system/session",
-            "/api/v1/system/health",
-            "/api/v1/system/settings",
-            "/api/v1/screener/watchlists",
-            "/api/v1/screener/scan",
-            "/api/v1/charts/{exchange}/{segment}/{interval}/{symbol}",
-            "/api/v1/risk/state",
-            "/api/v1/risk/size-preview",
-            "/api/v1/risk/unlock-capa",
-            "/api/v1/backtest/run",
-            "/api/v1/backtest/runs",
-            "/api/v1/paper/trades",
-            "/api/v1/paper/stage",
-            "/api/v1/paper/export",
-            "/api/v1/paper/import-csv",
-        }
-        assert expected_routes.issubset(paths)
+            # OpenAPI schema clean & exposes all core Phase 1-7 routes
+            openapi = client.get("/api/openapi.json")
+            assert openapi.status_code == 200
+            paths = set(openapi.json()["paths"].keys())
+            expected_routes = {
+                "/api/v1/system/session",
+                "/api/v1/system/health",
+                "/api/v1/system/settings",
+                "/api/v1/screener/watchlists",
+                "/api/v1/screener/scan",
+                "/api/v1/charts/{exchange}/{segment}/{interval}/{symbol}",
+                "/api/v1/risk/state",
+                "/api/v1/risk/size-preview",
+                "/api/v1/risk/unlock-capa",
+                "/api/v1/backtest/run",
+                "/api/v1/backtest/runs",
+                "/api/v1/paper/trades",
+                "/api/v1/paper/stage",
+                "/api/v1/paper/export",
+                "/api/v1/paper/import-csv",
+            }
+            assert expected_routes.issubset(paths)
 
-        # Static SPA served with defensive headers
-        index_resp = client.get("/")
-        assert index_resp.status_code == 200
-        assert "QuantPulse" in index_resp.text
-        assert index_resp.headers["x-content-type-options"] == "nosniff"
-        assert index_resp.headers["x-frame-options"] == "DENY"
+            # Static SPA served with defensive headers
+            index_resp = client.get("/")
+            assert index_resp.status_code == 200
+            assert "QuantPulse" in index_resp.text
+            assert index_resp.headers["x-content-type-options"] == "nosniff"
+            assert index_resp.headers["x-frame-options"] == "DENY"
 
 
 class TestLoggingAndLockfile:

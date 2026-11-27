@@ -164,3 +164,12 @@ def backup_sqlite_db(
 
     logger.info("Created SQLite hot backup at %s", backup_path)
     return backup_path
+
+
+async def ensure_database_schema(engine: AsyncEngine | None = None) -> None:
+    """Create missing SQLite operational tables idempotently on server startup."""
+    from backend.app.models.tables import Base
+
+    target_engine = engine or _async_engine
+    async with target_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)

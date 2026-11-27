@@ -44,6 +44,30 @@ export interface SystemHealthResponse {
   live_quote_polling_enabled: boolean;
 }
 
+export interface SystemSettingsResponse {
+  execution_mode: "PAPER_ONLY" | string;
+  data_storage_cap_gb: number;
+  live_quote_polling_enabled: boolean;
+  quote_poll_interval_sec: number;
+  desktop_alerts_enabled: boolean;
+  telegram_alerts_enabled: boolean;
+  ws_max_instruments: number;
+}
+
+export interface SystemSettingsUpdatePayload {
+  live_quote_polling_enabled?: boolean;
+  data_storage_cap_gb?: number;
+  desktop_alerts_enabled?: boolean;
+  telegram_alerts_enabled?: boolean;
+}
+
+export interface CredentialsSavePayload {
+  groww_api_key?: string;
+  groww_api_secret?: string;
+  groww_totp_secret?: string;
+  telegram_bot_token?: string;
+}
+
 export interface WatchlistRecord {
   id: number;
   name: string;
@@ -131,18 +155,38 @@ export interface RiskSnapshot {
   size_multiplier: number;
 }
 
+export interface RiskTierRow {
+  accuracy_pct: number;
+  indifferent_max: number;
+  alert_at: number;
+  react_at: number;
+  quit_at: number;
+  table_obs_pct: number;
+  oas: number;
+}
+
+export interface RiskAuditLogEntry {
+  id: number;
+  event_time_utc: string;
+  prev_state: string;
+  new_state: string;
+  trigger_reason: string;
+  capa_note: string | null;
+  operator_confirmed: boolean;
+}
+
 export interface RiskStateResponse {
   state: RiskSnapshot;
-  matrix_13_tiers: Array<Record<string, unknown>>;
-  audit_log: Array<{
-    id: number;
-    event_time_utc: string;
-    prev_state: string;
-    new_state: string;
-    trigger_reason: string;
-    capa_note: string | null;
-    operator_confirmed: boolean;
-  }>;
+  matrix_13_tiers: RiskTierRow[];
+  audit_log: RiskAuditLogEntry[];
+}
+
+export interface CapaUnlockPayload {
+  strategy_key: string;
+  style_profile: string;
+  capa_note: string;
+  operator_confirmed: boolean;
+  empirical_accuracy_pct: number;
 }
 
 export interface PositionSizePreviewResponse {
@@ -185,6 +229,195 @@ export interface PaperTradeUpdateResponse {
   realized_r: number | null;
   behavior_penalty: number;
   warning: string | null;
+}
+
+export interface PaperTradeRow {
+  id: number;
+  symbol: string;
+  segment: Segment;
+  strategy_key: string;
+  style_profile: string;
+  direction: Direction;
+  order_type: OrderType;
+  entry_time_utc: string | null;
+  entry_price: number | null;
+  initial_sl: number;
+  current_sl: number | null;
+  planned_r_rupees: number;
+  total_qty: number;
+  lot1_qty: number;
+  lot2_qty: number;
+  lot1_exit_price: number | null;
+  lot2_exit_price: number | null;
+  gross_pnl: number | null;
+  total_charges: number | null;
+  net_pnl: number | null;
+  realized_r: number | null;
+  behavior_penalty: number;
+  capa_notes: string | null;
+  status: string;
+}
+
+export interface PaperTradesListResponse {
+  fill_badge: string;
+  trades: PaperTradeRow[];
+}
+
+export interface CsvImportRow {
+  symbol: string;
+  side: string;
+  quantity: number;
+  price: number;
+  trade_date: string;
+  charges: number;
+  pnl: number | null;
+}
+
+export interface CsvImportResponse {
+  imported_count: number;
+  rows: CsvImportRow[];
+}
+
+export interface TwelveMetricAudit {
+  total_trades: number;
+  win_rate_pct: number;
+  avg_gain: number;
+  avg_loss: number;
+  gain_to_loss_ratio: number | null;
+  max_gain: number;
+  max_loss: number;
+  profit_factor: number | null;
+  mean_trade_pnl: number;
+  median_trade_pnl: number;
+  mean_trade_r: number;
+  median_trade_r: number;
+  sample_std_dev: number | null;
+  skewness: number | null;
+  coeff_of_variation: number | null;
+  cv_status: string;
+  expense_ratio_gross_pct: number | null;
+  expense_ratio_net_pct: number | null;
+  gross_profit_total: number;
+  total_charges: number;
+  net_profit: number;
+}
+
+export interface SimulatedBacktestTrade {
+  trade_id: number;
+  symbol: string;
+  segment: Segment;
+  direction: Direction;
+  signal_time_utc: string;
+  entry_time_utc: string;
+  exit_time_utc: string;
+  entry_price: number;
+  initial_sl: number;
+  lot1_target: number;
+  total_qty: number;
+  lot1_qty: number;
+  lot2_qty: number;
+  lot1_exit_price: number | null;
+  lot2_exit_price: number;
+  exit_reason: string;
+  breakeven_trailed: boolean;
+  gross_pnl: number;
+  total_charges: number;
+  slippage_rupees: number;
+  net_pnl: number;
+  planned_r_rupees: number;
+  realized_r: number;
+}
+
+export interface MonteCarloResult {
+  n_runs: number;
+  mode: "bootstrap" | "permutation" | string;
+  sizing_mode: string;
+  random_seed: number;
+  initial_capital: number;
+  horizon_trades: number;
+  terminal_p5: number;
+  terminal_p25: number;
+  terminal_p50: number;
+  terminal_p75: number;
+  terminal_p95: number;
+  equity_band_p5: number[];
+  equity_band_p50: number[];
+  equity_band_p95: number[];
+  max_drawdown_p95_pct: number;
+  max_drawdown_p99_pct: number;
+  sim_p_alert_streak: number;
+  sim_p_react_streak: number;
+  sim_p_quit_streak: number;
+  methodology_note: string;
+}
+
+export interface BacktestRunPayload {
+  symbol: string;
+  exchange: Exchange;
+  segment: Segment;
+  strategy_key: string;
+  style_profile: StyleProfile;
+  initial_capital: number;
+  tick_size: number;
+  lot_size: number;
+  directions: Direction[];
+  random_seed: number;
+  mc_runs: number;
+  mc_mode: "bootstrap" | "permutation";
+  cost_overrides?: {
+    stt_sell_pct?: number | null;
+    stt_buy_pct?: number | null;
+    brokerage_flat?: number | null;
+    slippage_mode?: "ticks" | "rupees" | "percent" | null;
+    slippage_value?: number | null;
+    include_dp_charges?: boolean | null;
+  } | null;
+}
+
+export interface BacktestReportResponse {
+  overview: {
+    symbol: string;
+    segment: Segment;
+    style_profile: string;
+    initial_capital: number;
+    final_equity: number;
+    net_profit: number;
+    net_profit_pct: number;
+    max_drawdown_pct: number;
+    total_trades: number;
+    win_rate_pct: number;
+    profit_factor: number | null;
+    skewness: number | null;
+    coeff_of_variation: number | null;
+    cv_status: string;
+    expense_ratio_gross_pct: number | null;
+    equity_curve: number[];
+  };
+  performance_summary: Record<string, TwelveMetricAudit>;
+  list_of_trades: SimulatedBacktestTrade[];
+  properties: Record<string, unknown>;
+  monte_carlo: MonteCarloResult;
+  warnings: string[];
+  data_hash: string;
+  engine_version: string;
+  cost_schedule_version: string;
+  random_seed: number;
+}
+
+export interface BacktestRunHistoryItem {
+  id: number;
+  created_at_utc: string;
+  strategy_key: string;
+  style_profile: string;
+  universe_name: string;
+  start_date: string;
+  end_date: string;
+  data_hash: string;
+  engine_version: string;
+  cost_schedule_version: string;
+  random_seed: number;
+  summary_metrics: Record<string, TwelveMetricAudit> | null;
+  monte_carlo: MonteCarloResult | null;
 }
 
 export interface LiveTickItem {

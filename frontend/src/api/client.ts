@@ -1,10 +1,18 @@
 import type {
+  BacktestReportResponse,
+  BacktestRunHistoryItem,
+  BacktestRunPayload,
+  CapaUnlockPayload,
   ChartInterval,
   ChartSeriesResponse,
+  CredentialsSavePayload,
+  CsvImportResponse,
   Direction,
   Exchange,
+  PaperTradesListResponse,
   PaperTradeUpdateResponse,
   PositionSizePreviewResponse,
+  RiskSnapshot,
   RiskStateResponse,
   ScreenerScanResponse,
   ScreenerSignalRow,
@@ -13,6 +21,8 @@ import type {
   StagePaperOrderPayload,
   StyleProfile,
   SystemHealthResponse,
+  SystemSettingsResponse,
+  SystemSettingsUpdatePayload,
   WatchlistRecord,
 } from "../types/api";
 
@@ -54,6 +64,26 @@ export class QuantPulseApiClient {
 
   async fetchHealth(): Promise<SystemHealthResponse> {
     return this.requestJson<SystemHealthResponse>("GET", "/api/v1/system/health");
+  }
+
+  async fetchSettings(): Promise<SystemSettingsResponse> {
+    return this.requestJson<SystemSettingsResponse>("GET", "/api/v1/system/settings");
+  }
+
+  async updateSettings(payload: SystemSettingsUpdatePayload): Promise<SystemSettingsResponse> {
+    return this.requestJson<SystemSettingsResponse>("PUT", "/api/v1/system/settings", payload);
+  }
+
+  async saveCredentials(payload: CredentialsSavePayload): Promise<{ status: string; fields: string[] }> {
+    return this.requestJson("POST", "/api/v1/system/credentials", payload);
+  }
+
+  async triggerBackup(): Promise<{ status: string; backup_file: string }> {
+    return this.requestJson("POST", "/api/v1/system/backup");
+  }
+
+  async sendTestAlert(): Promise<{ status: string; sent_count: number }> {
+    return this.requestJson("POST", "/api/v1/system/alerts/test");
   }
 
   async fetchWatchlists(): Promise<WatchlistRecord[]> {
@@ -101,6 +131,17 @@ export class QuantPulseApiClient {
     return this.requestJson<ChartSeriesResponse>("GET", path);
   }
 
+  async runBacktest(payload: BacktestRunPayload): Promise<BacktestReportResponse> {
+    return this.requestJson<BacktestReportResponse>("POST", "/api/v1/backtest/run", payload);
+  }
+
+  async fetchBacktestRuns(limit = 50): Promise<BacktestRunHistoryItem[]> {
+    return this.requestJson<BacktestRunHistoryItem[]>(
+      "GET",
+      `/api/v1/backtest/runs?limit=${encodeURIComponent(limit)}`,
+    );
+  }
+
   async fetchRiskState(params?: {
     strategyKey?: string;
     styleProfile?: StyleProfile | string;
@@ -127,8 +168,70 @@ export class QuantPulseApiClient {
     return this.requestJson<PositionSizePreviewResponse>("POST", "/api/v1/risk/size-preview", payload);
   }
 
+  async unlockCapa(payload: CapaUnlockPayload): Promise<{ status: string; state: RiskSnapshot }> {
+    return this.requestJson("POST", "/api/v1/risk/unlock-capa", payload);
+  }
+
+  async fetchPaperTrades(limit = 200): Promise<PaperTradesListResponse> {
+    return this.requestJson<PaperTradesListResponse>(
+      "GET",
+      `/api/v1/paper/trades?limit=${encodeURIComponent(limit)}`,
+    );
+  }
+
   async stagePaperTrade(payload: StagePaperOrderPayload): Promise<PaperTradeUpdateResponse> {
     return this.requestJson<PaperTradeUpdateResponse>("POST", "/api/v1/paper/stage", payload);
+  }
+
+  async closePaperTrade(
+    tradeId: number,
+    payload: { exit_price: number; is_gap_event?: boolean; capa_notes?: string | null },
+  ): Promise<PaperTradeUpdateResponse> {
+    return this.requestJson<PaperTradeUpdateResponse>(
+      "POST",
+      `/api/v1/paper/trades/${encodeURIComponent(tradeId)}/close`,
+      payload,
+    );
+  }
+
+  async exportPaperExcelBlob(): Promise<Blob> {
+    const response = await this.fetchImpl(`${this.baseUrl}/api/v1/paper/export`, {
+      method: "GET",
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, `Export failed (HTTP ${response.status})`);
+    }
+    return response.blob();
+  }
+
+  async importGrowwCsv(file: File): Promise<CsvImportResponse> {
+    if (!this.csrfToken) {
+      await this.ensureSession();
+    }
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const headers: Record<string, string> = {};
+    if (this.csrfToken) {
+      headers["X-QuantPulse-Token"] = this.csrfToken;
+    }
+
+    const response = await this.fetchImpl(`${this.baseUrl}/api/v1/paper/import-csv`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    if (!response.ok) {
+      let detail = `CSV import failed (HTTP ${response.status})`;
+      try {
+        const parsed = (await response.json()) as { detail?: string };
+        if (parsed?.detail) detail = parsed.detail;
+      } catch {
+        // Ignore parse failure
+      }
+      throw new ApiError(response.status, detail);
+    }
+    return (await response.json()) as CsvImportResponse;
   }
 
   private async requestJson<T>(
@@ -169,7 +272,6 @@ export class QuantPulseApiClient {
         // Leave fallback status string if body is not JSON
       }
 
-      // Retry once if boot session token rotated underneath an open tab
       if (
         response.status === 403 &&
         isMutation &&

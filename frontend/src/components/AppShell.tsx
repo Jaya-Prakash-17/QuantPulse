@@ -40,13 +40,12 @@ const NAV_ITEMS: ReadonlyArray<{
   id: NavScreenId;
   label: string;
   icon: typeof LayoutGrid;
-  phaseBadge?: string;
 }> = [
   { id: "screener", label: "Screener", icon: LayoutGrid },
   { id: "charts", label: "Charts", icon: CandlestickChart },
-  { id: "backtest", label: "Backtest", icon: BarChart3, phaseBadge: "P9" },
-  { id: "risk_journal", label: "Paper Book", icon: BookOpen, phaseBadge: "P9" },
-  { id: "datalake", label: "Data Lake", icon: Database, phaseBadge: "P9" },
+  { id: "backtest", label: "Backtest", icon: BarChart3 },
+  { id: "risk_journal", label: "Paper Book", icon: BookOpen },
+  { id: "datalake", label: "Data Lake", icon: Database },
 ];
 
 export function AppShell({
@@ -100,11 +99,6 @@ export function AppShell({
                 >
                   <Icon className="h-4 w-4" aria-hidden="true" />
                   <span>{item.label}</span>
-                  {item.phaseBadge && (
-                    <span className="rounded bg-slate-800 px-1 text-[8px] text-slate-400">
-                      {item.phaseBadge}
-                    </span>
-                  )}
                 </button>
               );
             })}

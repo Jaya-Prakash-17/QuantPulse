@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiError, QuantPulseApiClient } from "./api/client";
 import { AppShell } from "./components/AppShell";
@@ -7,6 +7,19 @@ import { OperationalBanners } from "./components/OperationalBanners";
 import { ScreenerDashboard } from "./components/ScreenerDashboard";
 import { DEFAULT_SCAN_SYMBOLS } from "./constants/styles";
 import { useQuantPulseWs } from "./hooks/useQuantPulseWs";
+
+const BacktestLab = lazy(async () => {
+  const mod = await import("./components/BacktestLab");
+  return { default: mod.BacktestLab };
+});
+const RiskJournalScreen = lazy(async () => {
+  const mod = await import("./components/RiskJournalScreen");
+  return { default: mod.RiskJournalScreen };
+});
+const DataLakeHealthScreen = lazy(async () => {
+  const mod = await import("./components/DataLakeHealthScreen");
+  return { default: mod.DataLakeHealthScreen };
+});
 import type {
   CircuitState,
   Exchange,
@@ -59,7 +72,7 @@ export function App({ apiClient }: AppProps) {
     void bootstrapSession();
   }, [bootstrapSession]);
 
-  // Load initial health telemetry & risk circuit-breaker state for active (strategy, style)
+  // Poll health telemetry & risk circuit-breaker state for active (strategy, style)
   useEffect(() => {
     let cancelled = false;
 
@@ -103,45 +116,10 @@ export function App({ apiClient }: AppProps) {
     setActiveScreen("charts");
   }, []);
 
-  const renderPhase9Preview = (title: string, phaseDescription: string) => (
-    <div className="bento-card p-6" data-testid={`stub-${activeScreen}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] pb-3">
-        <div>
-          <h1 className="text-base font-semibold text-slate-100">{title}</h1>
-          <p className="mt-1 text-xs text-slate-400">{phaseDescription}</p>
-        </div>
-        <span className="rounded border border-[#06B6D4]/40 bg-[#06B6D4]/12 px-2.5 py-1 text-xs font-semibold text-[#06B6D4]">
-          Scheduled in Phase 9
-        </span>
-      </div>
-      {health && (
-        <div className="tabular-mono mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-          <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-3">
-            <div className="text-slate-400">Process RSS</div>
-            <div className="mt-1 text-sm font-bold text-slate-100">
-              {health.process_rss_mb} / {health.ram_target_mb} MB
-            </div>
-          </div>
-          <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-3">
-            <div className="text-slate-400">Data Lake Disk</div>
-            <div className="mt-1 text-sm font-bold text-slate-100">
-              {health.data_dir_used_mb} MB / {health.data_storage_cap_gb} GB
-            </div>
-          </div>
-          <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-3">
-            <div className="text-slate-400">Ticks Processed</div>
-            <div className="mt-1 text-sm font-bold text-[#10B981]">{health.ticks_processed}</div>
-          </div>
-          <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-3">
-            <div className="text-slate-400">Dropped Ticks</div>
-            <div className="mt-1 text-sm font-bold text-slate-100">
-              {health.dropped_overflow_ticks + health.dropped_out_of_order_ticks}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  const handleRiskStateChange = useCallback((state: CircuitState, streak: number) => {
+    setCircuitState(state);
+    setLossStreak(streak);
+  }, []);
 
   return (
     <AppShell
@@ -201,23 +179,38 @@ export function App({ apiClient }: AppProps) {
         />
       )}
 
-      {activeScreen === "backtest" &&
-        renderPhase9Preview(
-          "Backtest Lab & 10,000-Run Monte Carlo",
-          "4-Tab TradingView report, April 1, 2026 cost drawer (0.05% Futures STT), and MC fan arrive in Phase 9.",
-        )}
+      {activeScreen === "backtest" && (
+        <Suspense fallback={<div className="bento-card h-64 animate-pulse p-4" aria-busy="true" />}>
+          <BacktestLab
+            api={api}
+            exchange={exchange}
+            segment={segment}
+            styleProfile={styleProfile}
+            initialSymbol={inspectedSymbol}
+          />
+        </Suspense>
+      )}
 
-      {activeScreen === "risk_journal" &&
-        renderPhase9Preview(
-          "4-Stage Risk Circuit Breaker & Paper Journal",
-          "13-Tier matrix, CAPA QUIT unlock modal, 4-sheet safe Excel export, and Groww CSV import arrive in Phase 9.",
-        )}
+      {activeScreen === "risk_journal" && (
+        <Suspense fallback={<div className="bento-card h-64 animate-pulse p-4" aria-busy="true" />}>
+          <RiskJournalScreen
+            api={api}
+            styleProfile={styleProfile}
+            onRiskStateChange={handleRiskStateChange}
+          />
+        </Suspense>
+      )}
 
-      {activeScreen === "datalake" &&
-        renderPhase9Preview(
-          "Groww API Connection, Telemetry & Data Lake Health",
-          "Groww OS Credential Manager form, DEC-07 polling toggle, and 2.0 GB storage cap slider arrive in Phase 9.",
-        )}
+      {activeScreen === "datalake" && (
+        <Suspense fallback={<div className="bento-card h-64 animate-pulse p-4" aria-busy="true" />}>
+          <DataLakeHealthScreen
+            api={api}
+            wsConnected={wsState.wsConnected}
+            isFeedStale={wsState.isFeedStale}
+            onHealthUpdate={setHealth}
+          />
+        </Suspense>
+      )}
     </AppShell>
   );
 }

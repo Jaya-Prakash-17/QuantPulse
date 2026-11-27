@@ -19,6 +19,7 @@ from backend.app.core.config import REPO_ROOT, settings
 from backend.app.core.lockfile import SingleInstanceLock
 from backend.app.core.logging_setup import configure_logging
 from backend.app.core.security import LoopbackSecurityMiddleware
+from backend.app.models.database import ensure_database_schema
 from backend.app.routers import backtest, paper, risk, screener, system, ws
 from backend.app.services.runtime_state import AppRuntimeState
 
@@ -40,6 +41,7 @@ def create_app(
             configure_logging()
         if lock is not None:
             lock.acquire()
+        await ensure_database_schema()
         try:
             yield
         finally:
