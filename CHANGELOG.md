@@ -6,7 +6,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 2 — `BaseBrokerAdapter`, `MockBrokerAdapter`, `GrowwBrokerAdapter`, token buckets, keyring, LTP thread + closed-bar reconciler; confirm `DEC-07` before implementation.)*
+- *(Next: Phase 3 — Deterministic Wilder indicators & Sahil 5-Parameter MTF Strategy Long+Short; review `DEC-05` & `DEC-06` before implementation.)*
+
+## [0.3.0-phase2] - 2026-11-27
+### Added
+- **[Antigravity]** `backend/app/core/rate_limiter.py`: Independent category-aware async token-bucket rate limiters (`AUTH`, `LIVE_DATA`, `NON_TRADING`, `ORDERS`) enforcing per-second, per-minute, and per-day caps (`DATA-004`).
+- **[Antigravity]** `backend/app/core/credentials.py`: OS Credential Manager store via `keyring`/DPAPI (`KeyringCredentialBackend`, `InMemoryCredentialBackend` protocol) and 1-token-per-IST-trading-day `CredentialService` (`SEC-001`, `DATA-005`).
+- **[Antigravity]** `backend/app/brokers/base.py`: Broker-agnostic `BaseBrokerAdapter` ABC, normalized domain dataclasses (`CandleBar`, `InstrumentRecord`, `QuoteSnapshot`, `TickEvent`, `OrderRequest`, `OrderResponse`), and `enforce_paper_only_guard()` raising `PaperOnlyGuardError` (`PRD-001`, `PRD-005`, `DATA-001`).
+- **[Antigravity]** `backend/app/brokers/mock_adapter.py`: Deterministic Liskov-substitutable offline `MockBrokerAdapter` (`AGENT-013`).
+- **[Antigravity]** `backend/app/brokers/groww_adapter.py`: Isolated `growwapi 1.5.0` adapter (`DATA-001`) implementing daily cached auth, `httpx`-based `fetch_instruments()` avoiding `../instruments.csv` path escape (`AGENT-001`), chunked `get_historical_candles()` (`30d`/`90d`/`180d`, `DATA-002`), `get_expiries()`, `get_contracts()`, `get_quote()`, LTP-only `GrowwFeed.subscribe_ltp()` (`tsInMillis` + `ltp`), and `PaperOnlyGuardError` order guards.
+- **[Antigravity]** `backend/app/services/candle_aggregator.py`: LTP-only `CandleAggregator` never synthesizing volume/OI, dropping out-of-order ticks, logging `>3000 ms` clock drift, flagging `STALE` after `>15s` silence in NSE market hours, emitting `ClosedBarBoundary` events, and supporting `DEC-07` Option B mid-candle quote snapshots on the active chart bar.
+- **[Antigravity]** `backend/app/services/feed_worker.py`: Non-blocking `FeedWorker` running blocking `consume()` in a daemon thread with bounded `queue.Queue(maxsize=10000)`, drop-oldest overflow counter, and exponential reconnect backoff + jitter (`ARCH-002`, `DATA-004`).
+- **[Antigravity]** `backend/app/services/reconciler.py`: `ClosedBarReconciler` (`DEC-07` Option A), toggleable `ActiveChartQuotePoller` (`DEC-07` Option B, 15s single active Chart Inspector symbol), `InstrumentSyncService` (`DATA-003` SQLite upsert rejecting missing `exchange_token`), and `HistoricalBackfillService`.
+- **[Antigravity]** `backend/tests/test_broker_and_feed.py`: 17 Phase 2 gate tests (zero live network calls) verifying static `growwapi` import boundary, zero deprecated endpoint usage, `PaperOnlyGuardError` across adapters, daily token caching, independent rate buckets, mocked historical chunking & LTP WS decoding, daemon feed backpressure, non-synthesized volume/OI, stale-feed detection, closed-bar reconciliation + toggleable `DEC-07` polling, and instrument SQLite upsert.
+
+### Changed
+- **[Antigravity]** `pyproject.toml`, `requirements.lock`: User-approved (`AGENT-002`) install of `growwapi>=1.5.0,<1.6` (`1.5.0`) + transitive deps (`certifi` adjusted to `2025.11.12`) and added `growwapi` to `mypy` overrides.
+- **[Antigravity]** `config.yaml`, `backend/app/core/config.py`: Added `live_quote_polling_enabled` (`false` default) and `quote_poll_interval_sec` (`15`) under `feed:` per approved `DEC-07`.
+
+### Verified
+- **[Antigravity]** `.\.venv\Scripts\pytest.exe backend/tests/test_broker_and_feed.py -v` → **17/17 passed** (2.35s); `.\.venv\Scripts\pytest.exe -v` → **52/52 passed** (3.18s); `.\.venv\Scripts\ruff.exe check backend` → **0 errors**; `.\.venv\Scripts\mypy.exe backend/app` → **0 issues (27 files)**.
 
 ## [0.2.0-phase1] - 2026-11-27
 ### Added

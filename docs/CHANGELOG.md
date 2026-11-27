@@ -2,6 +2,14 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.5] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 2 COMPLETE** (broker adapters, Groww SDK `1.5.0`, non-blocking feed worker, LTP-only aggregator, `DEC-07` reconciler/poller) and noted `DEC-05`/`DEC-06` gate before Phase 3.
+
+## [2.0.4] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/OPEN_DECISIONS.md` & `docs/MEMORY_CONTEXT.md`: Recorded owner approval of `DEC-07` (**Option A + Toggleable Option B** in Settings: closed-bar reconciliation for Screener + toggleable `15s` `get_quote()` polling for the single open Chart Inspector symbol).
+
 ## [2.0.3] - 2026-11-27
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md`: Updated project status to **Phase 1 COMPLETE** (data lake + SQLite/Alembic) and highlighted `DEC-07` / `growwapi` install gate before Phase 2.

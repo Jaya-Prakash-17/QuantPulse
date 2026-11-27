@@ -2,7 +2,7 @@
 
 > **Purpose:** Concise, verified shared architectural and domain memory for **Antigravity** and **Claude Code** sessions working in `d:\QuantPulse\QuantPluse`.
 > **Canonical Sources:** Synthesized from `..\Documentation&Prompts\QuantPulseMasterProductSpecBookv2.pdf` (v2.0, 11 pages) and the canonical Markdown specs in [`docs/`](./INDEX.md) (verified `2026-11-26`).
-> **Current Project Status:** **Phase 1 COMPLETE** — Phase 0 (`.venv`, Python 3.13.7, `pyproject.toml`, `requirements.lock`, `config.yaml`, `config/cost_schedules.yaml`) + Phase 1 (`duckdb_client.py`, `parquet_store.py`, `storage_guard.py` w/ 90d `1m->15m` roll-up, `models/database.py` WAL/FK/async write lock/backup, `models/tables.py` 8 tables, Alembic `0001_initial_schema`) implemented and verified (`35/35` pytest, `ruff`, `mypy` clean). Ready for **Phase 2** (Broker Adapter, Groww SDK Client & Non-Blocking Feed Worker — check `DEC-07` & `growwapi` install approval).
+> **Current Project Status:** **Phase 2 COMPLETE** — Phases 0–2 implemented and verified (`52/52` pytest, `ruff`, `mypy` clean across 27 source files): `.venv` w/ `growwapi 1.5.0`, DuckDB/Parquet lake + SQLite WAL/FK + Alembic, `BaseBrokerAdapter` / `MockBrokerAdapter` / isolated `GrowwBrokerAdapter`, category rate buckets, `keyring` daily token cache, daemon `FeedWorker`, LTP-only `CandleAggregator`, `ClosedBarReconciler`, toggleable `ActiveChartQuotePoller` (`DEC-07`), and `InstrumentSyncService`. Ready for **Phase 3** (Deterministic Wilder indicators & Sahil 5-Param MTF Long+Short — review `DEC-05` & `DEC-06`).
 
 ---
 
@@ -69,7 +69,7 @@
 ## 6. Pending Owner Decisions (`DEC-01`–`DEC-08`) & Build Roadmap
 | Gate | Decisions | V1 Safe Default in Spec |
 | :--- | :--- | :--- |
-| **Before Phase 2** | `DEC-07` (Live OBV reconciliation) | Closed-bar REST reconciliation + optional 15s `get_quote()` on active Chart Inspector symbol |
+| **Approved (`2026-11-27`)** | `DEC-07` (Live OBV reconciliation) | **Option A + Toggleable Option B in Settings:** Screener uses Option A (`get_historical_candles()` at close, OBV `PENDING_CLOSE` mid-bar); active Chart Inspector symbol supports toggleable `15s` `get_quote()` polling for live mid-candle volume |
 | **Before Phase 3** | `DEC-05` (Price Action), `DEC-06` (Options scope) | Deterministic candles + swing-pivot Fib (manual macro tags); Options regime-alert only |
 | **Before Phase 4** | `DEC-02` (Exact `Capital/OAS`), `DEC-03` (30-loss scope), `DEC-04` (1-lot fallback) | Exact `Capital/OAS` Conservative mode; 30 losses per `(strategy, style)`; 1-lot fallback allowed |
 | **Before Phase 10** | `DEC-08` (Benchmark tier) | 200 live symbols + 1 active chart + 1 background screener |

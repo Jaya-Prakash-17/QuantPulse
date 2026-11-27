@@ -65,6 +65,8 @@ class FeedSettings(BaseSettings):
     clock_drift_warn_ms: int = 3000
     market_hours_start_ist: str = "09:15"
     market_hours_end_ist: str = "15:30"
+    live_quote_polling_enabled: bool = False
+    quote_poll_interval_sec: int = 15
 
 
 class LoggingSettings(BaseSettings):

@@ -21,3 +21,9 @@
   - Implemented `backend/app/models/{database,tables}.py` and Alembic `0001_initial_schema` for all 8 SQLite tables with `WAL`, `foreign_keys=ON`, `busy_timeout=5000`, serialized async `write_session()`, and `sqlite3.backup` retention.
   - **Verification:** `pytest backend/tests/test_data_lake.py -v` (30/30 passed), `pytest -v` (35/35 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 19 files).
   - **Next / Open Decisions:** Review `DEC-07` (closed-bar OBV reconciliation + optional 15s `get_quote()` on active Chart Inspector) and obtain explicit `Y/n` approval before installing `growwapi` in **Phase 2**.
+
+- **2026-11-27 | [Antigravity] | Phase 2 COMPLETE — Broker Adapter, Groww SDK Client & Non-Blocking Feed Worker**
+  - Installed `growwapi==1.5.0` (user-approved per `AGENT-002`) and isolated it strictly to `backend/app/brokers/groww_adapter.py` behind `BaseBrokerAdapter` + `MockBrokerAdapter` (`PRD-005`, `DATA-001`, `PaperOnlyGuardError` enforced).
+  - Implemented `rate_limiter.py`, `credentials.py` (`keyring`/DPAPI + daily token cache), `candle_aggregator.py` (LTP-only, zero fabricated volume/OI, stale/drift guards), `feed_worker.py` (daemon thread + bounded drop-oldest queue), and `reconciler.py` (`DEC-07` Option A closed-bar reconciler + toggleable Option B 15s quote poller + daily instrument sync).
+  - **Verification:** `pytest backend/tests/test_broker_and_feed.py -v` (17/17 passed), `pytest -v` (52/52 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 27 files).
+  - **Next / Open Decisions:** Review `DEC-05` (deterministic candlesticks + swing-pivot Fib vs manual macro patterns) and `DEC-06` (Options regime-alert only in V1) before starting **Phase 3**.

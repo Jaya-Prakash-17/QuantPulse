@@ -33,8 +33,9 @@ dependencies = [
     "openpyxl>=3.1,<3.2",
     "pyyaml>=6.0,<7",
 
-    # --- HTTP Client (DATA-002) ---
+    # --- HTTP & Broker SDK (DATA-001, DATA-002) ---
     "httpx>=0.28,<0.29",
+    "growwapi>=1.5.0,<1.6",
 
     # --- System Telemetry (ARCH-005, Phase 10) ---
     "psutil>=6.1,<7",
@@ -85,6 +86,8 @@ module = [
     "keyring",
     "keyring.*",
     "psutil",
+    "growwapi",
+    "growwapi.*",
 ]
 ignore_missing_imports = true
 

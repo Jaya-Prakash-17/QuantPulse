@@ -40,13 +40,15 @@ groww_rate_limits:
   non_trading_req_per_min: 300           # Provider: 500/min
   ws_max_instruments: 200                # DEC-08 default; Groww hard cap: 1000
 
-# DATA-006: Live feed health thresholds
+# DATA-006 / DEC-07: Live feed health & optional Chart Inspector quote polling
 feed:
   tick_queue_maxsize: 10000              # ARCH-002 bounded queue
   stale_threshold_sec: 15               # Flag STALE if no tick > 15s during market hours
   clock_drift_warn_ms: 3000             # Log warning if abs(local - tsInMillis) > 3s
   market_hours_start_ist: "09:15"       # NSE session open
   market_hours_end_ist: "15:30"         # NSE session close
+  live_quote_polling_enabled: false     # DEC-07 Option B toggle (active Chart Inspector symbol only)
+  quote_poll_interval_sec: 15           # DEC-07 15s get_quote() cadence when enabled
 
 # SEC-005: Logging
 logging:
