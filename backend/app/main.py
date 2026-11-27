@@ -1,36 +1,80 @@
-"""QuantPulse FastAPI application factory (ARCH-001).
+"""QuantPulse FastAPI application factory & lifespan (ARCH-001, SEC-002 to SEC-007).
 
-Phase 7 expands this entrypoint with loopback Host/Origin/CSRF security
-middleware, /ws/live, full telemetry, and static frontend/dist/ serving.
+Serves:
+- /api/v1/* REST endpoints (system, screener/charts, risk, backtest, paper)
+- /ws/live WebSocket stream
+- Static pre-built Vite + React SPA from frontend/dist/ when present
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
-from backend.app.core.config import settings
-from backend.app.routers import backtest
+from backend.app.core.config import REPO_ROOT, settings
+from backend.app.core.lockfile import SingleInstanceLock
+from backend.app.core.logging_setup import configure_logging
+from backend.app.core.security import LoopbackSecurityMiddleware
+from backend.app.routers import backtest, paper, risk, screener, system, ws
+from backend.app.services.runtime_state import AppRuntimeState
 
 
-def create_app() -> FastAPI:
+def create_app(
+    *,
+    enable_lockfile: bool = False,
+    lock_path: Path | None = None,
+    configure_file_logging: bool = False,
+    frontend_dist_dir: Path | None = None,
+) -> FastAPI:
     """Create the QuantPulse FastAPI application instance."""
+    runtime = AppRuntimeState()
+    lock = SingleInstanceLock(lock_path=lock_path) if enable_lockfile else None
+
+    @asynccontextmanager
+    async def _lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        if configure_file_logging:
+            configure_logging()
+        if lock is not None:
+            lock.acquire()
+        try:
+            yield
+        finally:
+            if runtime.feed_worker is not None and runtime.feed_worker.is_running:
+                runtime.feed_worker.stop()
+            if lock is not None:
+                lock.release()
+
     app = FastAPI(
         title=settings.name,
         version=settings.version,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        lifespan=_lifespan,
     )
-    app.include_router(backtest.router)
+    app.state.runtime = runtime
 
-    @app.get("/api/v1/system/health")
-    async def health_check() -> dict[str, str]:
-        return {
-            "status": "ok",
-            "execution_mode": settings.execution_mode.value,
-            "version": settings.version,
-        }
+    # Enforce Host allowlist, Origin rejection, and per-boot session token (SEC-002)
+    app.add_middleware(
+        LoopbackSecurityMiddleware,
+        session_token=runtime.session_token,
+    )
+
+    app.include_router(system.router)
+    app.include_router(screener.router)
+    app.include_router(risk.router)
+    app.include_router(backtest.router)
+    app.include_router(paper.router)
+    app.include_router(ws.router)
+
+    dist_dir = frontend_dist_dir or (REPO_ROOT / "frontend" / "dist")
+    if dist_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(dist_dir), html=True), name="frontend")
 
     return app
 
 
-app = create_app()
+app = create_app(enable_lockfile=True, configure_file_logging=True)

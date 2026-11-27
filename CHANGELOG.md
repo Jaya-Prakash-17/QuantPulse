@@ -6,7 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 7 — FastAPI REST/WS Hub, Origin + session-token auth, Host allowlist middleware, secret-redacting rotating JSON logs, single-instance lockfile, and `/api/v1/system/health` telemetry.)*
+- *(Next: Phase 8 — Frontend React/Vite + Tailwind + Lightweight Charts v5 shell and Screens 1–2, gated on explicit `AGENT-002` `npm install` approval.)*
+
+## [0.8.0-phase7] - 2026-11-27
+### Added
+- **[Antigravity]** **Phase 7 — FastAPI REST/WS Hub, Loopback Security & System Health Telemetry** (`ARCH-001`, `SEC-002`–`SEC-007`, `DEC-07`):
+  - **Logging, Lockfile & Loopback Security (`backend/app/core/`):**
+    - `backend/app/core/logging_setup.py`: Added `redact_secrets()`, `RedactingJSONFormatter`, and `configure_logging()` with secret-redacting rotating JSON logs (`RotatingFileHandler`, `maxBytes=10MB`, `backupCount=5`) that redact Bearer/JWT tokens prior to key-value secrets.
+    - `backend/app/core/lockfile.py`: Added `SingleInstanceLock` (`data/quantpulse.lock`) using atomic `os.O_CREAT | os.O_EXCL`, stale PID detection/cleanup via `psutil.pid_exists`, and `SingleInstanceLockError`.
+    - `backend/app/core/security.py`: Added pure-ASGI `LoopbackSecurityMiddleware` enforcing loopback `ALLOWED_HOSTS` (`127.0.0.1:8000`, `localhost:8000`, `127.0.0.1`, `localhost`), `ALLOWED_ORIGINS`, `Sec-Fetch-Site` validation, constant-time `X-QuantPulse-Token` auth on mutating HTTP methods (`POST`/`PUT`/`PATCH`/`DELETE`) and WebSocket `/ws/live` (`?token=` or header), plus security response headers (`nosniff`, `DENY`, `no-referrer`).
+  - **Runtime Container & API Routers (`backend/app/services/`, `backend/app/routers/`, `backend/app/main.py`):**
+    - `backend/app/services/runtime_state.py`: Added `AppRuntimeState` wiring `session_token`, `BaseBrokerAdapter`, `CandleAggregator`, `FeedWorker`, and `ActiveChartQuotePoller`.
+    - `backend/app/routers/system.py`: Implemented `/api/v1/system/{session,health,settings,credentials,backup,alerts/test}` endpoints including `psutil` RSS, DuckDB/storage health, WS status, dropped tick counters, and `DEC-07` settings toggle.
+    - `backend/app/routers/screener.py`: Implemented `/api/v1/screener/{watchlists,signals,scan}` and `/api/v1/charts/{exchange}/{segment}/{interval}/{symbol}` serving DuckDB bars merged with provisional forming candles (`EMA20`, `EMA50`, Modified Bollinger Bands, `RSI5`, `OBV`, `ADX14`, and `PENDING_CLOSE` state).
+    - `backend/app/routers/risk.py`: Implemented `/api/v1/risk/{state,size-preview,unlock-capa}`.
+    - `backend/app/routers/paper.py`: Implemented `/api/v1/paper/{trades,stage,trades/{trade_id}/close,export,import-csv}`.
+    - `backend/app/routers/ws.py`: Implemented `/ws/live` streaming live ticks from `FeedWorker` through `CandleAggregator`.
+    - `backend/app/routers/backtest.py`: Added `GET /api/v1/backtest/runs` alongside `POST /api/v1/backtest/run`.
+    - `backend/app/main.py`: Updated `create_app(...)` with `LoopbackSecurityMiddleware`, lifespan PID lockfile + rotating logging + clean worker shutdown, all 6 routers, and conditional static `frontend/dist/` mounting.
+  - **Tests (`backend/tests/`):**
+    - `backend/tests/test_api_security.py`: Added 5 gate tests covering Host allowlist, cross-origin POST/CSRF rejection, `DEC-07` settings toggle, `/ws/live` auth/rejection & streaming, `/api/v1/system/health`, clean OpenAPI schema routes, conditional `frontend/dist/` static serving, redacting rotating JSON logs, and PID lockfile enforcement/stale cleanup.
+    - `backend/tests/test_backtest_mc.py`: Updated `TestBacktestAPIRoute` `TestClient` to use `base_url="http://127.0.0.1:8000"` and pass `X-QuantPulse-Token` from `/api/v1/system/session`.
+- **SOLID / Architectural Notes:** Pure-ASGI `LoopbackSecurityMiddleware` isolates transport/CSRF security from business routers; `AppRuntimeState` decouples runtime singletons from FastAPI globals; `routers/` act as thin adapters delegating domain math and persistence to services/repositories (`AGENT-013`).
+- **Verified Checks:**
+  - `.\.venv\Scripts\ruff.exe check backend` -> `All checks passed!`
+  - `.\.venv\Scripts\mypy.exe backend/app` -> `Success: no issues found in 52 source files`
+  - `.\.venv\Scripts\pytest.exe backend/tests/test_api_security.py -v` -> `5 passed`
+  - `.\.venv\Scripts\pytest.exe -v` -> `105 passed`
 
 ## [0.7.0-phase6] - 2026-11-27
 ### Added

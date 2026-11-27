@@ -438,9 +438,16 @@ class TestBacktestAPIRoute:
         write_candles(pd.DataFrame(h1_rows), "NSE", "CASH", "1H", "RELIANCE")
         write_candles(pd.DataFrame(d1_rows), "NSE", "CASH", "1D", "RELIANCE")
 
-        client = TestClient(create_app())
+        client = TestClient(create_app(), base_url="http://127.0.0.1:8000")
+        sess = client.get("/api/v1/system/session")
+        assert sess.status_code == 200
+        csrf = sess.json()["csrf_token"]
         resp = client.post(
             "/api/v1/backtest/run",
+            headers={
+                "Origin": "http://127.0.0.1:8000",
+                "X-QuantPulse-Token": csrf,
+            },
             json={
                 "symbol": "RELIANCE",
                 "exchange": "NSE",

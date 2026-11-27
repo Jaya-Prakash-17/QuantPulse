@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.10] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 7 COMPLETE** (`core/{logging_setup,lockfile,security}.py`, `services/runtime_state.py`, `routers/{system,screener,risk,paper,ws,backtest}.py`, `main.py`) and queued Phase 8.
+
 ## [2.0.9] - 2026-11-27
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Updated project status to **Phase 6 COMPLETE** (`journal/{paper_simulator,excel_exporter,alerts}.py`) and queued Phase 7.

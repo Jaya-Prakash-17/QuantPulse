@@ -15,10 +15,11 @@ from typing import Any, Literal
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from backend.app.backtest.cost_engine import CostOverrides
 from backend.app.backtest.engine import BacktestEngine, BacktestReport
-from backend.app.models.database import write_session
+from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.storage.parquet_store import read_candles
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
@@ -167,3 +168,32 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         )
 
     return serialized
+
+
+@router.get("/runs")
+async def list_backtest_runs(limit: int = 50) -> list[dict[str, Any]]:
+    """Return recent persisted backtest runs with frozen reproducibility metadata."""
+    safe_limit = max(1, min(limit, 200))
+    async with AsyncSessionLocal() as session:
+        stmt = select(BacktestRun).order_by(BacktestRun.id.desc()).limit(safe_limit)
+        rows = list((await session.execute(stmt)).scalars().all())
+    return [
+        {
+            "id": r.id,
+            "created_at_utc": r.created_at_utc.isoformat(),
+            "strategy_key": r.strategy_key,
+            "style_profile": r.style_profile,
+            "universe_name": r.universe_name,
+            "start_date": r.start_date,
+            "end_date": r.end_date,
+            "data_hash": r.data_hash,
+            "engine_version": r.engine_version,
+            "cost_schedule_version": r.cost_schedule_version,
+            "random_seed": r.random_seed,
+            "summary_metrics": json.loads(r.summary_metrics_json)
+            if r.summary_metrics_json
+            else None,
+            "monte_carlo": json.loads(r.monte_carlo_json) if r.monte_carlo_json else None,
+        }
+        for r in rows
+    ]
