@@ -2,7 +2,7 @@
 
 > **Purpose:** Concise, verified shared architectural and domain memory for **Antigravity** and **Claude Code** sessions working in `d:\QuantPulse\QuantPluse`.
 > **Canonical Sources:** Synthesized from `..\Documentation&Prompts\QuantPulseMasterProductSpecBookv2.pdf` (v2.0, 11 pages) and the canonical Markdown specs in [`docs/`](./INDEX.md) (verified `2026-11-26`).
-> **Current Project Status:** **Phase 0 COMPLETE** — `.venv` (Python 3.13.7, 51 packages), `pyproject.toml` + `requirements.lock`, `config.yaml`, `config/cost_schedules.yaml`, `.env.example`, backend package scaffold (`backend/app/{core,brokers,services,models,routers,indicators,strategy,risk,backtest,journal,storage}/`), `backend/app/core/config.py` (Pydantic-settings + PAPER_ONLY validator), `backend/app/core/exceptions.py`, and 5 passing gate tests. Ready for **Phase 1** (DuckDB/Parquet candle lake + SQLite WAL/FK operational store).
+> **Current Project Status:** **Phase 1 COMPLETE** — Phase 0 (`.venv`, Python 3.13.7, `pyproject.toml`, `requirements.lock`, `config.yaml`, `config/cost_schedules.yaml`) + Phase 1 (`duckdb_client.py`, `parquet_store.py`, `storage_guard.py` w/ 90d `1m->15m` roll-up, `models/database.py` WAL/FK/async write lock/backup, `models/tables.py` 8 tables, Alembic `0001_initial_schema`) implemented and verified (`35/35` pytest, `ruff`, `mypy` clean). Ready for **Phase 2** (Broker Adapter, Groww SDK Client & Non-Blocking Feed Worker — check `DEC-07` & `growwapi` install approval).
 
 ---
 

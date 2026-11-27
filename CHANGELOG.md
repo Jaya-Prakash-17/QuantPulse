@@ -6,7 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 1 — DuckDB/Parquet candle lake + SQLite WAL/FK operational store.)*
+- *(Next: Phase 2 — `BaseBrokerAdapter`, `MockBrokerAdapter`, `GrowwBrokerAdapter`, token buckets, keyring, LTP thread + closed-bar reconciler; confirm `DEC-07` before implementation.)*
+
+## [0.2.0-phase1] - 2026-11-27
+### Added
+- **[Antigravity]** `backend/app/storage/duckdb_client.py`: DuckDB connection factory enforcing `ARCH-005` memory/thread pragmas (`256MB` live / `512MB` backtest burst, `threads=2`), context manager, and SQL-safe `register_parquet_view()`.
+- **[Antigravity]** `backend/app/storage/parquet_store.py`: UTC Parquet candle lake (`data/parquet/{exchange}/{segment}/{interval}/{symbol}.parquet`, `ZSTD`), `CANDLE_SCHEMA` with nullable `volume`/`oi`, strict `SEC-003` path validation, Windows-safe `open(..., "wb")` + `flush()` + `os.fsync()` + `.tmp` cleanup + atomic `os.replace()` (`ARCH-004`), and `append_candles()` deduplication.
+- **[Antigravity]** `backend/app/storage/storage_guard.py`: Pre-write `data/` size cap (`2.0 GB`) and OS free-disk safety guard (`>= 500 MB`), plus `rollup_1m_to_15m()` 90-day `1m -> 15m` closed-bar roll-up preserving `NULL` volume/OI (`ARCH-004`, `ARCH-005`, `DATA-006`).
+- **[Antigravity]** `backend/app/models/database.py` & `backend/app/models/tables.py`: SQLAlchemy async engine (`pool_size=1`), connect-event enforcement of `PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, serialized async `write_session()`, `sqlite3.backup()` hot-snapshot retention (`backup_sqlite_db`), and all 8 operational tables (`watchlists`, `instruments`, `strategy_configs`, `screener_signals`, `paper_trades`, `risk_state`, `risk_audit_log`, `backtest_runs`) with SQL `server_default` expressions.
+- **[Antigravity]** `alembic.ini`, `backend/alembic/env.py`, `backend/alembic/versions/0001_initial_schema.py`: Alembic migration setup (`render_as_batch=True`) creating all 8 tables in sync with ORM metadata.
+- **[Antigravity]** `backend/tests/test_data_lake.py`: 30 Phase 1 gate tests covering DuckDB limits & view validation, Parquet ZSTD round-trip, crash-safe atomic replace, low-disk/cap mocks, 90d `1m -> 15m` roll-up, Alembic zero-drift check, WAL/FK pragmas, concurrent `write_session`, and `sqlite3.backup` retention.
+
+### Changed
+- **[Antigravity]** `pyproject.toml`: Added `[[tool.mypy.overrides]]` for untyped third-party scientific/storage packages so strict `mypy` runs cleanly without extra stub installs (`AGENT-002`).
+- **[Antigravity]** `backend/app/core/config.py`, `backend/tests/test_config.py`: Import formatting cleanup for `ruff`.
+
+### Verified
+- **[Antigravity]** `.\.venv\Scripts\pytest.exe backend/tests/test_data_lake.py -v` → **30/30 passed** (2.27s); `.\.venv\Scripts\pytest.exe -v` → **35/35 passed** (2.12s); `.\.venv\Scripts\ruff.exe check backend` → **0 errors**; `.\.venv\Scripts\mypy.exe backend/app` → **0 issues (19 files)**.
 
 ## [0.1.0-phase0] - 2026-11-27
 ### Added

@@ -69,6 +69,25 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+module = [
+    "yaml",
+    "pandas",
+    "pandas.*",
+    "pyarrow",
+    "pyarrow.*",
+    "duckdb",
+    "duckdb.*",
+    "scipy",
+    "scipy.*",
+    "openpyxl",
+    "openpyxl.*",
+    "keyring",
+    "keyring.*",
+    "psutil",
+]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
 asyncio_mode = "auto"

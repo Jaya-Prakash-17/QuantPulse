@@ -2,6 +2,11 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.3] - 2026-11-27
+### Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md`: Updated project status to **Phase 1 COMPLETE** (data lake + SQLite/Alembic) and highlighted `DEC-07` / `growwapi` install gate before Phase 2.
+- **[Antigravity]** `docs/SESSION_STATE.md`: Appended Phase 1 completion handoff entry with verified test, lint, and type-check counts.
+
 ## [2.0.2] - 2026-11-27
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md`: Updated project status from Pre-Phase 0 to **Phase 0 COMPLETE** with `.venv`, configs, backend scaffold, and passing gate tests.

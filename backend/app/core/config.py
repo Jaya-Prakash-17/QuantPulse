@@ -16,7 +16,6 @@ import yaml
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
-
 # ---------------------------------------------------------------------------
 # Resolve repo root (AGENT-001: project-root sandbox)
 # ---------------------------------------------------------------------------

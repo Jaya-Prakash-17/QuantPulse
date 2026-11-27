@@ -15,3 +15,9 @@
   - Scaffolded `backend/app/{core,brokers,services,models,routers,indicators,strategy,risk,backtest,journal,storage}/` with `__init__.py`. Created `backend/app/core/config.py` (Pydantic-settings, PAPER_ONLY validator), `backend/app/core/exceptions.py`, and `backend/tests/test_config.py`.
   - **Gate:** `pytest backend/tests/test_config.py -v` → **5/5 passed** (0.29s). `pytest --version` → `8.4.2` inside `.venv`. `git status` → all files inside repo root.
   - **Next:** Phase 1 — `duckdb_client.py`, `parquet_store.py`, `storage_guard.py`, SQLite WAL+FK+Alembic migrations for 8 tables. Gate: `pytest backend/tests/test_data_lake.py`.
+
+- **2026-11-27 | [Antigravity] | Phase 1 COMPLETE — DuckDB/Parquet Candle Lake & SQLite Operational Store**
+  - Implemented `backend/app/storage/{duckdb_client,parquet_store,storage_guard}.py` (256/512 MB DuckDB pragmas, ZSTD UTC Parquet, Windows-safe `fsync` + atomic `os.replace`, `>= 500 MB` free-disk / `2.0 GB` cap guards, 90d `1m -> 15m` closed-bar roll-up).
+  - Implemented `backend/app/models/{database,tables}.py` and Alembic `0001_initial_schema` for all 8 SQLite tables with `WAL`, `foreign_keys=ON`, `busy_timeout=5000`, serialized async `write_session()`, and `sqlite3.backup` retention.
+  - **Verification:** `pytest backend/tests/test_data_lake.py -v` (30/30 passed), `pytest -v` (35/35 passed), `ruff check backend` (clean), `mypy backend/app` (0 issues in 19 files).
+  - **Next / Open Decisions:** Review `DEC-07` (closed-bar OBV reconciliation + optional 15s `get_quote()` on active Chart Inspector) and obtain explicit `Y/n` approval before installing `growwapi` in **Phase 2**.

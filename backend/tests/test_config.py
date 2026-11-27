@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from backend.app.core.config import AppSettings, ExecutionMode, REPO_ROOT, load_settings
+from backend.app.core.config import REPO_ROOT, AppSettings, ExecutionMode, load_settings
 from backend.app.core.exceptions import PaperOnlyGuardError
 
 

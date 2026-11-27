@@ -1,0 +1,193 @@
+"""Parquet candle lake store — atomic writes with ZSTD compression.
+
+ARCH-004: Atomic .tmp -> fsync -> os.replace() writes.
+§2.2: Partition path data/parquet/{exchange}/{segment}/{interval}/{symbol}.parquet
+      All timestamps stored in UTC (TIMESTAMPTZ).
+Single Responsibility: Parquet file I/O for the candle lake.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Literal
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from backend.app.core.config import REPO_ROOT, settings
+
+logger = logging.getLogger(__name__)
+
+# SEC-003: Strict path-component validation (no traversal, colons, or slashes)
+_SAFE_PART_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_ALLOWED_SOURCES = frozenset({"GROWW_HIST", "GROWW_LTP_AGG"})
+
+# ---------------------------------------------------------------------------
+# Canonical Parquet schema (§2.2)
+# ---------------------------------------------------------------------------
+CANDLE_SCHEMA = pa.schema(
+    [
+        pa.field("bar_open_time", pa.timestamp("us", tz="UTC"), nullable=False),
+        pa.field("bar_close_time", pa.timestamp("us", tz="UTC"), nullable=False),
+        pa.field("open", pa.float64(), nullable=False),
+        pa.field("high", pa.float64(), nullable=False),
+        pa.field("low", pa.float64(), nullable=False),
+        pa.field("close", pa.float64(), nullable=False),
+        pa.field("volume", pa.int64(), nullable=True),   # NULL on provisional bars
+        pa.field("oi", pa.int64(), nullable=True),        # NULL on provisional bars
+        pa.field("is_closed", pa.bool_(), nullable=False),
+        pa.field("source", pa.string(), nullable=False),  # GROWW_HIST | GROWW_LTP_AGG
+    ]
+)
+
+SourceType = Literal["GROWW_HIST", "GROWW_LTP_AGG"]
+
+
+def _data_dir() -> Path:
+    """Resolve the data/ directory (AGENT-001: within repo root)."""
+    return REPO_ROOT / settings.storage.data_dir
+
+
+def _validate_part(part: str, label: str) -> str:
+    """Reject empty components, '..', slashes, or drive letters (SEC-003)."""
+    if not part or ".." in part or not _SAFE_PART_RE.fullmatch(part):
+        raise ValueError(f"Invalid path component for {label}: {part!r}")
+    return part
+
+
+def parquet_path(
+    exchange: str,
+    segment: str,
+    interval: str,
+    symbol: str,
+) -> Path:
+    """Build the canonical partition path for a symbol's candle file.
+
+    Returns: data/parquet/{exchange}/{segment}/{interval}/{symbol}.parquet
+    """
+    ex = _validate_part(exchange, "exchange")
+    seg = _validate_part(segment, "segment")
+    iv = _validate_part(interval, "interval")
+    sym = _validate_part(symbol, "symbol")
+    return _data_dir() / "parquet" / ex / seg / iv / f"{sym}.parquet"
+
+
+def write_candles(
+    df: pd.DataFrame,
+    exchange: str,
+    segment: str,
+    interval: str,
+    symbol: str,
+    *,
+    validate_schema: bool = True,
+) -> Path:
+    """Write a DataFrame of candles to Parquet with atomic rename.
+
+    ARCH-004: Writes to .parquet.tmp, flushes/fsyncs on the open write handle,
+    then atomically os.replace()s into place. Checks storage cap and free disk
+    before writing.
+    """
+    from backend.app.storage.storage_guard import check_storage_budget
+
+    check_storage_budget()
+
+    target = parquet_path(exchange, segment, interval, symbol)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".parquet.tmp")
+
+    if validate_schema:
+        _validate_candle_df(df)
+
+    normalized = _normalize_df(df)
+    table = pa.Table.from_pandas(normalized, schema=CANDLE_SCHEMA, preserve_index=False)
+
+    try:
+        with open(tmp_path, "wb") as handle:
+            pq.write_table(
+                table,
+                handle,
+                compression=settings.storage.parquet_compression,
+                coerce_timestamps="us",
+                allow_truncated_timestamps=False,
+            )
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    logger.info("Wrote %d candles to %s", len(normalized), target)
+    return target
+
+
+def read_candles(
+    exchange: str,
+    segment: str,
+    interval: str,
+    symbol: str,
+) -> pd.DataFrame:
+    """Read candles from a Parquet file, returning an empty DataFrame if missing."""
+    path = parquet_path(exchange, segment, interval, symbol)
+    if not path.is_file():
+        return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
+    table = pq.read_table(path, schema=CANDLE_SCHEMA)
+    return table.to_pandas()
+
+
+def append_candles(
+    new_df: pd.DataFrame,
+    exchange: str,
+    segment: str,
+    interval: str,
+    symbol: str,
+) -> Path:
+    """Append new candles to an existing Parquet file (or create if missing).
+
+    De-duplicates on (bar_open_time, bar_close_time), keeping the latest row.
+    """
+    existing = read_candles(exchange, segment, interval, symbol)
+    if existing.empty:
+        combined = new_df.copy()
+    elif new_df.empty:
+        combined = existing
+    else:
+        combined = pd.concat([existing, new_df], ignore_index=True)
+        combined = combined.drop_duplicates(
+            subset=["bar_open_time", "bar_close_time"],
+            keep="last",
+        )
+    combined = combined.sort_values("bar_open_time").reset_index(drop=True)
+    return write_candles(combined, exchange, segment, interval, symbol)
+
+
+def _normalize_df(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure UTC timestamps and nullable integer dtypes before PyArrow conversion."""
+    out = df[[f.name for f in CANDLE_SCHEMA]].copy()
+    for col in ("bar_open_time", "bar_close_time"):
+        out[col] = pd.to_datetime(out[col], utc=True)
+    for col in ("volume", "oi"):
+        out[col] = pd.array(out[col], dtype="Int64")
+    out["is_closed"] = out["is_closed"].astype(bool)
+    out["source"] = out["source"].astype(str)
+    return out
+
+
+def _validate_candle_df(df: pd.DataFrame) -> None:
+    """Validate DataFrame columns and source values against CANDLE_SCHEMA."""
+    expected = {f.name for f in CANDLE_SCHEMA}
+    actual = set(df.columns)
+    missing = expected - actual
+    if missing:
+        raise ValueError(f"Missing candle columns: {missing}")
+
+    if not df.empty:
+        bad_sources = set(df["source"].astype(str).unique()) - _ALLOWED_SOURCES
+        if bad_sources:
+            raise ValueError(f"Invalid candle source(s): {sorted(bad_sources)}")
