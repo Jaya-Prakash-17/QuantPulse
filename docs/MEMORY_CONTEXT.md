@@ -2,7 +2,7 @@
 
 > **Purpose:** Concise, verified shared architectural and domain memory for **Antigravity** and **Claude Code** sessions working in `d:\QuantPulse\QuantPluse`.
 > **Canonical Sources:** Synthesized from `..\Documentation&Prompts\QuantPulseMasterProductSpecBookv2.pdf` (v2.0, 11 pages) and the canonical Markdown specs in [`docs/`](./INDEX.md) (verified `2026-11-26`).
-> **Current Project Status:** **Phase 5 COMPLETE** — Phases 0–5 implemented and verified (`94/94` pytest, `ruff`, `mypy` clean across 40 source files): `.venv` (`growwapi 1.5.0`), DuckDB/Parquet lake + SQLite WAL/FK + Alembic, Groww/Mock adapters + daemon `FeedWorker` + `DEC-07` reconciler/poller, Wilder indicators + causal MTF + Sahil 5-Param Long/Short, 13-tier Risk Matrix + Sizer + Circuit Breaker, and MTF Backtester + `2026-04-01` Cost Engine + 12 Metrics + seeded 10k Monte Carlo + `POST /api/v1/backtest/run`. Ready for **Phase 6** (Paper Simulator, Safe Excel Exporter & Opt-In Alerts).
+> **Current Project Status:** **Phase 6 COMPLETE** — Phases 0–6 implemented and verified (`100/100` pytest, `ruff`, `mypy` clean across 43 source files): `.venv` (`growwapi 1.5.0`), DuckDB/Parquet lake + SQLite WAL/FK + Alembic, Groww/Mock adapters + daemon `FeedWorker` + `DEC-07` reconciler/poller, Wilder indicators + causal MTF + Sahil 5-Param Long/Short, 13-tier Risk Matrix + Sizer + Circuit Breaker, MTF Backtester + `2026-04-01` Cost Engine + 12 Metrics + 10k Monte Carlo, and Paper Simulator + Safe 4-Sheet Excel Exporter + CSV Importer + Opt-In Alerts. Ready for **Phase 7** (FastAPI REST/WS Hub, Loopback Security & System Health Telemetry).
 
 ---
 

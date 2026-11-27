@@ -6,7 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(Next: Phase 6 — Paper fill simulator, SQLite trade journal w/ `-1` behavioral penalty, formula-injection-safe 4-sheet `.xlsx` exporter, Groww CSV importer, and opt-in Desktop/Telegram alerts.)*
+- *(Next: Phase 7 — FastAPI REST/WS Hub, Origin + session-token auth, Host allowlist middleware, secret-redacting rotating JSON logs, single-instance lockfile, and `/api/v1/system/health` telemetry.)*
+
+## [0.7.0-phase6] - 2026-11-27
+### Added
+- **[Antigravity]** `backend/app/journal/paper_simulator.py`: Tick-driven `PaperTradingSimulator` (`BUY_STOP`, `SELL_STOP`, `BUY_LIMIT`, `SELL_LIMIT`, explicit `SIMULATED FILLS` badge, `PAPER-001`–`PAPER-003`), SQLite `paper_trades` auto-journal, `-1` behavioral SL penalty for non-gap losses exceeding `1.05 * planned_r` (`PAPER-004`), `RiskEngineService` integration, and `QUIT` circuit-breaker blocking (`RiskCircuitBreakerError`).
+- **[Antigravity]** `backend/app/journal/excel_exporter.py`: `sanitize_spreadsheet_cell()` prefixing dangerous leading `=`, `+`, `-`, `@`, `\t`, `\r` text cells with `'` (`SEC-006`), atomic 4-sheet `openpyxl` exporter (`Trade_Log`, `12_Metric_Audit` live formulas, `Risk_Circuit_Tracker`, `Monthly_Heatmap`, `PAPER-005`), and `<= 25 MB` Groww CSV importer (`import_groww_pnl_csv`).
+- **[Antigravity]** `backend/app/journal/alerts.py`: Opt-in `AlertService` & `TelegramAlertSink` disabled by default (`SEC-008`, `PAPER-006`) with privacy scrubbing (`sanitize_alert_text`) stripping account IDs, net worth, and secret tokens.
+- **[Antigravity]** `backend/tests/test_paper_journal.py`: 6 Phase 6 gate tests verifying tick lifecycle + Lot 1 partial exit, `QUIT` circuit-breaker staging block, `-1` behavioral penalty vs `GAP_EVENT` exclusion, spreadsheet formula-injection escaping + live `12_Metric_Audit` `.xlsx` formula integrity, 25 MB CSV import guards, and privacy-scrubbed opt-in alerts.
+
+### Verified
+- **[Antigravity]** `.\.venv\Scripts\pytest.exe backend/tests/test_paper_journal.py -v` → **6/6 passed** (2.98s); `.\.venv\Scripts\pytest.exe -v` → **100/100 passed** (5.92s); `.\.venv\Scripts\ruff.exe check backend` → **0 errors**; `.\.venv\Scripts\mypy.exe backend/app` → **0 issues (43 files)**.
 
 ## [0.6.0-phase5] - 2026-11-27
 ### Added
