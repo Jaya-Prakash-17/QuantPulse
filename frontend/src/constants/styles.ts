@@ -66,7 +66,7 @@ export const STYLE_PROFILES: readonly StyleProfileMeta[] = [
 
 export const DEFAULT_SCAN_SYMBOLS: Record<Segment, string[]> = {
   CASH: ["CUMMINSIND", "SBIN", "ASHOKLEY", "NALCO", "HDFCBANK"],
-  FNO: ["CUMMINSIND", "SBIN", "HDFCBANK", "RELIANCE", "NIFTY"],
+  FNO: ["NIFTY", "BANKNIFTY", "CUMMINSIND", "SBIN", "HDFCBANK"],
 };
 
 export function getStyleMeta(style: StyleProfile | string): StyleProfileMeta {

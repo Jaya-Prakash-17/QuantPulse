@@ -26,6 +26,11 @@ from backend.app.core.config import REPO_ROOT, settings
 from backend.app.core.exceptions import DiskSpaceLowError, StorageCapExceededError
 from backend.app.models.database import backup_sqlite_db, write_session
 from backend.app.models.tables import Base
+from backend.app.storage.csv_importer import (
+    import_15m_csv_to_parquet,
+    load_15m_csv_to_candle_df,
+    resample_15m_to_htf,
+)
 from backend.app.storage.duckdb_client import (
     DuckDBMode,
     duckdb_connection,
@@ -500,3 +505,51 @@ class TestSQLiteOperationalStore:
                 "SELECT name FROM watchlists WHERE name='BACKUP_TEST'"
             ).fetchone()
             assert row == ("BACKUP_TEST",)
+
+
+class TestReadOnlySpotCsvImporter:
+    """Verify read-only 15m CSV normalization, session filter, zero-vol NULL, and HTF rollup."""
+
+    def test_import_filters_out_of_hours_nulls_zero_volume_and_resamples_ist(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+        src_csv = tmp_path / "NIFTY_15m.csv"
+        src_csv.write_text(
+            "datetime,open,high,low,close,volume\n"
+            "2026-01-01 09:00:00,24000,24000,24000,24000,0\n"
+            "2026-01-01 09:15:00,24010,24030,24000,24020,0\n"
+            "2026-01-01 09:30:00,24020,24040,24015,24035,0\n"
+            "2026-01-01 10:15:00,24035,24060,24030,24055,0\n"
+            "2026-01-01 15:15:00,24055,24075,24050,24070,0\n"
+            "2026-01-01 15:45:00,24070,24070,24070,24070,0\n",
+            encoding="utf-8",
+        )
+
+        df_15m = load_15m_csv_to_candle_df(src_csv)
+        assert len(df_15m) == 4  # excludes 09:00 and 15:45
+        assert df_15m["volume"].isna().all()  # all-zero spot volume -> pd.NA
+        assert df_15m["oi"].isna().all()
+        assert df_15m["is_closed"].all()
+
+        df_1h = resample_15m_to_htf(df_15m, "1H")
+        assert len(df_1h) == 3  # 09:15, 10:15, 15:15 IST buckets
+        assert df_1h["open"].iloc[0] == 24010.0
+        assert df_1h["high"].iloc[0] == 24040.0
+        assert df_1h["close"].iloc[0] == 24035.0
+        assert df_1h["volume"].isna().all()
+
+        results = import_15m_csv_to_parquet(
+            csv_path=src_csv,
+            targets=[("NSE", "FNO", "NIFTY"), ("NSE", "CASH", "NIFTY")],
+        )
+        assert len(results) == 2
+        assert results[0].counts_by_interval == {
+            "15m": 4,
+            "1H": 3,
+            "1D": 1,
+            "1W": 1,
+            "1M": 1,
+        }
+        assert read_candles("NSE", "FNO", "1D", "NIFTY")["close"].iloc[-1] == 24070.0
+        assert read_candles("NSE", "CASH", "1H", "NIFTY")["high"].iloc[0] == 24040.0

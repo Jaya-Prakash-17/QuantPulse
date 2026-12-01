@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from backend.app.backtest.cost_engine import CostOverrides, IndianCostEngine
 from backend.app.backtest.metrics import (
@@ -33,7 +34,6 @@ from backend.app.backtest.monte_carlo import MonteCarloResult, run_monte_carlo
 from backend.app.indicators.technical import atr, round_to_tick
 from backend.app.risk.matrix import resolve_risk_tier
 from backend.app.risk.sizer import calculate_position_size, evaluate_breakeven_trailed_stop
-from backend.app.strategy.mtf import filter_closed_htf_bars
 from backend.app.strategy.sahil_5param import (
     STRATEGY_REGISTRY,
     BaseStrategy,
@@ -42,6 +42,26 @@ from backend.app.strategy.sahil_5param import (
 )
 
 ENGINE_VERSION = "2.0.0"
+_EVAL_WINDOW_BARS = 300
+
+
+def _prepare_closed_htf(df: pd.DataFrame) -> tuple[pd.DataFrame, NDArray[np.int64]]:
+    """Pre-sort closed HTF bars once with nanosecond UTC keys for O(log N) slicing."""
+    if df.empty:
+        return df, np.empty(0, dtype="int64")
+    closed = (
+        df[df["is_closed"].astype(bool)].copy()
+        if "is_closed" in df.columns
+        else df.copy()
+    )
+    closed = closed.sort_values("bar_close_time").reset_index(drop=True)
+    close_ns = (
+        pd.to_datetime(closed["bar_close_time"], utc=True)
+        .dt.as_unit("ns")
+        .astype("int64")
+        .to_numpy()
+    )
+    return closed, close_ns
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +202,16 @@ class BacktestEngine:
         )
         exec_closed = exec_closed.sort_values("bar_open_time").reset_index(drop=True)
         data_hash = compute_candles_sha256(exec_closed)
+        trend_closed, trend_close_ns = _prepare_closed_htf(trend_df)
+        mom_closed, mom_close_ns = _prepare_closed_htf(momentum_df)
+        exec_close_ns = (
+            pd.to_datetime(exec_closed["bar_close_time"], utc=True)
+            .dt.as_unit("ns")
+            .astype("int64")
+            .to_numpy()
+            if not exec_closed.empty
+            else np.empty(0, dtype="int64")
+        )
 
         atr_series = (
             atr(exec_closed, period=14)
@@ -359,9 +389,12 @@ class BacktestEngine:
                 if precomputed_signals is not None and i in precomputed_signals:
                     sig = precomputed_signals[i]
                 elif precomputed_signals is None:
-                    exec_slice = exec_closed.iloc[: i + 1]
-                    trend_slice = filter_closed_htf_bars(trend_df, as_of_close_time=bar_close_t)
-                    mom_slice = filter_closed_htf_bars(momentum_df, as_of_close_time=bar_close_t)
+                    bar_close_ns = int(exec_close_ns[i])
+                    exec_slice = exec_closed.iloc[max(0, i + 1 - _EVAL_WINDOW_BARS) : i + 1]
+                    t_end = int(np.searchsorted(trend_close_ns, bar_close_ns, side="right"))
+                    m_end = int(np.searchsorted(mom_close_ns, bar_close_ns, side="right"))
+                    trend_slice = trend_closed.iloc[max(0, t_end - _EVAL_WINDOW_BARS) : t_end]
+                    mom_slice = mom_closed.iloc[max(0, m_end - _EVAL_WINDOW_BARS) : m_end]
                     for direction in directions:
                         candidate = strategy.evaluate(
                             symbol=symbol,

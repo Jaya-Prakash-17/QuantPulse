@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.15] - 2026-12-02
+### Added
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged read-only CSV importer (`backend/app/storage/csv_importer.py`) seeding `NIFTY`, `BANKNIFTY` (`NSE`), and `SENSEX` (`BSE`) `15m`/`1H`/`1D`/`1W`/`1M` ZSTD Parquet datasets (`2020–2026`), plus `BacktestEngine` `O(log N)` trailing-window optimization (`backend/app/backtest/engine.py`) and updated F&O scan defaults (`frontend/src/constants/styles.ts`).
+
 ## [2.0.14] - 2026-12-02
 ### Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Recorded live Groww BYOK (TOTP + API Secret) runtime connection wiring, `/api/v1/system/groww/connect`, `/api/v1/screener/backfill`, dynamic `bind_port` loopback allowlist (`SEC-002`), screener 3-TF EMA scoring fix, Lot-2 breakeven stop auto-ratchet (`RISK-006`), and frontend UX/console-clean verification (`113/113` pytest, `5/5` Vitest, Chrome CDP 0 errors).

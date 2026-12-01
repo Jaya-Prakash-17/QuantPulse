@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
+### Added & Optimized
+- **[Antigravity]** **Read-Only External 15m Spot CSV Importer & Backtest `O(log N)` Windowing (`ARCH-004`, `DATA-006`, `STRAT-002`, `BT-001`):**
+  - `backend/app/storage/csv_importer.py` & `backend/tests/test_data_lake.py`: Added strictly read-only `load_15m_csv_to_candle_df()`, `resample_15m_to_htf()`, and `import_15m_csv_to_parquet()` normalizing external 15m spot CSVs (`09:15-15:15 IST` session filter, IST→UTC `bar_open_time`/`bar_close_time`, NULL `volume` instead of misleading zero OBV spikes, IST-session-aligned `1H`/`1D`/`1W`/`1M` ZSTD Parquet generation); imported `NIFTY` (`15m`: `39,607`, `1H`: `11,092`, `1D`: `1,588`, `1W`: `336`, `1M`: `78`), `BANKNIFTY` (`15m`: `39,621`, `1H`: `11,097`, `1D`: `1,588`, `1W`: `336`, `1M`: `78`), and `SENSEX` (`15m`: `22,848`, `1H`: `6,398`, `1D`: `916`, `1W`: `196`, `1M`: `46`) cleanly into `data/parquet/` (`58.51 MB` total `data/` footprint).
+  - `backend/app/backtest/engine.py`: Replaced per-bar `O(N)` HTF filtering (`_prepare_closed_htf` + `np.searchsorted` on nanosecond UTC keys + `_EVAL_WINDOW_BARS=300`) so 6.4-year `11,092`-bar NIFTY Swing Core + 10k Monte Carlo backtests complete cleanly in `~32s` while honoring strict causal `htf.bar_close_time <= exec.bar_close_time`.
+  - `frontend/src/constants/styles.ts` & `frontend/src/components/ScreenerDashboard.tsx`: Put `NIFTY` & `BANKNIFTY` in `DEFAULT_SCAN_SYMBOLS.FNO` and allowed scanning a typed symbol directly via **Scan MTF** when not in the active list.
+  - Verified `ruff check backend`, `mypy backend/app backend/benchmarks` (`56` files clean), `pytest -v` (`114 passed`), `npm run typecheck && npm test && npm run build`, and live Screener/Chart/Backtest runs on the imported index dataset.
+
 ### Fixed & Added
 - **[Antigravity]** **Live Groww Connectivity, TOTP Auth Flow, Closed-Bar/Paper-Sim Wiring & E2E QA Remediation** (`DATA-002`–`DATA-006`, `STRAT-005`, `RISK-006`, `SEC-001`–`SEC-002`, `PAPER-001`–`PAPER-002`, `DEC-07`):
   - **Groww BYOK Authentication (Approval Secret + RFC-6238 TOTP) & Live Runtime Connection (`backend/app/core/credentials.py`, `backend/app/brokers/groww_adapter.py`, `backend/app/services/runtime_state.py`, `backend/app/main.py`, `backend/app/routers/system.py`, `backend/app/routers/ws.py`):**

@@ -194,10 +194,10 @@ export function ScreenerDashboard({
   const handleRunScan = useCallback(async () => {
     const cleanQuery = searchQuery.trim().toUpperCase();
     const symbolsToScan =
-      activeScanSymbols.length > 0
-        ? activeScanSymbols
-        : cleanQuery
-          ? [cleanQuery]
+      cleanQuery && !activeScanSymbols.includes(cleanQuery)
+        ? [cleanQuery]
+        : activeScanSymbols.length > 0
+          ? activeScanSymbols
           : DEFAULT_SCAN_SYMBOLS[segment];
 
     setIsScanning(true);
