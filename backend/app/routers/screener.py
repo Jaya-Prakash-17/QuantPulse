@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import pandas as pd
@@ -11,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from backend.app.core.logging_setup import redact_secrets
 from backend.app.indicators.technical import (
     adx_dmi,
     ema,
@@ -20,6 +22,7 @@ from backend.app.indicators.technical import (
 )
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import ScreenerSignal, Watchlist
+from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.duckdb_client import DuckDBMode, duckdb_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
@@ -28,6 +31,12 @@ from backend.app.strategy.sahil_5param import STYLE_MATRIX, Sahil5ParamStrategy,
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
 
 _SAFE_SYMBOL_RE = r"^[A-Za-z0-9._-]{1,50}$"
+_MAX_INTRADAY_LOOKBACK_DAYS: dict[str, int] = {
+    "1m": 7,
+    "5m": 30,
+    "15m": 90,
+    "1H": 180,
+}
 
 
 class WatchlistCreateRequest(BaseModel):
@@ -42,6 +51,16 @@ class ScreenerScanRequest(BaseModel):
     segment: Literal["CASH", "FNO"] = "CASH"
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
+
+
+class BackfillRequest(BaseModel):
+    symbols: list[str] = Field(min_length=1, max_length=200)
+    exchange: Literal["NSE", "BSE"] = "NSE"
+    segment: Literal["CASH", "FNO"] = "CASH"
+    intervals: list[Literal["1m", "5m", "15m", "1H", "1D", "1W", "1M"]] = Field(
+        default=["1M", "1W", "1D", "1H", "15m"]
+    )
+    lookback_days: int = Field(default=365, ge=1, le=1825)
 
 
 @router.get("/screener/watchlists")
@@ -61,17 +80,34 @@ async def list_watchlists() -> list[dict[str, Any]]:
 
 
 @router.post("/screener/watchlists")
-async def create_watchlist(payload: WatchlistCreateRequest) -> dict[str, Any]:
+async def create_watchlist(
+    payload: WatchlistCreateRequest, request: Request
+) -> dict[str, Any]:
+    clean_name = payload.name.strip()
+    clean_symbols = [s.strip().upper() for s in payload.symbols if s.strip()]
     async with write_session() as session:
-        wl = Watchlist(
-            name=payload.name.strip(),
-            segment=payload.segment,
-            symbols_json=json.dumps(payload.symbols),
-        )
-        session.add(wl)
-        await session.flush()
-        wl_id = wl.id
-    return {"id": wl_id, "name": payload.name.strip(), "segment": payload.segment}
+        existing = (
+            await session.execute(select(Watchlist).where(Watchlist.name == clean_name))
+        ).scalar_one_or_none()
+        if existing is not None:
+            existing.segment = payload.segment
+            existing.symbols_json = json.dumps(clean_symbols)
+            await session.flush()
+            wl_id = existing.id
+        else:
+            wl = Watchlist(
+                name=clean_name,
+                segment=payload.segment,
+                symbols_json=json.dumps(clean_symbols),
+            )
+            session.add(wl)
+            await session.flush()
+            wl_id = wl.id
+
+    runtime: AppRuntimeState = request.app.state.runtime
+    if runtime.broker_connected:
+        await runtime.start_watchlist_feed()
+    return {"id": wl_id, "name": clean_name, "segment": payload.segment}
 
 
 @router.get("/screener/signals")
@@ -139,6 +175,20 @@ def _scan_symbol_sync(
     if trend_df.empty:
         trend_df = mom_df
 
+    def _optional_tf_df(interval: str) -> pd.DataFrame | None:
+        if interval == tf.exec_tf:
+            return exec_df
+        if interval == tf.momentum_tf and not mom_df.empty:
+            return mom_df
+        if interval == tf.trend_tf and not trend_df.empty:
+            return trend_df
+        loaded = read_candles(exchange, segment, interval, symbol)
+        return loaded if not loaded.empty else None
+
+    monthly_df = _optional_tf_df("1M")
+    weekly_df = _optional_tf_df("1W")
+    daily_df = _optional_tf_df("1D")
+
     strategy = Sahil5ParamStrategy()
     results: list[dict[str, Any]] = []
     for direction in directions:
@@ -150,6 +200,9 @@ def _scan_symbol_sync(
             trend_df=trend_df,
             momentum_df=mom_df,
             exec_df=exec_df,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
         )
         results.append(
             {
@@ -200,6 +253,82 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
         )
         all_rows.extend(rows)
     return {"count": len(all_rows), "signals": all_rows}
+
+
+def _effective_lookback_days(interval: str, requested_days: int) -> int:
+    if interval in _MAX_INTRADAY_LOOKBACK_DAYS:
+        return min(requested_days, _MAX_INTRADAY_LOOKBACK_DAYS[interval])
+    if requested_days >= 365:
+        if interval == "1M":
+            return max(requested_days, 1825)
+        if interval == "1W":
+            return max(requested_days, 540)
+    return requested_days
+
+
+@router.post("/screener/backfill")
+async def backfill_screener_candles(
+    payload: BackfillRequest, request: Request
+) -> dict[str, Any]:
+    """Fetch Groww historical candles into Parquet for requested symbols & intervals."""
+    runtime: AppRuntimeState = request.app.state.runtime
+    if runtime.credentials.has_groww_credentials() and not runtime.broker_connected:
+        raise HTTPException(
+            status_code=400,
+            detail="Groww credentials exist but session is disconnected. Connect Groww first.",
+        )
+
+    svc = HistoricalBackfillService(runtime.adapter)
+    end_utc = datetime.now(UTC)
+    total_bars = 0
+    results: list[dict[str, Any]] = []
+
+    for raw_sym in payload.symbols:
+        sym = raw_sym.strip().upper()
+        if not sym or ".." in sym or "/" in sym or "\\" in sym:
+            continue
+        groww_sym = await runtime.resolve_groww_symbol(
+            exchange=payload.exchange, segment=payload.segment, trading_symbol=sym
+        )
+        for interval in payload.intervals:
+            days = _effective_lookback_days(interval, payload.lookback_days)
+            start_utc = end_utc - timedelta(days=days)
+            try:
+                saved = await svc.backfill_symbol(
+                    exchange=payload.exchange,
+                    segment=payload.segment,
+                    groww_symbol=groww_sym,
+                    trading_symbol=sym,
+                    interval=interval,
+                    start_time_utc=start_utc,
+                    end_time_utc=end_utc,
+                )
+                total_bars += saved
+                results.append(
+                    {
+                        "symbol": sym,
+                        "groww_symbol": groww_sym,
+                        "interval": interval,
+                        "bars_saved": saved,
+                    }
+                )
+            except Exception as exc:
+                results.append(
+                    {
+                        "symbol": sym,
+                        "groww_symbol": groww_sym,
+                        "interval": interval,
+                        "bars_saved": 0,
+                        "error": redact_secrets(str(exc))[:200],
+                    }
+                )
+
+    return {
+        "status": "ok",
+        "broker_mode": runtime.broker_mode,
+        "total_bars_saved": total_bars,
+        "results": results,
+    }
 
 
 def _load_chart_payload_sync(

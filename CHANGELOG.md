@@ -6,7 +6,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
-- *(QuantPulse V1 Phases 0–10 complete; zero pending V1 build phases. Ready for live `start_quantpulse.bat` paper workstation launch or V2 planning after legal/broker review.)*
+### Fixed & Added
+- **[Antigravity]** **Live Groww Connectivity, TOTP Auth Flow, Closed-Bar/Paper-Sim Wiring & E2E QA Remediation** (`DATA-002`–`DATA-006`, `STRAT-005`, `RISK-006`, `SEC-001`–`SEC-002`, `PAPER-001`–`PAPER-002`, `DEC-07`):
+  - **Groww BYOK Authentication (Approval Secret + RFC-6238 TOTP) & Live Runtime Connection (`backend/app/core/credentials.py`, `backend/app/brokers/groww_adapter.py`, `backend/app/services/runtime_state.py`, `backend/app/main.py`, `backend/app/routers/system.py`, `backend/app/routers/ws.py`):**
+    - Added stdlib RFC-6238 `generate_totp_code()`, `has_groww_credentials()`, and boolean-only `get_credential_status()`; cleared cached daily Groww tokens when credentials change; updated `GrowwBrokerAdapter.authenticate()` to pass exclusively `totp` OR `secret` cleanly (with automatic secret fallback when both are saved).
+    - Upgraded `AppRuntimeState` with dynamic `MOCK <-> GROWW` adapter switching, `connect_groww()` (daily auth, SQLite `InstrumentSyncService`, watchlist `FeedWorker` subscription), `process_tick_batch()`, and `run_live_pump()`; wired lifespan `auto_connect_broker=True` (`Main` ASGI entry), `ActiveChartQuotePoller.run_forever()` (`DEC-07`), `ClosedBarReconciler`, and live `PaperTradingSimulator.process_tick()` hooks.
+    - Updated `POST /api/v1/system/credentials` to accept `api_key` + (`api_secret` OR `totp_secret`) and immediately connect/sync Groww; added `POST /api/v1/system/groww/connect`; exposed non-secret Groww auth/instrument telemetry & boolean credential flags on `/api/v1/system/health`.
+  - **Screener MTF Scoring, Historical Backfill & Lot-2 Breakeven Trail (`backend/app/routers/screener.py`, `backend/app/journal/paper_simulator.py`):**
+    - Fixed `_scan_symbol_sync` to load `1M`/`1W`/`1D` Parquet series into `Sahil5ParamStrategy.evaluate()` (`tf_score` `0–3`), added `POST /api/v1/screener/backfill` using `HistoricalBackfillService` with timeframe-appropriate lookback floors, and auto-refreshed `FeedWorker` subscriptions on `POST /api/v1/screener/watchlists`.
+    - Wired `_maybe_ratchet_lot2_sl` into `PaperTradingSimulator.process_tick()` using `evaluate_breakeven_trailed_stop()` (`RISK-006`).
+  - **Config & Loopback Port Security (`backend/app/core/config.py`, `backend/app/core/security.py`, `.env.example`):**
+    - Added `.env` override parser (`os.environ > .env > config.yaml > defaults`) and fixed nested delimiter examples (`QUANTPULSE_DUCKDB__LIVE_LIMIT_MB`, etc.); added `build_loopback_allowlists(settings.bind_port)` in `main.py` / `security.py`.
+  - **Frontend Controls & Chrome Console/UX Polish (`frontend/index.html`, `frontend/src/types/api.ts`, `frontend/src/api/client.ts`, `frontend/src/components/{LightweightChartPanel,ScreenerDashboard,ChartInspector,DataLakeHealthScreen}.tsx`):**
+    - Added inline SVG favicon (eliminating `/favicon.ico` 404 console error), added `"Connect & Sync Instruments"` + live credential/auth badges on Screen 5, added `"Sync Candles"` backfill triggers on Screens 1 & 2, fixed `5. Price Action` badge (`WATCH` vs `TAGGED`), added mini-chart loading skeleton (`isLoading`), and removed literal markdown backticks on Screen 5.
+  - **Regression Tests & Verified Checks (`backend/tests/test_{broker_and_feed,api_security,paper_journal}.py`, `frontend/src/App.test.tsx`):**
+    - `.\.venv\Scripts\ruff.exe check backend` -> `All checks passed!`
+    - `.\.venv\Scripts\mypy.exe backend/app backend/benchmarks` -> `Success: no issues found in 55 source files`
+    - `.\.venv\Scripts\pytest.exe -v` -> `113 passed`
+    - `npm --prefix frontend run typecheck`, `npm --prefix frontend test` (`5 passed`), `npm --prefix frontend run build` (`vite build` in `267ms`, zero warnings)
+    - Headless Chrome CDP E2E across all 5 screens & `QUIT`-lock session -> `console_errors=[]`, `page_exceptions=[]`, `http_errors=[]`, `15` chart canvases rendered.
 
 ## [1.0.0-v1-phase10] - 2026-11-27
 ### Added

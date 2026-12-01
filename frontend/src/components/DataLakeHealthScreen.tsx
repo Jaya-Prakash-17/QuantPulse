@@ -24,6 +24,7 @@ export function DataLakeHealthScreen({
   const [settingsView, setSettingsView] = useState<SystemSettingsResponse | null>(null);
   const [capSliderGb, setCapSliderGb] = useState<number>(2.0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isConnectingGroww, setIsConnectingGroww] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -84,9 +85,41 @@ export function DataLakeHealthScreen({
       setApiSecret("");
       setTotpSecret("");
       setTelegramToken("");
-      setStatusMsg(`Saved to OS Credential Manager: ${res.fields.join(", ")}`);
+      const latestHealth = await api.fetchHealth();
+      setHealth(latestHealth);
+      onHealthUpdate?.(latestHealth);
+      if (res.broker_auth_error) {
+        setError(`Saved to Credential Manager, but Groww auth reported: ${res.broker_auth_error}`);
+      } else {
+        setStatusMsg(
+          `Saved to OS Credential Manager (${res.fields.join(", ")}). Groww status: ${res.broker_auth_status ?? "SAVED"} • Instruments: ${res.instruments_count ?? 0}.`,
+        );
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Credential save failed");
+    }
+  }
+
+  async function handleConnectGroww() {
+    setError(null);
+    setStatusMsg(null);
+    setIsConnectingGroww(true);
+    try {
+      const res = await api.connectGroww({ force_refresh: true, sync_instruments: true });
+      const latestHealth = await api.fetchHealth();
+      setHealth(latestHealth);
+      onHealthUpdate?.(latestHealth);
+      if (res.broker_connected) {
+        setStatusMsg(
+          `Groww connected (${res.broker_auth_status}) • ${res.instruments_count} instruments synced to SQLite.`,
+        );
+      } else {
+        setError(res.broker_auth_error || `Groww status: ${res.broker_auth_status}`);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Groww connect failed");
+    } finally {
+      setIsConnectingGroww(false);
     }
   }
 
@@ -149,12 +182,66 @@ export function DataLakeHealthScreen({
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Credentials stored strictly in Windows OS Credential Manager (`SEC-001`), never
+                Credentials stored strictly in Windows OS Credential Manager (SEC-001), never
                 returned via REST API.
               </p>
-              <div className="tabular-mono text-xs text-slate-300">
-                Max WS Instruments Cap: <strong>{settingsView?.ws_max_instruments ?? 200}</strong>
+              <div className="tabular-mono flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                <span>
+                  Auth:{" "}
+                  <strong
+                    className={
+                      health?.broker_connected ? "text-[#10B981]" : "text-[#F59E0B]"
+                    }
+                  >
+                    {health?.broker_auth_status ?? "MOCK_MODE"}
+                  </strong>
+                </span>
+                <span>
+                  Instruments: <strong>{health?.instruments_count ?? 0}</strong> • WS Cap:{" "}
+                  <strong>{settingsView?.ws_max_instruments ?? 200}</strong>
+                </span>
               </div>
+              {health?.credentials_status && (
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-semibold ${
+                      health.credentials_status.has_groww_api_key
+                        ? "bg-[#10B981]/20 text-[#10B981]"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    API Key {health.credentials_status.has_groww_api_key ? "SAVED" : "MISSING"}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-semibold ${
+                      health.credentials_status.has_groww_api_secret ||
+                      health.credentials_status.has_groww_totp_secret
+                        ? "bg-[#10B981]/20 text-[#10B981]"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {health.credentials_status.has_groww_totp_secret
+                      ? "TOTP SAVED"
+                      : health.credentials_status.has_groww_api_secret
+                        ? "SECRET SAVED"
+                        : "SECRET / TOTP MISSING"}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-semibold ${
+                      health.credentials_status.has_valid_daily_token
+                        ? "bg-[#06B6D4]/20 text-[#06B6D4]"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    Daily Token {health.credentials_status.has_valid_daily_token ? "CACHED" : "PENDING"}
+                  </span>
+                </div>
+              )}
+              {health?.broker_auth_error && (
+                <p className="rounded border border-red-500/30 bg-red-950/30 px-2 py-1 text-[11px] text-red-200">
+                  {health.broker_auth_error}
+                </p>
+              )}
             </div>
 
             <div className="bento-card space-y-2.5 p-4">
@@ -287,7 +374,7 @@ export function DataLakeHealthScreen({
               <div className="flex items-center justify-between border-t border-[#1F2937] pt-3">
                 <span className="flex items-center gap-2 text-xs text-slate-300">
                   <HardDrive className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                  SQLite WAL Hot Backup (`sqlite3.backup`)
+                  SQLite WAL Hot Backup (sqlite3.backup)
                 </span>
                 <button
                   type="button"
@@ -302,6 +389,9 @@ export function DataLakeHealthScreen({
                 <h3 className="text-xs font-semibold text-slate-200">
                   Save API Secrets (Write-Only → Windows Credential Manager)
                 </h3>
+                <p className="text-[11px] text-slate-400">
+                  Provide Groww API Key + either API Secret (daily approval) or TOTP Secret (auto 6-digit OTP).
+                </p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="password"
@@ -316,7 +406,7 @@ export function DataLakeHealthScreen({
                     type="password"
                     autoComplete="off"
                     aria-label="Groww API Secret"
-                    placeholder="Groww API Secret"
+                    placeholder="Groww API Secret (if not using TOTP)"
                     value={apiSecret}
                     onChange={(e) => setApiSecret(e.target.value)}
                     className="rounded border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
@@ -325,7 +415,7 @@ export function DataLakeHealthScreen({
                     type="password"
                     autoComplete="off"
                     aria-label="Groww TOTP Secret"
-                    placeholder="Groww TOTP Secret (optional)"
+                    placeholder="Groww TOTP Secret (recommended if enabled)"
                     value={totpSecret}
                     onChange={(e) => setTotpSecret(e.target.value)}
                     className="rounded border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
@@ -340,12 +430,23 @@ export function DataLakeHealthScreen({
                     className="rounded border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
                   />
                 </div>
-                <button
-                  type="submit"
-                  className="rounded bg-[#10B981] px-3 py-1.5 text-xs font-bold text-slate-950"
-                >
-                  Save to OS Credential Store
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    className="rounded bg-[#10B981] px-3 py-1.5 text-xs font-bold text-slate-950"
+                  >
+                    Save &amp; Connect Groww
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="connect-groww-btn"
+                    disabled={isConnectingGroww}
+                    onClick={handleConnectGroww}
+                    className="rounded border border-[#06B6D4]/50 bg-[#06B6D4]/10 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:bg-[#06B6D4]/20 disabled:opacity-60"
+                  >
+                    {isConnectingGroww ? "Connecting…" : "Connect & Sync Instruments"}
+                  </button>
+                </div>
               </form>
             </section>
 
@@ -358,9 +459,11 @@ export function DataLakeHealthScreen({
 
               <div className="space-y-2 text-xs">
                 <div className="flex items-center justify-between rounded-lg border border-[#10B981]/50 bg-[#10B981]/10 px-3 py-2.5">
-                  <span className="font-semibold text-slate-100">Groww (V1 Paper Only)</span>
+                  <span className="font-semibold text-slate-100">
+                    Groww (V1 Paper Only) • {health?.broker_connected ? "Connected" : health?.broker_auth_status ?? "Standby"}
+                  </span>
                   <span className="rounded bg-[#10B981]/20 px-2 py-0.5 text-[10px] font-bold text-[#10B981]">
-                    ACTIVE V1
+                    {health?.broker_connected ? "LIVE DATA" : "ACTIVE V1"}
                   </span>
                 </div>
 

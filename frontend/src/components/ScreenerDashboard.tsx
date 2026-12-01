@@ -96,6 +96,9 @@ export function ScreenerDashboard({
 
   const [ticketDirectionOverride, setTicketDirectionOverride] = useState<Direction | null>(null);
   const [miniChartData, setMiniChartData] = useState<ChartSeriesResponse | null>(null);
+  const [isLoadingMiniChart, setIsLoadingMiniChart] = useState<boolean>(false);
+  const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
   const styleMeta = getStyleMeta(styleProfile);
 
@@ -153,9 +156,11 @@ export function ScreenerDashboard({
   useEffect(() => {
     if (!selectedRow) {
       setMiniChartData(null);
+      setIsLoadingMiniChart(false);
       return;
     }
     let cancelled = false;
+    setIsLoadingMiniChart(true);
     api
       .fetchChartSeries({
         exchange,
@@ -169,6 +174,9 @@ export function ScreenerDashboard({
       })
       .catch(() => {
         if (!cancelled) setMiniChartData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMiniChart(false);
       });
     return () => {
       cancelled = true;
@@ -212,6 +220,32 @@ export function ScreenerDashboard({
       setIsScanning(false);
     }
   }, [activeScanSymbols, api, exchange, onOptionsAlertChange, searchQuery, segment, styleProfile]);
+
+  const handleSyncGrowwCandles = useCallback(async () => {
+    const cleanQuery = searchQuery.trim().toUpperCase();
+    const targetSymbols =
+      activeScanSymbols.length > 0
+        ? activeScanSymbols.slice(0, 20)
+        : cleanQuery
+          ? [cleanQuery]
+          : DEFAULT_SCAN_SYMBOLS[segment];
+    setIsSyncingCandles(true);
+    setScanError(null);
+    setSyncMessage(null);
+    try {
+      const res = await api.backfillCandles({
+        symbols: targetSymbols,
+        exchange,
+        segment,
+      });
+      setSyncMessage(`Synced ${res.total_bars_saved} Groww candles (${res.broker_mode}).`);
+      await handleRunScan();
+    } catch (err) {
+      setScanError(err instanceof ApiError ? err.detail : "Groww candle sync failed");
+    } finally {
+      setIsSyncingCandles(false);
+    }
+  }, [activeScanSymbols, api, exchange, handleRunScan, searchQuery, segment]);
 
   async function handleCreateDefaultWatchlist() {
     const name = newWatchlistName.trim() || `NSE ${segment} Core`;
@@ -306,6 +340,16 @@ export function ScreenerDashboard({
 
               <button
                 type="button"
+                onClick={handleSyncGrowwCandles}
+                disabled={isSyncingCandles}
+                data-testid="sync-candles-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2937] bg-[#0B0F17] px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-500/40 disabled:opacity-60"
+              >
+                {isSyncingCandles ? "Syncing…" : "Sync Candles"}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleRunScan}
                 disabled={isScanning}
                 data-testid="run-scan-btn"
@@ -319,6 +363,12 @@ export function ScreenerDashboard({
               </button>
             </div>
           </div>
+
+          {syncMessage && (
+            <div role="status" className="mt-3 rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 px-3 py-2 text-xs text-emerald-100">
+              {syncMessage}
+            </div>
+          )}
 
           {showCreateWatchlist && (
             <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
@@ -378,6 +428,14 @@ export function ScreenerDashboard({
                   className="rounded-lg bg-[#10B981] px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                 >
                   Run Sahil 5-Param Scan
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncGrowwCandles}
+                  disabled={isSyncingCandles}
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60"
+                >
+                  {isSyncingCandles ? "Syncing Groww Candles…" : "Sync Groww Candles"}
                 </button>
                 <button
                   type="button"
@@ -534,6 +592,7 @@ export function ScreenerDashboard({
             multiPane={false}
             height={230}
             obvState={miniChartData?.obv_state ?? "CLOSED"}
+            isLoading={isLoadingMiniChart}
             levels={
               selectedRow
                 ? {

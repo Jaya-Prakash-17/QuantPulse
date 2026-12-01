@@ -29,6 +29,7 @@ from backend.app.core.config import REPO_ROOT, settings
 from backend.app.core.credentials import (
     CredentialService,
     InMemoryCredentialBackend,
+    generate_totp_code,
 )
 from backend.app.core.exceptions import PaperOnlyGuardError
 from backend.app.core.rate_limiter import (
@@ -259,6 +260,21 @@ class TestCredentialsAndRateLimiter:
         assert bucket.try_acquire() is True
         assert bucket.try_acquire() is False
 
+    def test_totp_generation_and_totp_only_credentials(self) -> None:
+        otp1 = generate_totp_code("JBSWY3DPEHPK3PXP", for_time=1_700_000_000)
+        otp2 = generate_totp_code("jbsw y3dp ehpk 3pxp", for_time=1_700_000_000)
+        assert len(otp1) == 6 and otp1.isdigit()
+        assert otp1 == otp2
+        assert generate_totp_code("654321") == "654321"
+
+        creds = CredentialService(backend=InMemoryCredentialBackend())
+        creds.set_groww_credentials(api_key="k_totp", totp_secret="JBSWY3DPEHPK3PXP")
+        assert creds.has_groww_credentials() is True
+        status = creds.get_credential_status()
+        assert status["has_groww_api_key"] is True
+        assert status["has_groww_totp_secret"] is True
+        assert status["has_groww_api_secret"] is False
+
 
 class TestGrowwAdapterMocked:
     """GrowwBrokerAdapter tested with mocked GrowwAPI/GrowwFeed/httpx."""
@@ -283,6 +299,30 @@ class TestGrowwAdapterMocked:
         assert await adapter.authenticate() == "AUTHENTICATED_FRESH"
         assert await adapter.authenticate() == "AUTHENTICATED_CACHED"
         assert fetch_count == 1
+
+    async def test_authenticate_totp_mode_never_passes_both_and_falls_back(self) -> None:
+        creds = CredentialService(backend=InMemoryCredentialBackend())
+        creds.set_groww_credentials(
+            api_key="k1", api_secret="sec1", totp_secret="JBSWY3DPEHPK3PXP"
+        )
+        seen_calls: list[dict[str, Any]] = []
+
+        def _fallback_fetch(**kwargs: Any) -> str:
+            seen_calls.append(kwargs)
+            assert not (kwargs.get("totp") and kwargs.get("api_secret"))
+            if kwargs.get("totp"):
+                raise RuntimeError("TOTP rejected")
+            return "secret_fallback_tok"
+
+        adapter = GrowwBrokerAdapter(
+            credentials=creds,
+            api_factory=_FakeGrowwAPI,
+            token_fetcher=_fallback_fetch,
+        )
+        assert await adapter.authenticate() == "AUTHENTICATED_FRESH"
+        assert len(seen_calls) == 2
+        assert seen_calls[0].get("totp") is not None and "api_secret" not in seen_calls[0]
+        assert "totp" not in seen_calls[1] and seen_calls[1].get("api_secret") == "sec1"
 
     async def test_historical_chunking_respects_30d_limit_for_1m(self) -> None:
         creds = CredentialService(backend=InMemoryCredentialBackend())

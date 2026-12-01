@@ -10,8 +10,13 @@ Single Responsibility: Credential persistence & daily token validity checks.
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
+import hmac
 import json
+import struct
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
@@ -28,6 +33,26 @@ KEY_GROWW_API_SECRET = "groww_api_secret"
 KEY_GROWW_TOTP_SECRET = "groww_totp_secret"
 KEY_GROWW_DAILY_TOKEN = "groww_daily_token_json"
 KEY_TELEGRAM_BOT_TOKEN = "telegram_bot_token"
+
+
+def generate_totp_code(secret_or_code: str, *, for_time: int | None = None) -> str:
+    """Return a 6-digit RFC 6238 TOTP code from a Base32 secret (or direct 6-digit OTP)."""
+    cleaned = "".join(secret_or_code.strip().split())
+    if not cleaned:
+        raise ValueError("Empty TOTP secret/code.")
+    if cleaned.isdigit() and len(cleaned) == 6:
+        return cleaned
+
+    normalized = cleaned.upper()
+    padding = (-len(normalized)) % 8
+    secret_bytes = base64.b32decode(normalized + ("=" * padding), casefold=True)
+    epoch = int(time.time()) if for_time is None else int(for_time)
+    counter = epoch // 30
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(secret_bytes, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % 1_000_000
+    return f"{code_int:06d}"
 
 
 class CredentialBackend(Protocol):
@@ -98,13 +123,20 @@ class CredentialService:
         self,
         *,
         api_key: str,
-        api_secret: str,
+        api_secret: str | None = None,
         totp_secret: str | None = None,
     ) -> None:
-        self._backend.set_secret(KEY_GROWW_API_KEY, api_key)
-        self._backend.set_secret(KEY_GROWW_API_SECRET, api_secret)
-        if totp_secret:
-            self._backend.set_secret(KEY_GROWW_TOTP_SECRET, totp_secret)
+        if not api_key or (not api_secret and not totp_secret):
+            raise ValueError(
+                "Provide Groww API key along with API secret or TOTP secret."
+            )
+        self._backend.set_secret(KEY_GROWW_API_KEY, api_key.strip())
+        if api_secret and api_secret.strip():
+            self._backend.set_secret(KEY_GROWW_API_SECRET, api_secret.strip())
+        if totp_secret and totp_secret.strip():
+            self._backend.set_secret(KEY_GROWW_TOTP_SECRET, totp_secret.strip())
+        # Force fresh token minting next authenticate() when credentials change
+        self.clear_daily_token()
 
     def get_groww_credentials(self) -> tuple[str | None, str | None, str | None]:
         return (
@@ -112,6 +144,22 @@ class CredentialService:
             self._backend.get_secret(KEY_GROWW_API_SECRET),
             self._backend.get_secret(KEY_GROWW_TOTP_SECRET),
         )
+
+    def has_groww_credentials(self) -> bool:
+        """Return True iff API key and at least one secret/TOTP exist (no secret leakage)."""
+        api_key, api_secret, totp_secret = self.get_groww_credentials()
+        return bool(api_key and (api_secret or totp_secret))
+
+    def get_credential_status(self) -> dict[str, bool]:
+        """Return boolean-only presence flags for UI telemetry (AGENT-006 safe)."""
+        api_key, api_secret, totp_secret = self.get_groww_credentials()
+        return {
+            "has_groww_api_key": bool(api_key),
+            "has_groww_api_secret": bool(api_secret),
+            "has_groww_totp_secret": bool(totp_secret),
+            "has_valid_daily_token": bool(self.get_valid_daily_token()),
+            "has_telegram_bot_token": bool(self.get_telegram_bot_token()),
+        }
 
     def cache_daily_token(
         self,

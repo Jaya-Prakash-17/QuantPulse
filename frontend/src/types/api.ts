@@ -42,6 +42,58 @@ export interface SystemHealthResponse {
   ticks_processed: number;
   is_feed_stale: boolean;
   live_quote_polling_enabled: boolean;
+  broker_mode?: "MOCK" | "GROWW" | string;
+  broker_connected?: boolean;
+  broker_auth_status?: string;
+  broker_auth_error?: string | null;
+  instruments_count?: number;
+  credentials_status?: {
+    has_groww_api_key: boolean;
+    has_groww_api_secret: boolean;
+    has_groww_totp_secret: boolean;
+    has_valid_daily_token: boolean;
+    has_telegram_bot_token: boolean;
+  };
+}
+
+export interface CredentialsSaveResponse {
+  status: string;
+  fields: string[];
+  broker_mode?: string;
+  broker_connected?: boolean;
+  broker_auth_status?: string;
+  broker_auth_error?: string | null;
+  instruments_count?: number;
+}
+
+export interface GrowwConnectResponse {
+  status: string;
+  broker_mode: string;
+  broker_connected: boolean;
+  broker_auth_status: string;
+  broker_auth_error: string | null;
+  instruments_count: number;
+}
+
+export interface BackfillCandlesPayload {
+  symbols: string[];
+  exchange: Exchange;
+  segment: Segment;
+  intervals?: ChartInterval[];
+  lookback_days?: number;
+}
+
+export interface BackfillCandlesResponse {
+  status: string;
+  broker_mode: string;
+  total_bars_saved: number;
+  results: Array<{
+    symbol: string;
+    groww_symbol: string;
+    interval: string;
+    bars_saved: number;
+    error?: string;
+  }>;
 }
 
 export interface SystemSettingsResponse {

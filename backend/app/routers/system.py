@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.app.core.config import settings
-from backend.app.core.credentials import CredentialService
 from backend.app.journal.alerts import AlertEventType, AlertService
 from backend.app.models.database import backup_sqlite_db
 from backend.app.services.runtime_state import AppRuntimeState
@@ -32,10 +31,15 @@ class SettingsUpdateRequest(BaseModel):
 
 
 class CredentialsSaveRequest(BaseModel):
-    groww_api_key: str | None = Field(default=None, min_length=1)
-    groww_api_secret: str | None = Field(default=None, min_length=1)
+    groww_api_key: str | None = None
+    groww_api_secret: str | None = None
     groww_totp_secret: str | None = None
     telegram_bot_token: str | None = None
+
+
+class GrowwConnectRequest(BaseModel):
+    force_refresh: bool = False
+    sync_instruments: bool = True
 
 
 def _get_runtime(request: Request) -> AppRuntimeState:
@@ -90,6 +94,7 @@ async def get_system_health(request: Request) -> dict[str, Any]:
         "live_quote_polling_enabled": (
             poller.enabled if poller else settings.feed.live_quote_polling_enabled
         ),
+        **runtime.get_broker_status(),
     }
 
 
@@ -131,26 +136,66 @@ async def update_settings_view(
 
 
 @router.post("/credentials")
-async def save_credentials(payload: CredentialsSaveRequest) -> dict[str, Any]:
-    """Store secrets in OS Credential Manager without returning secret values (SEC-001)."""
-    creds = CredentialService()
+async def save_credentials(
+    payload: CredentialsSaveRequest, request: Request
+) -> dict[str, Any]:
+    """Store secrets in OS Credential Manager & immediately connect Groww (SEC-001)."""
+    runtime = _get_runtime(request)
+    creds = runtime.credentials
     saved_fields: list[str] = []
-    if payload.groww_api_key and payload.groww_api_secret:
+
+    api_key = (payload.groww_api_key or "").strip() or None
+    api_secret = (payload.groww_api_secret or "").strip() or None
+    totp_secret = (payload.groww_totp_secret or "").strip() or None
+    telegram_token = (payload.telegram_bot_token or "").strip() or None
+
+    if api_key and (api_secret or totp_secret):
         creds.set_groww_credentials(
-            api_key=payload.groww_api_key,
-            api_secret=payload.groww_api_secret,
-            totp_secret=payload.groww_totp_secret,
+            api_key=api_key,
+            api_secret=api_secret,
+            totp_secret=totp_secret,
         )
         saved_fields.append("groww_credentials")
-    if payload.telegram_bot_token:
-        creds.set_telegram_bot_token(payload.telegram_bot_token)
+    elif api_key:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide groww_api_secret or groww_totp_secret along with groww_api_key.",
+        )
+
+    if telegram_token:
+        creds.set_telegram_bot_token(telegram_token)
         saved_fields.append("telegram_bot_token")
+
     if not saved_fields:
         raise HTTPException(
             status_code=422,
-            detail="Provide groww_api_key+groww_api_secret or telegram_bot_token.",
+            detail=(
+                "Provide groww_api_key with groww_api_secret/groww_totp_secret, "
+                "or telegram_bot_token."
+            ),
         )
-    return {"status": "saved", "fields": saved_fields}
+
+    if "groww_credentials" in saved_fields:
+        await runtime.connect_groww(force_refresh=True, sync_instruments=True)
+    else:
+        runtime.refresh_credential_status()
+
+    return {"status": "saved", "fields": saved_fields, **runtime.get_broker_status()}
+
+
+@router.post("/groww/connect")
+async def connect_groww_broker(
+    request: Request,
+    payload: GrowwConnectRequest | None = None,
+) -> dict[str, Any]:
+    """Authenticate Groww adapter, sync daily instruments CSV & start live feed."""
+    runtime = _get_runtime(request)
+    opts = payload or GrowwConnectRequest()
+    status_dict = await runtime.connect_groww(
+        force_refresh=opts.force_refresh,
+        sync_instruments=opts.sync_instruments,
+    )
+    return {"status": "ok" if runtime.broker_connected else "error", **status_dict}
 
 
 @router.post("/backup")

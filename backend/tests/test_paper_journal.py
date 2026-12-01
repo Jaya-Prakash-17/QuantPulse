@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -219,6 +219,75 @@ class TestPaperSimulatorAndJournal:
             assert c2.behavior_penalty == 0
         finally:
             await async_eng.dispose()
+
+    async def test_lot2_sl_auto_ratchets_to_breakeven_after_lot1_target(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pandas as pd
+
+        from backend.app.core.config import settings
+        from backend.app.storage.parquet_store import write_candles
+
+        monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+        db_path, async_eng, session_factory = await _init_test_db(tmp_path, "trail.db")
+        sim = PaperTradingSimulator(session_factory=session_factory)
+        try:
+            staged = await sim.stage_order(
+                PaperOrderStageRequest(
+                    symbol="LT",
+                    segment="CASH",
+                    strategy_key="sahil_5param",
+                    style_profile="swing_core",
+                    direction="LONG",
+                    order_type="BUY_LIMIT",
+                    trigger_price=100.0,
+                    initial_sl=95.0,
+                    lot1_target=108.0,
+                ),
+                total_capital=1_000_000.0,
+            )
+            t0 = datetime(2026, 6, 15, 4, 0, tzinfo=UTC)
+            t0_ms = int(t0.timestamp() * 1000)
+            await sim.process_tick(TickEvent("NSE", "CASH", "11483", "LT", t0_ms, 100.0))
+
+            # Build 6 closed 1H candles after Lot 1 exit holding strictly >= entry_price
+            exit_dt = t0 + timedelta(hours=1)
+            df = pd.DataFrame(
+                {
+                    "bar_open_time": [exit_dt + timedelta(hours=i) for i in range(6)],
+                    "bar_close_time": [exit_dt + timedelta(hours=i + 1) for i in range(6)],
+                    "open": [109.0] * 6,
+                    "high": [112.0] * 6,
+                    "low": [105.0] * 6,
+                    "close": [110.5] * 6,
+                    "volume": [10_000] * 6,
+                    "oi": [None] * 6,
+                    "is_closed": [True] * 6,
+                    "source": ["GROWW_HIST"] * 6,
+                }
+            )
+            write_candles(df, "NSE", "CASH", "1H", "LT")
+
+            # Tick hits Lot 1 target -> Lot 2 SL automatically ratchets to entry price
+            await sim.process_tick(
+                TickEvent("NSE", "CASH", "11483", "LT", int(exit_dt.timestamp() * 1000), 108.5)
+            )
+        finally:
+            await async_eng.dispose()
+
+        sync_eng = create_engine(f"sqlite:///{db_path}")
+        with sync_eng.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT lot1_status, current_sl, entry_price "
+                    "FROM paper_trades WHERE id = :tid"
+                ),
+                {"tid": staged.trade_id},
+            ).fetchone()
+            assert row is not None
+            assert row[0] == "CLOSED"
+            assert row[1] == row[2]
+        sync_eng.dispose()
 
 
 class TestExcelFormulaInjectionAndCSV:

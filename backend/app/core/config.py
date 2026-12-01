@@ -100,7 +100,11 @@ class AppSettings(BaseSettings):
     Loaded from config.yaml with optional .env overrides (prefix QUANTPULSE_).
     """
 
-    model_config = {"env_prefix": "QUANTPULSE_", "env_nested_delimiter": "__"}
+    model_config = {
+        "env_prefix": "QUANTPULSE_",
+        "env_nested_delimiter": "__",
+        "extra": "ignore",
+    }
 
     name: str = "QuantPulse"
     version: str = "0.1.0"
@@ -139,26 +143,80 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return {}
 
 
+def _parse_dotenv_overrides(env_path: Path) -> dict[str, Any]:
+    """Parse optional non-secret QUANTPULSE_* overrides from .env (P2-04)."""
+    if not env_path.is_file():
+        return {}
+    env_map: dict[str, str] = {}
+    with open(env_path, encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key.upper().startswith("QUANTPULSE_"):
+                env_map[key[len("QUANTPULSE_") :].lower()] = val
+
+    overrides: dict[str, Any] = {}
+    for flat_key, val in env_map.items():
+        if "__" in flat_key:
+            section, sub_key = flat_key.split("__", 1)
+            bucket = overrides.setdefault(section, {})
+            if isinstance(bucket, dict):
+                bucket[sub_key] = val
+        else:
+            overrides[flat_key] = val
+    return overrides
+
+
 def load_settings(config_path: Path | None = None) -> AppSettings:
-    """Build AppSettings from config.yaml → .env → environment variables.
+    """Build AppSettings from config.yaml -> .env -> environment variables.
 
     Hierarchy (highest wins): env vars > .env > config.yaml > defaults.
     """
+    import os
+
     if config_path is None:
         config_path = REPO_ROOT / "config.yaml"
 
     raw = _load_yaml(config_path)
 
     # Flatten the 'app' key if present (config.yaml nests under `app:`)
-    app_raw = raw.get("app", {})
+    merged: dict[str, Any] = dict(raw.get("app", {}))
     for section in (
         "duckdb", "storage", "sqlite", "groww_rate_limits",
         "feed", "logging", "alerts", "risk",
     ):
-        if section in raw:
-            app_raw[section] = raw[section]
+        if section in raw and isinstance(raw[section], dict):
+            merged[section] = dict(raw[section])
 
-    return AppSettings(**app_raw)
+    dotenv_ov = _parse_dotenv_overrides(REPO_ROOT / ".env")
+    for key, val in dotenv_ov.items():
+        if isinstance(val, dict) and isinstance(merged.get(key), dict):
+            merged[key].update(val)
+        else:
+            merged[key] = val
+
+    # Environment variables always win over .env and config.yaml
+    for env_key, env_val in os.environ.items():
+        if not env_key.upper().startswith("QUANTPULSE_"):
+            continue
+        trimmed = env_key[len("QUANTPULSE_") :].lower()
+        if "__" in trimmed:
+            section, sub_key = trimmed.split("__", 1)
+            if section in (
+                "duckdb", "storage", "sqlite", "groww_rate_limits",
+                "feed", "logging", "alerts", "risk",
+            ):
+                bucket = merged.setdefault(section, {})
+                if isinstance(bucket, dict):
+                    bucket[sub_key] = env_val
+        else:
+            merged[trimmed] = env_val
+
+    return AppSettings(**merged)
 
 
 # Module-level singleton — import `settings` elsewhere

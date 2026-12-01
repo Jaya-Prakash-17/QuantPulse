@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -29,7 +30,9 @@ from backend.app.journal.alerts import AlertEventType, AlertService
 from backend.app.models.database import write_session
 from backend.app.models.tables import PaperTrade
 from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
-from backend.app.risk.sizer import calculate_position_size
+from backend.app.risk.sizer import calculate_position_size, evaluate_breakeven_trailed_stop
+from backend.app.storage.parquet_store import read_candles
+from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +284,7 @@ class PaperTradingSimulator:
                         trade.lot1_status = "CLOSED"
                         trade.lot1_exit_price = float(lot1_target)
                         trade.lot1_exit_time_utc = tick_dt
+                        self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
                         lot1_alerts.append(trade.symbol)
                         updates.append(
                             PaperTradeUpdate(
@@ -294,6 +298,8 @@ class PaperTradingSimulator:
                                 behavior_penalty=0,
                             )
                         )
+                    elif trade.lot1_status == "CLOSED":
+                        self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
 
         for sym in lot1_alerts:
             await self._alerts.notify(
@@ -379,6 +385,58 @@ class PaperTradingSimulator:
             empirical_accuracy_pct=empirical_accuracy_pct,
         )
         return result
+
+    @staticmethod
+    def _maybe_ratchet_lot2_sl(*, trade: PaperTrade, exchange: str) -> bool:
+        """Ratchet Lot 2 SL to entry once Lot 1 exits and 5-20 closed bars hold (P2-02)."""
+        if (
+            trade.lot1_status != "CLOSED"
+            or (trade.lot2_qty or 0) <= 0
+            or trade.entry_price is None
+            or trade.current_sl is None
+        ):
+            return False
+        if trade.direction == "LONG" and trade.current_sl >= trade.entry_price:
+            return False
+        if trade.direction == "SHORT" and trade.current_sl <= trade.entry_price:
+            return False
+
+        try:
+            exec_tf = STYLE_MATRIX[StyleProfile(trade.style_profile)].exec_tf
+        except ValueError:
+            exec_tf = "1H"
+
+        df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
+        if df.empty:
+            return False
+        closed = (
+            df[df["is_closed"].astype(bool)]
+            if "is_closed" in df.columns
+            else df
+        )
+        if closed.empty:
+            return False
+
+        if trade.lot1_exit_time_utc is not None and "bar_close_time" in closed.columns:
+            lot1_ts = pd.Timestamp(trade.lot1_exit_time_utc)
+            if lot1_ts.tzinfo is None:
+                lot1_ts = lot1_ts.tz_localize("UTC")
+            else:
+                lot1_ts = lot1_ts.tz_convert("UTC")
+            bar_closes = pd.to_datetime(closed["bar_close_time"], utc=True)
+            closed = closed[bar_closes >= lot1_ts]
+
+        trail = evaluate_breakeven_trailed_stop(
+            direction=trade.direction,
+            entry_price=trade.entry_price,
+            current_sl=trade.current_sl,
+            lot1_exited=True,
+            recent_closed_bars=closed,
+        )
+        if trail.should_ratchet:
+            trade.current_sl = round(trail.new_sl, 4)
+            return True
+        return False
 
     @staticmethod
     def _check_trigger_fill(

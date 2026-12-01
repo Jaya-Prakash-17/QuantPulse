@@ -31,7 +31,7 @@ from backend.app.brokers.base import (
     enforce_paper_only_guard,
 )
 from backend.app.core.config import settings
-from backend.app.core.credentials import CredentialService
+from backend.app.core.credentials import CredentialService, generate_totp_code
 from backend.app.core.rate_limiter import RateCategory, RateLimiterRegistry
 
 logger = logging.getLogger(__name__)
@@ -118,9 +118,15 @@ class GrowwBrokerAdapter(BaseBrokerAdapter):
 
     @staticmethod
     def _default_token_fetch(
-        *, api_key: str, api_secret: str | None, totp: str | None = None
+        *,
+        api_key: str,
+        api_secret: str | None = None,
+        totp: str | None = None,
     ) -> str:
-        return str(GrowwAPI.get_access_token(api_key=api_key, totp=totp, secret=api_secret))
+        # GrowwAPI accepts either totp OR secret cleanly (never pass both at once)
+        if totp:
+            return str(GrowwAPI.get_access_token(api_key=api_key, totp=totp))
+        return str(GrowwAPI.get_access_token(api_key=api_key, secret=api_secret))
 
     async def authenticate(self, *, force_refresh: bool = False) -> str:
         """Reuse daily keyring-cached token or mint once per IST trading day (DATA-005)."""
@@ -130,16 +136,38 @@ class GrowwBrokerAdapter(BaseBrokerAdapter):
                 self._api = self._api_factory(cached)
                 return "AUTHENTICATED_CACHED"
 
-        api_key, api_secret, _ = self._credentials.get_groww_credentials()
-        if not api_key:
-            raise ValueError("Groww API key missing from OS Credential Manager (SEC-001).")
+        api_key, api_secret, totp_secret = self._credentials.get_groww_credentials()
+        if not api_key or (not api_secret and not totp_secret):
+            raise ValueError(
+                "Groww API key and secret/TOTP missing from OS Credential Manager (SEC-001)."
+            )
+
+        otp_code = generate_totp_code(totp_secret) if totp_secret else None
 
         await self._limiter.acquire(RateCategory.AUTH)
-        token = await asyncio.to_thread(
-            self._token_fetcher,
-            api_key=api_key,
-            api_secret=api_secret,
-        )
+        token: str
+        if otp_code is not None:
+            try:
+                token = await asyncio.to_thread(
+                    self._token_fetcher,
+                    api_key=api_key,
+                    totp=otp_code,
+                )
+            except Exception:
+                if not api_secret:
+                    raise
+                token = await asyncio.to_thread(
+                    self._token_fetcher,
+                    api_key=api_key,
+                    api_secret=api_secret,
+                )
+        else:
+            token = await asyncio.to_thread(
+                self._token_fetcher,
+                api_key=api_key,
+                api_secret=api_secret,
+            )
+
         self._credentials.cache_daily_token(token)
         self._api = self._api_factory(token)
         logger.info("Minted and cached daily Groww access token.")

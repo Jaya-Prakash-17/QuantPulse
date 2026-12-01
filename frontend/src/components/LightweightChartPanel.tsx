@@ -26,6 +26,7 @@ interface LightweightChartPanelProps {
   levels?: ChartPriceLevels;
   height?: number;
   obvState?: string;
+  isLoading?: boolean;
 }
 
 function canCreate2dCanvas(): boolean {
@@ -44,6 +45,7 @@ export function LightweightChartPanel({
   levels,
   height = 520,
   obvState = "CLOSED",
+  isLoading = false,
 }: LightweightChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -303,6 +305,17 @@ export function LightweightChartPanel({
       chart.remove();
     };
   }, [candles, height, levels?.breakevenTrail, levels?.direction, levels?.entryPrice, levels?.lot1Target, levels?.stopLoss, multiPane, pane2Indicator]);
+
+  if (isLoading && candles.length === 0) {
+    return (
+      <div
+        data-testid="chart-loading-skeleton"
+        aria-busy="true"
+        className="animate-pulse rounded-lg border border-[#1F2937] bg-[#0B0F17]"
+        style={{ height }}
+      />
+    );
+  }
 
   if (candles.length === 0) {
     return (

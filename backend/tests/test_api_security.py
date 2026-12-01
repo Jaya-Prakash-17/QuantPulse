@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from backend.app.brokers.base import InstrumentRecord
+from backend.app.brokers.mock_adapter import MockBrokerAdapter
+from backend.app.core.config import settings
+from backend.app.core.credentials import CredentialService, InMemoryCredentialBackend
 from backend.app.core.lockfile import SingleInstanceLock, SingleInstanceLockError
 from backend.app.core.logging_setup import configure_logging, redact_secrets
 from backend.app.main import create_app
+from backend.app.storage.parquet_store import write_candles
 
 
 class TestLoopbackAndCrossOriginSecurity:
@@ -215,3 +223,127 @@ class TestLoggingAndLockfile:
             assert lock_file.is_file()
         finally:
             lock2.release()
+
+
+class TestGrowwConnectPortAndScreenerMtfFixes:
+    """Verify P1/P2 fixes: custom bind_port allowlist, TOTP connect, tf_score & backfill."""
+
+    def test_custom_bind_port_loopback_allowlist(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "bind_port", 9100)
+        monkeypatch.setattr(settings.alerts, "desktop_enabled", settings.alerts.desktop_enabled)
+        client = TestClient(create_app(), base_url="http://127.0.0.1:9100")
+        sess = client.get("/api/v1/system/session", headers={"Host": "127.0.0.1:9100"})
+        assert sess.status_code == 200
+        csrf = sess.json()["csrf_token"]
+        put_ok = client.put(
+            "/api/v1/system/settings",
+            json={"desktop_alerts_enabled": True},
+            headers={
+                "Host": "127.0.0.1:9100",
+                "Origin": "http://127.0.0.1:9100",
+                "X-QuantPulse-Token": csrf,
+            },
+        )
+        assert put_ok.status_code == 200
+
+    def test_credentials_totp_connect_backfill_and_3tf_score(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+        app = create_app()
+        runtime = app.state.runtime
+        runtime.credentials = CredentialService(backend=InMemoryCredentialBackend())
+
+        async def _fake_connect(
+            *, force_refresh: bool = False, sync_instruments: bool = True
+        ) -> dict[str, object]:
+            runtime.broker_mode = "GROWW"
+            runtime.broker_connected = True
+            runtime.broker_auth_status = "AUTHENTICATED_FRESH"
+            runtime.broker_auth_error = None
+            runtime.instruments_count = 1
+            runtime.adapter = MockBrokerAdapter(
+                instruments=[
+                    InstrumentRecord("NSE-INFY", "NSE", "CASH", "INFY", "1594")
+                ],
+            )
+            runtime.refresh_credential_status()
+            return runtime.get_broker_status()
+
+        monkeypatch.setattr(runtime, "connect_groww", _fake_connect)
+
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+            csrf = client.get("/api/v1/system/session").json()["csrf_token"]
+            headers = {"Origin": "http://127.0.0.1:8000", "X-QuantPulse-Token": csrf}
+
+            # Save TOTP-only credentials (without api_secret) -> succeeds & connects
+            saved = client.post(
+                "/api/v1/system/credentials",
+                json={"groww_api_key": "k_test", "groww_totp_secret": "JBSWY3DPEHPK3PXP"},
+                headers=headers,
+            )
+            assert saved.status_code == 200
+            assert saved.json()["broker_connected"] is True
+            health = client.get("/api/v1/system/health").json()
+            assert health["credentials_status"]["has_groww_totp_secret"] is True
+            assert "k_test" not in json.dumps(health)
+
+            # Backfill stores mocked Groww candles into Parquet
+            bf = client.post(
+                "/api/v1/screener/backfill",
+                json={
+                    "symbols": ["INFY"],
+                    "exchange": "NSE",
+                    "segment": "CASH",
+                    "intervals": ["1D"],
+                    "lookback_days": 30,
+                },
+                headers=headers,
+            )
+            assert bf.status_code == 200
+            assert bf.json()["total_bars_saved"] >= 29
+
+            # Populate 1M, 1W, 1D bullish series ending at common end_dt (causal HTF <= exec)
+            end_dt = datetime(2026, 6, 1, 10, 0, tzinfo=UTC)
+            for iv, step in (
+                ("1M", timedelta(days=30)),
+                ("1W", timedelta(days=7)),
+                ("1D", timedelta(days=1)),
+            ):
+                n = 65
+                closes_t = [end_dt - step * (n - 1 - idx) for idx in range(n)]
+                opens = [ct - step for ct in closes_t]
+                closes = np.linspace(100.0, 220.0, n)
+                df = pd.DataFrame(
+                    {
+                        "bar_open_time": opens,
+                        "bar_close_time": closes_t,
+                        "open": closes - 1.0,
+                        "high": closes + 2.0,
+                        "low": closes - 2.0,
+                        "close": closes,
+                        "volume": [25_000] * n,
+                        "oi": [None] * n,
+                        "is_closed": [True] * n,
+                        "source": ["GROWW_HIST"] * n,
+                    }
+                )
+                write_candles(df, "NSE", "CASH", iv, "TCS")
+
+            scan = client.post(
+                "/api/v1/screener/scan",
+                json={
+                    "symbols": ["TCS"],
+                    "exchange": "NSE",
+                    "segment": "CASH",
+                    "style_profile": "positional",
+                    "directions": ["LONG"],
+                },
+                headers=headers,
+            )
+            assert scan.status_code == 200
+            rows = scan.json()["signals"]
+            assert len(rows) == 1
+            assert rows[0]["tf_score"] == 3

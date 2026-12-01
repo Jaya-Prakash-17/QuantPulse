@@ -454,6 +454,30 @@ function createMockFetch(options?: {
       });
     }
 
+    if (url.endsWith("/api/v1/system/groww/connect")) {
+      return jsonResp({
+        status: "ok",
+        broker_mode: "GROWW",
+        broker_connected: true,
+        broker_auth_status: "AUTHENTICATED_FRESH",
+        broker_auth_error: null,
+        instruments_count: 1500,
+      });
+    }
+
+    if (url.endsWith("/api/v1/screener/backfill")) {
+      return jsonResp({
+        status: "ok",
+        broker_mode: "GROWW",
+        total_bars_saved: 120,
+        results: [],
+      });
+    }
+
+    if (url.endsWith("/api/v1/screener/scan")) {
+      return jsonResp({ count: 0, signals: [] });
+    }
+
     return jsonResp({ detail: `Unhandled URL in mock: ${url}` }, 404);
   });
 
@@ -627,5 +651,16 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect(screen.getByTestId("sahil-5param-hud")).toBeTruthy();
       expect(screen.getByTestId("obv-pending-close-badge").textContent).toContain("OBV: PENDING CLOSE");
     });
+
+    // Screen 5 Connect & Sync Instruments + Screener Sync Candles flow
+    fireEvent.click(screen.getByLabelText("Data Lake"));
+    await waitFor(() => expect(screen.getByTestId("connect-groww-btn")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("connect-groww-btn"));
+    await waitFor(() => expect(screen.getByText(/1500 instruments synced/i)).toBeTruthy());
+
+    fireEvent.click(screen.getByLabelText("Screener"));
+    await waitFor(() => expect(screen.getByTestId("sync-candles-btn")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("sync-candles-btn"));
+    await waitFor(() => expect(screen.getByText(/Synced 120 Groww candles/i)).toBeTruthy());
   });
 });

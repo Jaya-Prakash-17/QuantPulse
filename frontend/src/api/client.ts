@@ -1,4 +1,6 @@
 import type {
+  BackfillCandlesPayload,
+  BackfillCandlesResponse,
   BacktestReportResponse,
   BacktestRunHistoryItem,
   BacktestRunPayload,
@@ -6,9 +8,11 @@ import type {
   ChartInterval,
   ChartSeriesResponse,
   CredentialsSavePayload,
+  CredentialsSaveResponse,
   CsvImportResponse,
   Direction,
   Exchange,
+  GrowwConnectResponse,
   PaperTradesListResponse,
   PaperTradeUpdateResponse,
   PositionSizePreviewResponse,
@@ -74,8 +78,23 @@ export class QuantPulseApiClient {
     return this.requestJson<SystemSettingsResponse>("PUT", "/api/v1/system/settings", payload);
   }
 
-  async saveCredentials(payload: CredentialsSavePayload): Promise<{ status: string; fields: string[] }> {
-    return this.requestJson("POST", "/api/v1/system/credentials", payload);
+  async saveCredentials(payload: CredentialsSavePayload): Promise<CredentialsSaveResponse> {
+    return this.requestJson<CredentialsSaveResponse>("POST", "/api/v1/system/credentials", payload);
+  }
+
+  async connectGroww(payload?: {
+    force_refresh?: boolean;
+    sync_instruments?: boolean;
+  }): Promise<GrowwConnectResponse> {
+    return this.requestJson<GrowwConnectResponse>(
+      "POST",
+      "/api/v1/system/groww/connect",
+      payload ?? { force_refresh: false, sync_instruments: true },
+    );
+  }
+
+  async backfillCandles(payload: BackfillCandlesPayload): Promise<BackfillCandlesResponse> {
+    return this.requestJson<BackfillCandlesResponse>("POST", "/api/v1/screener/backfill", payload);
   }
 
   async triggerBackup(): Promise<{ status: string; backup_file: string }> {

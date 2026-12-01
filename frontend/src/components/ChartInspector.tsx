@@ -81,6 +81,8 @@ export function ChartInspector({
   const [symbolInput, setSymbolInput] = useState<string>(symbol);
   const [showTicketDrawer, setShowTicketDrawer] = useState<boolean>(false);
   const [directionOverride, setDirectionOverride] = useState<Direction | null>(null);
+  const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setSymbolInput(symbol);
@@ -180,6 +182,38 @@ export function ChartInspector({
             >
               Load
             </button>
+            <button
+              type="button"
+              disabled={isSyncingCandles}
+              onClick={async () => {
+                setIsSyncingCandles(true);
+                setError(null);
+                setSyncNotice(null);
+                try {
+                  const res = await api.backfillCandles({
+                    symbols: [symbol],
+                    exchange,
+                    segment,
+                  });
+                  setSyncNotice(`Synced ${res.total_bars_saved} Groww candles (${symbol}).`);
+                  const refreshed = await api.fetchChartSeries({
+                    exchange,
+                    segment,
+                    interval,
+                    symbol,
+                    limit: 300,
+                  });
+                  setChartData(refreshed);
+                } catch (err) {
+                  setError(err instanceof ApiError ? err.detail : "Candle sync failed");
+                } finally {
+                  setIsSyncingCandles(false);
+                }
+              }}
+              className="rounded border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1 text-xs font-semibold text-emerald-300 hover:border-emerald-500/40 disabled:opacity-60"
+            >
+              {isSyncingCandles ? "Syncing…" : "Sync Candles"}
+            </button>
           </form>
 
           <span className="rounded border border-[#1F2937] bg-[#0B0F17] px-2 py-1 text-xs text-slate-300">
@@ -233,6 +267,12 @@ export function ChartInspector({
           </div>
         </div>
       </div>
+
+      {syncNotice && (
+        <div role="status" className="rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 px-4 py-2 text-xs text-emerald-100">
+          {syncNotice}
+        </div>
+      )}
 
       {/* Main 3-Pane Chart + 5-Param HUD Bento */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -317,7 +357,22 @@ export function ChartInspector({
               <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-300">5. Price Action</span>
-                  <ParamStatusPill ok={Boolean(selectedSignal?.price_action_tag)} label="TAGGED" />
+                  <ParamStatusPill
+                    ok={
+                      Boolean(selectedSignal?.price_action_tag) &&
+                      !selectedSignal?.price_action_tag.includes("WAIT") &&
+                      !selectedSignal?.price_action_tag.includes("NONE")
+                        ? true
+                        : null
+                    }
+                    label={
+                      !selectedSignal?.price_action_tag ||
+                      selectedSignal.price_action_tag.includes("WAIT") ||
+                      selectedSignal.price_action_tag.includes("NONE")
+                        ? "WATCH"
+                        : "TAGGED"
+                    }
+                  />
                 </div>
                 <p className="mt-1 text-slate-200">{paTag}</p>
               </div>

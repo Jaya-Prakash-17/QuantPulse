@@ -30,6 +30,13 @@ ALLOWED_ORIGINS: frozenset[str] = frozenset(
     }
 )
 
+
+def build_loopback_allowlists(port: int) -> tuple[frozenset[str], frozenset[str]]:
+    """Build Host and Origin allowlists supporting configured bind_port (P2-03)."""
+    hosts = ALLOWED_HOSTS | {f"127.0.0.1:{port}", f"localhost:{port}"}
+    origins = ALLOWED_ORIGINS | {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    return hosts, origins
+
 _MUTATING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 SESSION_HEADER = "x-quantpulse-token"
 
