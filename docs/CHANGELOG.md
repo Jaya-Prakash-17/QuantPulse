@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.16] - 2026-12-22
+### Added
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged Phase 1 & 2 market-data failover implementation (`BaseMarketDataProvider`, expanded Parquet `_ALLOWED_SOURCES`, dual Legacy/UDiFF `NSEBhavcopyClient`, resumable 5-year backfill CLI, and `UNADJUSTED_SPLIT_CHECK` corporate-action warning detector).
+
 ## [2.0.15] - 2026-12-02
 ### Added
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged read-only CSV importer (`backend/app/storage/csv_importer.py`) seeding `NIFTY`, `BANKNIFTY` (`NSE`), and `SENSEX` (`BSE`) `15m`/`1H`/`1D`/`1W`/`1M` ZSTD Parquet datasets (`2020–2026`), plus `BacktestEngine` `O(log N)` trailing-window optimization (`backend/app/backtest/engine.py`) and updated F&O scan defaults (`frontend/src/constants/styles.ts`).

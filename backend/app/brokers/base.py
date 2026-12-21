@@ -103,14 +103,36 @@ class OrderResponse:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderCapabilities:
+    """Declares what market-data features a provider supports cleanly."""
+
+    provider_name: str
+    supports_ws: bool = False
+    supports_intraday: bool = False
+    supports_eod: bool = True
+    supports_oi: bool = False
+
+
 def enforce_paper_only_guard(method_name: str) -> None:
     """Raise PaperOnlyGuardError whenever EXECUTION_MODE == PAPER_ONLY (PRD-001)."""
     if settings.execution_mode == ExecutionMode.PAPER_ONLY:
         raise PaperOnlyGuardError(method_name)
 
 
-class BaseBrokerAdapter(ABC):
-    """Abstract interface for Indian retail broker integrations (PRD-005)."""
+class BaseMarketDataProvider(ABC):
+    """Read-only market-data contract decoupled from order execution (AGENT-013)."""
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        """Return default capability flags; concrete providers may override."""
+        return ProviderCapabilities(
+            provider_name=self.__class__.__name__,
+            supports_ws=True,
+            supports_intraday=True,
+            supports_eod=True,
+            supports_oi=True,
+        )
 
     @abstractmethod
     async def authenticate(self, *, force_refresh: bool = False) -> str:
@@ -175,6 +197,13 @@ class BaseBrokerAdapter(ABC):
     @abstractmethod
     def stop_ltp_stream(self) -> None:
         """Signal the active live feed to disconnect cleanly."""
+
+
+class BaseBrokerAdapter(BaseMarketDataProvider):
+    """Abstract interface for Indian retail broker integrations (PRD-005).
+
+    Inherits BaseMarketDataProvider and adds V1 PAPER_ONLY-locked order methods.
+    """
 
     # -----------------------------------------------------------------------
     # V1 Paper-Only Hard Lock (PRD-001 / AGENT-005 / DATA-001)

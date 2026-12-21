@@ -25,7 +25,18 @@ logger = logging.getLogger(__name__)
 
 # SEC-003: Strict path-component validation (no traversal, colons, or slashes)
 _SAFE_PART_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_ALLOWED_SOURCES = frozenset({"GROWW_HIST", "GROWW_LTP_AGG"})
+_ALLOWED_SOURCES = frozenset(
+    {
+        "GROWW_HIST",
+        "GROWW_LTP_AGG",
+        "NSE_BHAVCOPY_EOD",
+        "ANGEL_HIST",
+        "ANGEL_WS_AGG",
+        "UPSTOX_HIST",
+        "UPSTOX_WS_AGG",
+        "LOCAL_CSV",
+    }
+)
 
 # ---------------------------------------------------------------------------
 # Canonical Parquet schema (§2.2)
@@ -45,7 +56,16 @@ CANDLE_SCHEMA = pa.schema(
     ]
 )
 
-SourceType = Literal["GROWW_HIST", "GROWW_LTP_AGG"]
+SourceType = Literal[
+    "GROWW_HIST",
+    "GROWW_LTP_AGG",
+    "NSE_BHAVCOPY_EOD",
+    "ANGEL_HIST",
+    "ANGEL_WS_AGG",
+    "UPSTOX_HIST",
+    "UPSTOX_WS_AGG",
+    "LOCAL_CSV",
+]
 
 
 def _data_dir() -> Path:

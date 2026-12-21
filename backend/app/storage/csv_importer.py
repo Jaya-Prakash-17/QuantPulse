@@ -153,6 +153,42 @@ def resample_15m_to_htf(
     return resampled
 
 
+def resample_1d_to_htf(
+    df_1d: pd.DataFrame,
+    target_interval: Literal["1W", "1M"],
+) -> pd.DataFrame:
+    """Resample canonical 1D UTC bars into IST-aligned Weekly ('1W') or Monthly ('1M') bars."""
+    if df_1d.empty:
+        return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
+
+    work = df_1d.sort_values("bar_open_time").copy()
+    open_ist = pd.to_datetime(work["bar_open_time"], utc=True).dt.tz_convert(IST)
+
+    if target_interval == "1W":
+        bucket_key = open_ist.dt.tz_localize(None).dt.to_period("W-SUN")
+    elif target_interval == "1M":
+        bucket_key = open_ist.dt.tz_localize(None).dt.to_period("M")
+    else:
+        raise ValueError(f"Unsupported 1D resample target: {target_interval!r}")
+
+    work["_bucket"] = bucket_key
+    grouped = work.groupby("_bucket", sort=True)
+    return pd.DataFrame(
+        {
+            "bar_open_time": pd.to_datetime(grouped["bar_open_time"].min(), utc=True),
+            "bar_close_time": pd.to_datetime(grouped["bar_close_time"].max(), utc=True),
+            "open": grouped["open"].first().astype("float64"),
+            "high": grouped["high"].max().astype("float64"),
+            "low": grouped["low"].min().astype("float64"),
+            "close": grouped["close"].last().astype("float64"),
+            "volume": grouped["volume"].sum(min_count=1).astype("Int64"),
+            "oi": grouped["oi"].last().astype("Int64"),
+            "is_closed": grouped["is_closed"].all().astype(bool),
+            "source": grouped["source"].last().astype(str),
+        }
+    ).reset_index(drop=True)
+
+
 def import_15m_csv_to_parquet(
     *,
     csv_path: Path,

@@ -24,6 +24,7 @@ from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import ScreenerSignal, Watchlist
 from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
+from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
 from backend.app.storage.duckdb_client import DuckDBMode, duckdb_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, Sahil5ParamStrategy, StyleProfile
@@ -188,6 +189,9 @@ def _scan_symbol_sync(
     monthly_df = _optional_tf_df("1M")
     weekly_df = _optional_tf_df("1W")
     daily_df = _optional_tf_df("1D")
+    ca_warning = summarize_recent_corporate_action_warning(
+        daily_df if daily_df is not None else exec_df
+    )
 
     strategy = Sahil5ParamStrategy()
     results: list[dict[str, Any]] = []
@@ -224,6 +228,7 @@ def _scan_symbol_sync(
                 "stop_loss": sig.stop_loss,
                 "lot1_target": sig.lot1_target,
                 "bar_close_time_utc": sig.bar_close_time_utc.isoformat(),
+                "corporate_action_warning": ca_warning,
                 "options_regime_alert": (
                     {
                         "adx_14": sig.options_regime_alert.adx_14,

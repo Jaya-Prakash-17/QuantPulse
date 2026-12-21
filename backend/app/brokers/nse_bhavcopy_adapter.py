@@ -1,0 +1,451 @@
+"""Official NSE Bhavcopy EOD Archive Adapter (Legacy <= 2024-07-05 & UDiFF >= 2024-07-08).
+
+Zero-cost, cookie-free EOD market-data source for Daily ('1D') OHLCV + F&O Open
+Interest ('OPEN_INT'), resampled locally into Weekly ('1W') and Monthly ('1M')
+ZSTD Parquet partitions for Sahil Trend, Positional, and Daily Swing scanning.
+
+Single Responsibility: Archive URL construction, in-memory ZIP CSV parsing,
+resumable checkpointing, and Parquet lake ingestion.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import logging
+import zipfile
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+import httpx
+import pandas as pd
+
+from backend.app.core.config import REPO_ROOT, settings
+from backend.app.storage.csv_importer import resample_1d_to_htf
+from backend.app.storage.parquet_store import (
+    CANDLE_SCHEMA,
+    append_candles,
+    read_candles,
+    write_candles,
+)
+
+logger = logging.getLogger(__name__)
+
+IST = ZoneInfo("Asia/Kolkata")
+UDIFF_START_DATE = date(2024, 7, 8)
+SOURCE_TAG = "NSE_BHAVCOPY_EOD"
+
+_DEFAULT_HEADERS: dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9",
+}
+_MONTH_ABBR = (
+    "",
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
+)
+_FO_FUT_TYPES_LEGACY = frozenset({"FUTSTK", "FUTIDX"})
+_FO_FUT_TYPES_UDIFF = frozenset({"STF", "IDF", "FUTSTK", "FUTIDX"})
+
+
+def is_udiff_date(trade_date: date) -> bool:
+    """Return True iff trade_date falls on or after NSE's UDiFF cutover (2024-07-08)."""
+    return trade_date >= UDIFF_START_DATE
+
+
+def build_cm_bhavcopy_url(trade_date: date) -> str:
+    """Build official NSE Equity CM Bhavcopy archive URL (Legacy or UDiFF)."""
+    if is_udiff_date(trade_date):
+        stamp = trade_date.strftime("%Y%m%d")
+        return f"https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{stamp}_F_0000.csv.zip"
+    mon = _MONTH_ABBR[trade_date.month]
+    dd = f"{trade_date.day:02d}"
+    yyyy = trade_date.year
+    return (
+        f"https://nsearchives.nseindia.com/content/historical/EQUITIES/"
+        f"{yyyy}/{mon}/cm{dd}{mon}{yyyy}bhav.csv.zip"
+    )
+
+
+def build_fo_bhavcopy_url(trade_date: date) -> str:
+    """Build official NSE Derivatives FO Bhavcopy archive URL (Legacy or UDiFF)."""
+    if is_udiff_date(trade_date):
+        stamp = trade_date.strftime("%Y%m%d")
+        return f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{stamp}_F_0000.csv.zip"
+    mon = _MONTH_ABBR[trade_date.month]
+    dd = f"{trade_date.day:02d}"
+    yyyy = trade_date.year
+    return (
+        f"https://nsearchives.nseindia.com/content/historical/DERIVATIVES/"
+        f"{yyyy}/{mon}/fo{dd}{mon}{yyyy}bhav.csv.zip"
+    )
+
+
+def _session_bounds_utc(trade_date: date) -> tuple[datetime, datetime]:
+    open_ist = datetime.combine(trade_date, time(9, 15), tzinfo=IST)
+    close_ist = datetime.combine(trade_date, time(15, 30), tzinfo=IST)
+    return open_ist.astimezone(ZoneInfo("UTC")), close_ist.astimezone(ZoneInfo("UTC"))
+
+
+def _read_first_csv_rows(zip_bytes: bytes) -> list[dict[str, str]]:
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        csv_names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
+        if not csv_names:
+            raise ValueError("Bhavcopy ZIP archive contains no CSV file.")
+        with zf.open(csv_names[0], "r") as handle:
+            text_stream = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="")
+            reader = csv.DictReader(text_stream)
+            return [
+                {(k or "").strip(): (v or "").strip() for k, v in row.items()}
+                for row in reader
+            ]
+
+
+def _parse_float(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _parse_int(value: str | None) -> int | None:
+    if not value:
+        return None
+    try:
+        return int(round(float(value)))
+    except ValueError:
+        return None
+
+
+def _parse_expiry_date(raw: str) -> date | None:
+    text = raw.strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%b-%y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_cm_bhavcopy_zip(
+    zip_bytes: bytes,
+    trade_date: date,
+    *,
+    symbols_filter: set[str] | None = None,
+) -> dict[str, dict[str, object]]:
+    """Parse CM (Equity EQ series) Bhavcopy ZIP (Legacy or UDiFF) into symbol -> row dicts."""
+    rows = _read_first_csv_rows(zip_bytes)
+    open_utc, close_utc = _session_bounds_utc(trade_date)
+    udiff = bool(rows) and "TckrSymb" in rows[0]
+    parsed: dict[str, dict[str, object]] = {}
+
+    for row in rows:
+        if udiff:
+            series = row.get("SctySrs", "")
+            sym = row.get("TckrSymb", "").upper()
+            op = _parse_float(row.get("OpnPric"))
+            hi = _parse_float(row.get("HghPric"))
+            lo = _parse_float(row.get("LwPric"))
+            cl = _parse_float(row.get("ClsPric"))
+            vol = _parse_int(row.get("TtlTradgVol"))
+        else:
+            series = row.get("SERIES", "")
+            sym = row.get("SYMBOL", "").upper()
+            op = _parse_float(row.get("OPEN"))
+            hi = _parse_float(row.get("HIGH"))
+            lo = _parse_float(row.get("LOW"))
+            cl = _parse_float(row.get("CLOSE"))
+            vol = _parse_int(row.get("TOTTRDQTY"))
+
+        if series != "EQ" or not sym:
+            continue
+        if symbols_filter is not None and sym not in symbols_filter:
+            continue
+        if op is None or hi is None or lo is None or cl is None:
+            continue
+
+        parsed[sym] = {
+            "bar_open_time": open_utc,
+            "bar_close_time": close_utc,
+            "open": op,
+            "high": hi,
+            "low": lo,
+            "close": cl,
+            "volume": vol,
+            "oi": None,
+            "is_closed": True,
+            "source": SOURCE_TAG,
+        }
+    return parsed
+
+
+def parse_fo_bhavcopy_zip(
+    zip_bytes: bytes,
+    trade_date: date,
+    *,
+    symbols_filter: set[str] | None = None,
+) -> dict[str, dict[str, object]]:
+    """Parse FO Bhavcopy ZIP (Legacy or UDiFF), keeping near-month Futures + OPEN_INT."""
+    rows = _read_first_csv_rows(zip_bytes)
+    open_utc, close_utc = _session_bounds_utc(trade_date)
+    udiff = bool(rows) and "TckrSymb" in rows[0]
+
+    candidates: dict[str, tuple[date, dict[str, object]]] = {}
+    for row in rows:
+        if udiff:
+            inst_type = row.get("FinInstrmTp", "").upper()
+            if inst_type not in _FO_FUT_TYPES_UDIFF:
+                continue
+            sym = row.get("TckrSymb", "").upper()
+            exp_dt = _parse_expiry_date(row.get("XpryDt", ""))
+            op = _parse_float(row.get("OpnPric"))
+            hi = _parse_float(row.get("HghPric"))
+            lo = _parse_float(row.get("LwPric"))
+            cl = _parse_float(row.get("ClsPric"))
+            vol = _parse_int(row.get("TtlTradgVol"))
+            oi = _parse_int(row.get("OpnIntrst"))
+        else:
+            inst_type = row.get("INSTRUMENT", "").upper()
+            if inst_type not in _FO_FUT_TYPES_LEGACY:
+                continue
+            sym = row.get("SYMBOL", "").upper()
+            exp_dt = _parse_expiry_date(row.get("EXPIRY_DT", ""))
+            op = _parse_float(row.get("OPEN"))
+            hi = _parse_float(row.get("HIGH"))
+            lo = _parse_float(row.get("LOW"))
+            cl = _parse_float(row.get("CLOSE"))
+            vol = _parse_int(row.get("CONTRACTS"))
+            oi = _parse_int(row.get("OPEN_INT"))
+
+        if not sym or exp_dt is None or exp_dt < trade_date:
+            continue
+        if symbols_filter is not None and sym not in symbols_filter:
+            continue
+        if op is None or hi is None or lo is None or cl is None:
+            continue
+
+        row_dict: dict[str, object] = {
+            "bar_open_time": open_utc,
+            "bar_close_time": close_utc,
+            "open": op,
+            "high": hi,
+            "low": lo,
+            "close": cl,
+            "volume": vol,
+            "oi": oi,
+            "is_closed": True,
+            "source": SOURCE_TAG,
+        }
+        existing = candidates.get(sym)
+        if existing is None or exp_dt < existing[0]:
+            candidates[sym] = (exp_dt, row_dict)
+
+    return {sym: item[1] for sym, item in candidates.items()}
+
+
+class BhavcopyCheckpointStore:
+    """Tracks completed ISO dates so multi-year backfills resume cleanly."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path or (REPO_ROOT / settings.storage.data_dir / "bhavcopy_state.json")
+
+    def load(self) -> dict[str, set[str]]:
+        if not self._path.is_file():
+            return {"CM": set(), "FO": set()}
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            return {
+                "CM": set(raw.get("CM", [])),
+                "FO": set(raw.get("FO", [])),
+            }
+        except (OSError, json.JSONDecodeError):
+            return {"CM": set(), "FO": set()}
+
+    def save(self, state: dict[str, set[str]]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {k: sorted(v) for k, v in state.items()}
+        tmp = self._path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(self._path)
+
+
+@dataclass
+class BhavcopySyncReport:
+    """Summary returned by NSEBhavcopyClient.sync_date_range()."""
+
+    dates_attempted: int = 0
+    dates_skipped_checkpoint: int = 0
+    dates_holiday_or_404: int = 0
+    dates_failed: int = 0
+    rows_written_cm: int = 0
+    rows_written_fo: int = 0
+    symbols_touched_cm: set[str] = field(default_factory=set)
+    symbols_touched_fo: set[str] = field(default_factory=set)
+
+
+def _iter_weekdays(start_date: date, end_date: date) -> list[date]:
+    out: list[date] = []
+    cur = start_date
+    while cur <= end_date:
+        if cur.weekday() < 5:  # Mon-Fri
+            out.append(cur)
+        cur += timedelta(days=1)
+    return out
+
+
+class NSEBhavcopyClient:
+    """Resumable downloader for official NSE CM & FO EOD Bhavcopy archives."""
+
+    def __init__(
+        self,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+        checkpoint_store: BhavcopyCheckpointStore | None = None,
+        delay_sec: float = 0.6,
+    ) -> None:
+        self._http_client = http_client
+        self._checkpoints = checkpoint_store or BhavcopyCheckpointStore()
+        self._delay_sec = max(0.0, delay_sec)
+
+    async def _fetch_zip(self, client: httpx.AsyncClient, url: str) -> bytes | None:
+        resp = await client.get(url, headers=_DEFAULT_HEADERS, follow_redirects=True)
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return bytes(resp.content)
+
+    @staticmethod
+    def _flush_batch(
+        batches: dict[str, list[dict[str, object]]],
+        *,
+        segment: Literal["CASH", "FNO"],
+    ) -> int:
+        written = 0
+        for sym, rows in batches.items():
+            if not rows:
+                continue
+            df = pd.DataFrame(rows, columns=[f.name for f in CANDLE_SCHEMA])
+            append_candles(df, "NSE", segment, "1D", sym)
+            written += len(rows)
+        return written
+
+    @staticmethod
+    def rebuild_htf_for_symbols(
+        symbols: set[str],
+        *,
+        segment: Literal["CASH", "FNO"],
+    ) -> None:
+        """Rebuild '1W' and '1M' ZSTD Parquet partitions cleanly from '1D'."""
+        for sym in sorted(symbols):
+            df_1d = read_candles("NSE", segment, "1D", sym)
+            if df_1d.empty:
+                continue
+            for target_iv in ("1W", "1M"):
+                df_htf = resample_1d_to_htf(df_1d, target_iv)
+                if not df_htf.empty:
+                    write_candles(df_htf, "NSE", segment, target_iv, sym)
+
+    async def sync_date_range(
+        self,
+        *,
+        start_date: date,
+        end_date: date,
+        segments: tuple[Literal["CM", "FO"], ...] = ("CM", "FO"),
+        symbols_filter: set[str] | None = None,
+        rebuild_htf: bool = True,
+        flush_every_days: int = 20,
+    ) -> BhavcopySyncReport:
+        """Download Bhavcopy archives across weekdays, resuming via checkpoint store."""
+        report = BhavcopySyncReport()
+        state = self._checkpoints.load()
+        norm_filter = {s.strip().upper() for s in symbols_filter} if symbols_filter else None
+        cm_batches: dict[str, list[dict[str, object]]] = {}
+        fo_batches: dict[str, list[dict[str, object]]] = {}
+
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(timeout=20.0)
+        try:
+            days = _iter_weekdays(start_date, end_date)
+            for idx, trade_dt in enumerate(days, start=1):
+                iso = trade_dt.isoformat()
+                for seg_key in segments:
+                    if iso in state.get(seg_key, set()):
+                        report.dates_skipped_checkpoint += 1
+                        continue
+                    report.dates_attempted += 1
+                    url = (
+                        build_cm_bhavcopy_url(trade_dt)
+                        if seg_key == "CM"
+                        else build_fo_bhavcopy_url(trade_dt)
+                    )
+                    try:
+                        raw_zip = await self._fetch_zip(client, url)
+                        if raw_zip is None:
+                            report.dates_holiday_or_404 += 1
+                            state.setdefault(seg_key, set()).add(iso)
+                        elif seg_key == "CM":
+                            parsed_cm = parse_cm_bhavcopy_zip(
+                                raw_zip, trade_dt, symbols_filter=norm_filter
+                            )
+                            for sym, row in parsed_cm.items():
+                                cm_batches.setdefault(sym, []).append(row)
+                                report.symbols_touched_cm.add(sym)
+                            state.setdefault("CM", set()).add(iso)
+                        else:
+                            parsed_fo = parse_fo_bhavcopy_zip(
+                                raw_zip, trade_dt, symbols_filter=norm_filter
+                            )
+                            for sym, row in parsed_fo.items():
+                                fo_batches.setdefault(sym, []).append(row)
+                                report.symbols_touched_fo.add(sym)
+                            state.setdefault("FO", set()).add(iso)
+                    except Exception as exc:
+                        report.dates_failed += 1
+                        logger.warning("Bhavcopy %s failed for %s: %s", seg_key, iso, exc)
+
+                    if self._delay_sec > 0:
+                        await asyncio.sleep(self._delay_sec)
+
+                if idx % max(1, flush_every_days) == 0:
+                    report.rows_written_cm += self._flush_batch(cm_batches, segment="CASH")
+                    report.rows_written_fo += self._flush_batch(fo_batches, segment="FNO")
+                    cm_batches.clear()
+                    fo_batches.clear()
+                    self._checkpoints.save(state)
+
+            report.rows_written_cm += self._flush_batch(cm_batches, segment="CASH")
+            report.rows_written_fo += self._flush_batch(fo_batches, segment="FNO")
+            self._checkpoints.save(state)
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        if rebuild_htf:
+            if report.symbols_touched_cm:
+                self.rebuild_htf_for_symbols(report.symbols_touched_cm, segment="CASH")
+            if report.symbols_touched_fo:
+                self.rebuild_htf_for_symbols(report.symbols_touched_fo, segment="FNO")
+
+        return report

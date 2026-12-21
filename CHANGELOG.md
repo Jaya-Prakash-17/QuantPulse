@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > **Mandatory Repo Rule (`AGENT-014`):** Both **Antigravity** and **Claude Code** (and all delegated subagents) MUST add an entry under `[Unreleased]` for every completed task, tagging `[Antigravity]` or `[Claude Code]`, listing changed files, SOLID/design notes, and observed verification commands.
 
 ## [Unreleased]
+### Added
+- **[Antigravity]** **Failover Phase 1 & 2 — `BaseMarketDataProvider`, Dual Legacy/UDiFF NSE Bhavcopy EOD Adapter & Split Discontinuity Detector (`DATA-001`, `DATA-006`, `BT-001`, `AGENT-013`):**
+  - `backend/app/brokers/base.py`: Extracted read-only `BaseMarketDataProvider` + `ProviderCapabilities`; `BaseBrokerAdapter` now inherits `BaseMarketDataProvider` while keeping V1 `PAPER_ONLY` hard locks intact.
+  - `backend/app/storage/parquet_store.py`: Expanded `_ALLOWED_SOURCES` to accept `NSE_BHAVCOPY_EOD`, `ANGEL_HIST`, `ANGEL_WS_AGG`, `UPSTOX_HIST`, `UPSTOX_WS_AGG`, and `LOCAL_CSV`.
+  - `backend/app/storage/corporate_actions.py` & `backend/app/routers/screener.py`: Added deterministic split/bonus discontinuity detection (`detect_split_bonus_events`, `summarize_recent_corporate_action_warning`) surfacing `corporate_action_warning` on Screener rows whenever an unadjusted split/bonus occurs within the recent 60-bar window.
+  - `backend/app/brokers/nse_bhavcopy_adapter.py`, `backend/app/storage/csv_importer.py` (`resample_1d_to_htf`), `backend/scripts/backfill_nse_bhavcopy.py`, & `backend/tests/test_nse_bhavcopy.py`: Added resumable official NSE Bhavcopy EOD client supporting both Legacy (`<= 2024-07-05`) and UDiFF (`>= 2024-07-08`) CM & near-month FO archives (in-memory ZIP parsing, `OPEN_INT`, checkpoint resume in `data/bhavcopy_state.json`, `1D -> 1W / 1M` rebuild).
+
 ### Added & Optimized
 - **[Antigravity]** **Read-Only External 15m Spot CSV Importer & Backtest `O(log N)` Windowing (`ARCH-004`, `DATA-006`, `STRAT-002`, `BT-001`):**
   - `backend/app/storage/csv_importer.py` & `backend/tests/test_data_lake.py`: Added strictly read-only `load_15m_csv_to_candle_df()`, `resample_15m_to_htf()`, and `import_15m_csv_to_parquet()` normalizing external 15m spot CSVs (`09:15-15:15 IST` session filter, IST→UTC `bar_open_time`/`bar_close_time`, NULL `volume` instead of misleading zero OBV spikes, IST-session-aligned `1H`/`1D`/`1W`/`1M` ZSTD Parquet generation); imported `NIFTY` (`15m`: `39,607`, `1H`: `11,092`, `1D`: `1,588`, `1W`: `336`, `1M`: `78`), `BANKNIFTY` (`15m`: `39,621`, `1H`: `11,097`, `1D`: `1,588`, `1W`: `336`, `1M`: `78`), and `SENSEX` (`15m`: `22,848`, `1H`: `6,398`, `1D`: `916`, `1W`: `196`, `1M`: `46`) cleanly into `data/parquet/` (`58.51 MB` total `data/` footprint).
