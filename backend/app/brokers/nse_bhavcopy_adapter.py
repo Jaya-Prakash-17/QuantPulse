@@ -347,8 +347,11 @@ class NSEBhavcopyClient:
             if not rows:
                 continue
             df = pd.DataFrame(rows, columns=[f.name for f in CANDLE_SCHEMA])
-            append_candles(df, "NSE", segment, "1D", sym)
-            written += len(rows)
+            try:
+                append_candles(df, "NSE", segment, "1D", sym)
+                written += len(rows)
+            except ValueError as exc:
+                logger.warning("Skipping invalid symbol %r (%s): %s", sym, segment, exc)
         return written
 
     @staticmethod
@@ -375,7 +378,7 @@ class NSEBhavcopyClient:
         segments: tuple[Literal["CM", "FO"], ...] = ("CM", "FO"),
         symbols_filter: set[str] | None = None,
         rebuild_htf: bool = True,
-        flush_every_days: int = 20,
+        flush_every_days: int = 60,
     ) -> BhavcopySyncReport:
         """Download Bhavcopy archives across weekdays, resuming via checkpoint store."""
         report = BhavcopySyncReport()

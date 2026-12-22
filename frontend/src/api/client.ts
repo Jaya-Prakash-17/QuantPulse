@@ -4,6 +4,7 @@ import type {
   BacktestReportResponse,
   BacktestRunHistoryItem,
   BacktestRunPayload,
+  BhavcopySyncResponse,
   CapaUnlockPayload,
   ChartInterval,
   ChartSeriesResponse,
@@ -18,8 +19,10 @@ import type {
   PositionSizePreviewResponse,
   RiskSnapshot,
   RiskStateResponse,
+  ScannerStrategyMeta,
   ScreenerScanResponse,
   ScreenerSignalRow,
+  ScreenerUniverseResponse,
   Segment,
   SessionBootstrapResponse,
   StagePaperOrderPayload,
@@ -124,14 +127,51 @@ export class QuantPulseApiClient {
     );
   }
 
+  async fetchScannerStrategies(): Promise<ScannerStrategyMeta[]> {
+    return this.requestJson<ScannerStrategyMeta[]>("GET", "/api/v1/screener/strategies");
+  }
+
+  async fetchScreenerUniverse(params: {
+    exchange?: Exchange;
+    segment?: Segment;
+    interval?: "1D" | "1H" | "15m";
+    limit?: number;
+  }): Promise<ScreenerUniverseResponse> {
+    const query = new URLSearchParams({
+      exchange: params.exchange ?? "NSE",
+      segment: params.segment ?? "FNO",
+      interval: params.interval ?? "1D",
+      limit: String(params.limit ?? 300),
+    });
+    return this.requestJson<ScreenerUniverseResponse>(
+      "GET",
+      `/api/v1/screener/universe?${query.toString()}`,
+    );
+  }
+
   async scanScreener(payload: {
     symbols: string[];
     exchange?: Exchange;
     segment?: Segment;
+    strategy_key?: string;
     style_profile: StyleProfile;
     directions?: Direction[];
+    persist?: boolean;
   }): Promise<ScreenerScanResponse> {
     return this.requestJson<ScreenerScanResponse>("POST", "/api/v1/screener/scan", payload);
+  }
+
+  async syncBhavcopyEod(payload?: {
+    days_back?: number;
+    segment?: "CM" | "FO" | "BOTH";
+    symbols?: string[];
+    rebuild_htf?: boolean;
+  }): Promise<BhavcopySyncResponse> {
+    return this.requestJson<BhavcopySyncResponse>(
+      "POST",
+      "/api/v1/screener/sync-bhavcopy",
+      payload ?? { days_back: 5, segment: "BOTH", rebuild_htf: true },
+    );
   }
 
   async fetchChartSeries(params: {

@@ -98,7 +98,10 @@ export function ScreenerDashboard({
   const [miniChartData, setMiniChartData] = useState<ChartSeriesResponse | null>(null);
   const [isLoadingMiniChart, setIsLoadingMiniChart] = useState<boolean>(false);
   const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
+  const [isSyncingEod, setIsSyncingEod] = useState<boolean>(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [strategyKey, setStrategyKey] = useState<string>("sahil_5param");
+  const [routingFilter, setRoutingFilter] = useState<"ALL" | "FNO_AND_CASH" | "CASH_ONLY">("ALL");
 
   const styleMeta = getStyleMeta(styleProfile);
 
@@ -134,9 +137,15 @@ export function ScreenerDashboard({
       if (q && !row.symbol.toUpperCase().includes(q)) {
         return false;
       }
+      if (routingFilter === "FNO_AND_CASH" && row.tf_score < 3) {
+        return false;
+      }
+      if (routingFilter === "CASH_ONLY" && (row.tf_score < 1 || row.tf_score > 2)) {
+        return false;
+      }
       return true;
     });
-  }, [signals, searchQuery]);
+  }, [signals, searchQuery, routingFilter]);
 
   const selectedRow: ScreenerSignalRow | null =
     filteredSignals[Math.min(selectedIndex, Math.max(0, filteredSignals.length - 1))] ?? null;
@@ -193,20 +202,38 @@ export function ScreenerDashboard({
 
   const handleRunScan = useCallback(async () => {
     const cleanQuery = searchQuery.trim().toUpperCase();
-    const symbolsToScan =
-      cleanQuery && !activeScanSymbols.includes(cleanQuery)
-        ? [cleanQuery]
-        : activeScanSymbols.length > 0
-          ? activeScanSymbols
-          : DEFAULT_SCAN_SYMBOLS[segment];
-
     setIsScanning(true);
     setScanError(null);
     try {
+      let symbolsToScan: string[];
+      if (selectedWatchlistId === "universe:FNO" || selectedWatchlistId === "universe:CASH") {
+        const uSeg: Segment = selectedWatchlistId === "universe:FNO" ? "FNO" : "CASH";
+        const univ = await api.fetchScreenerUniverse({
+          exchange,
+          segment: uSeg,
+          interval: "1D",
+          limit: uSeg === "FNO" ? 350 : 200,
+        });
+        symbolsToScan = univ.symbols.length > 0 ? univ.symbols : DEFAULT_SCAN_SYMBOLS[segment];
+      } else {
+        symbolsToScan =
+          cleanQuery && !activeScanSymbols.includes(cleanQuery)
+            ? [cleanQuery]
+            : activeScanSymbols.length > 0
+              ? activeScanSymbols
+              : DEFAULT_SCAN_SYMBOLS[segment];
+      }
+
       const res = await api.scanScreener({
         symbols: symbolsToScan,
         exchange,
-        segment,
+        segment:
+          selectedWatchlistId === "universe:FNO"
+            ? "FNO"
+            : selectedWatchlistId === "universe:CASH"
+              ? "CASH"
+              : segment,
+        strategy_key: strategyKey,
         style_profile: styleProfile,
         directions: ["LONG", "SHORT"],
       });
@@ -219,7 +246,37 @@ export function ScreenerDashboard({
     } finally {
       setIsScanning(false);
     }
-  }, [activeScanSymbols, api, exchange, onOptionsAlertChange, searchQuery, segment, styleProfile]);
+  }, [
+    activeScanSymbols,
+    api,
+    exchange,
+    onOptionsAlertChange,
+    searchQuery,
+    segment,
+    selectedWatchlistId,
+    strategyKey,
+    styleProfile,
+  ]);
+
+  const handleSyncBhavcopyEod = useCallback(async () => {
+    setIsSyncingEod(true);
+    setScanError(null);
+    setSyncMessage(null);
+    try {
+      const res = await api.syncBhavcopyEod({
+        days_back: 5,
+        segment: "BOTH",
+        rebuild_htf: true,
+      });
+      setSyncMessage(
+        `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows).`,
+      );
+    } catch (err) {
+      setScanError(err instanceof ApiError ? err.detail : "NSE Bhavcopy EOD sync failed");
+    } finally {
+      setIsSyncingEod(false);
+    }
+  }, [api]);
 
   const handleSyncGrowwCandles = useCallback(async () => {
     const cleanQuery = searchQuery.trim().toUpperCase();
@@ -322,11 +379,27 @@ export function ScreenerDashboard({
                 <option value="default">
                   NSE {segment} Core ({DEFAULT_SCAN_SYMBOLS[segment].length})
                 </option>
+                <option value="universe:FNO">Lake F&amp;O Universe (1D)</option>
+                <option value="universe:CASH">Lake Cash EQ Top 200 (1D)</option>
                 {watchlists.map((wl) => (
                   <option key={wl.id} value={String(wl.id)}>
                     {wl.name} ({wl.symbols.length})
                   </option>
                 ))}
+              </select>
+
+              <select
+                aria-label="Scanner strategy"
+                data-testid="scanner-strategy-select"
+                value={strategyKey}
+                onChange={(e) => setStrategyKey(e.target.value)}
+                className="rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="sahil_5param">Sahil 5-Param MTF</option>
+                <option value="adx_3atr_swing">ADX + 3×ATR Swing</option>
+                <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
+                <option value="range_retest">Range Breakout Retest</option>
+                <option value="ema_score_leader">3-TF EMA Score (0–3)</option>
               </select>
 
               <button
@@ -336,6 +409,16 @@ export function ScreenerDashboard({
                 className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-1.5 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSyncBhavcopyEod}
+                disabled={isSyncingEod}
+                data-testid="sync-bhavcopy-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-60"
+              >
+                {isSyncingEod ? "Syncing EOD…" : "Sync EOD"}
               </button>
 
               <button
@@ -369,6 +452,30 @@ export function ScreenerDashboard({
               {syncMessage}
             </div>
           )}
+
+          {/* Routing filter tabs (STRAT-005) */}
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(
+              [
+                ["ALL", "All Ranked"],
+                ["FNO_AND_CASH", "F&O + Cash (Score 3)"],
+                ["CASH_ONLY", "Cash Only (Score 1–2)"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setRoutingFilter(key)}
+                className={`rounded px-2 py-0.5 font-semibold transition ${
+                  routingFilter === key
+                    ? "bg-[#06B6D4]/20 text-[#06B6D4] ring-1 ring-[#06B6D4]/40"
+                    : "bg-[#0B0F17] text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
           {showCreateWatchlist && (
             <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
@@ -498,9 +605,20 @@ export function ScreenerDashboard({
                         }`}
                       >
                         <td className="py-2.5 pr-3 font-semibold text-slate-100">
-                          <div>{row.symbol}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span>{row.symbol}</span>
+                            {row.corporate_action_warning && (
+                              <span
+                                title={row.corporate_action_warning.message}
+                                className="rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-300"
+                              >
+                                SPLIT?
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] font-normal text-slate-400">
                             {row.segment} • {row.bar_state}
+                            {row.data_mode === "EOD_FALLBACK" ? " • EOD" : ""}
                           </div>
                         </td>
                         <td className="py-2.5 pr-3">

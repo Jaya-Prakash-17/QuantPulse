@@ -1,0 +1,739 @@
+"""Pluggable Swing & Positional Scanner Registry (Open/Closed, AGENT-013).
+
+Implements deterministic EOD / MTF shortlisting scanners grounded in Sahil
+Rohmehtra's 5-Playlist Compendium & docs/04:
+- ``sahil_5param``: Core 5-Parameter MTF checklist (all 5 styles)
+- ``adx_3atr_swing``: Single-TF ADX(14) fresh >25 cross + 3*ATR(14) SL (Compendium p. 21)
+- ``mod_bb_pullback``: Modified BB (20, 1.0 SD) ATH pullback to 20 SMA (Compendium p. 22)
+- ``range_retest``: N-bar base breakout + Fib retest + candle trigger (Compendium p. 8-9)
+- ``ema_score_leader``: 3-TF EMA (M/W/D) Score 0-3 routing scan (Compendium p. 18)
+
+Single Responsibility: Pure, deterministic strategy scan evaluation & ranking.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from backend.app.indicators.technical import (
+    adx_dmi,
+    atr,
+    check_obv_divergence,
+    modified_bollinger,
+    round_to_tick,
+    rsi,
+)
+from backend.app.strategy.price_action import evaluate_price_action
+from backend.app.strategy.sahil_5param import (
+    Sahil5ParamStrategy,
+    StyleProfile,
+    compute_3tf_ema_score,
+)
+
+_STATUS_RANK: dict[str, int] = {
+    "SIGNAL_FIRED": 0,
+    "PULLBACK_READY": 1,
+    "WATCHING": 2,
+    "PROVISIONAL_WAIT": 3,
+    "REJECTED": 4,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ScannerMetadata:
+    """User-facing descriptor exposed by GET /api/v1/screener/strategies."""
+
+    key: str
+    label: str
+    description: str
+    default_style: str
+    eod_compatible: bool = True
+
+
+SCANNER_CATALOG: tuple[ScannerMetadata, ...] = (
+    ScannerMetadata(
+        key="sahil_5param",
+        label="Sahil 5-Param MTF",
+        description="Full Trend → Momentum → ATR → OBV → Price Action checklist.",
+        default_style="swing_core",
+    ),
+    ScannerMetadata(
+        key="adx_3atr_swing",
+        label="ADX + 3xATR Swing",
+        description="Single-TF fresh ADX(14) > 25 cross with 3xATR(14) hard stop.",
+        default_style="positional",
+    ),
+    ScannerMetadata(
+        key="mod_bb_pullback",
+        label="Mod BB (20, 1.0 SD)",
+        description="ATH breakout pullback to 20 SMA; SL at -1.0 SD, T1 at +1.0 SD.",
+        default_style="positional",
+    ),
+    ScannerMetadata(
+        key="range_retest",
+        label="Range Breakout Retest",
+        description="Tight base breakout + Fib 38.2%/61.8% pullback & candle confirm.",
+        default_style="positional",
+    ),
+    ScannerMetadata(
+        key="ema_score_leader",
+        label="3-TF EMA Score (0-3)",
+        description="Monthly + Weekly + Daily EMA(20/50) routing (Score 3 = F&O+Cash).",
+        default_style="trend_invest",
+    ),
+)
+
+VALID_SCANNER_KEYS: frozenset[str] = frozenset(m.key for m in SCANNER_CATALOG)
+
+
+def classify_adx_regime(adx_val: float | None) -> str:
+    """Map ADX(14) reading to Compendium p. 22 regime bands."""
+    if adx_val is None or not np.isfinite(adx_val):
+        return "UNAVAILABLE"
+    if adx_val < 20.0:
+        return "RANGE_LT_20"
+    if adx_val <= 25.0:
+        return "WATCHLIST_20_25"
+    if adx_val <= 35.0:
+        return "FRESH_25_35"
+    if adx_val <= 50.0:
+        return "MATURE_35_50"
+    if adx_val <= 75.0:
+        return "PARABOLIC_50_75"
+    return "EXHAUSTION_GT_75"
+
+
+def routing_bucket_for_score(tf_score: int) -> str:
+    """STRAT-005: Map 3-TF EMA Score (0-3) to instrument routing bucket."""
+    if tf_score >= 3:
+        return "FNO_AND_CASH"
+    if tf_score >= 1:
+        return "CASH_ONLY"
+    return "EXCLUDED"
+
+
+def rank_scanner_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deterministically rank shortlisted rows (best setups first)."""
+    def _key(r: dict[str, Any]) -> tuple[int, int, float, str]:
+        status_r = _STATUS_RANK.get(str(r.get("status", "REJECTED")), 9)
+        tf_s = int(r.get("tf_score") or 0)
+        adx_raw = r.get("adx_14")
+        adx_num = (
+            float(adx_raw)
+            if isinstance(adx_raw, int | float) and np.isfinite(adx_raw)
+            else -1.0
+        )
+        return (status_r, -tf_s, -adx_num, str(r.get("symbol", "")))
+
+    return sorted(rows, key=_key)
+
+
+def _utc_bar_close(df: pd.DataFrame) -> pd.Timestamp:
+    ts = pd.Timestamp(df["bar_close_time"].iloc[-1])
+    return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+
+
+def _closed_only(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    if "is_closed" in df.columns:
+        return df[df["is_closed"].astype(bool)].reset_index(drop=True)
+    return df.reset_index(drop=True)
+
+
+def _base_row(
+    *,
+    symbol: str,
+    segment: str,
+    strategy_key: str,
+    style: StyleProfile,
+    direction: str,
+    status: str,
+    rejection_reason: str | None,
+    tf_score: int,
+    adx_val: float | None,
+    rsi_val: float | None,
+    atr_val: float | None,
+    obv_status: str,
+    pa_tag: str,
+    entry_px: float | None,
+    sl_px: float | None,
+    target_px: float | None,
+    bar_close_iso: str,
+    is_confirmed: bool,
+    ca_warning: dict[str, object] | None,
+    bar_state: str = "CONFIRMED",
+    options_alert: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "segment": segment,
+        "strategy_key": strategy_key,
+        "style_profile": style.value,
+        "direction": direction,
+        "bar_state": bar_state,
+        "is_confirmed_entry": is_confirmed,
+        "status": status,
+        "rejection_reason": rejection_reason,
+        "tf_score": tf_score,
+        "routing_bucket": routing_bucket_for_score(tf_score),
+        "adx_14": round(adx_val, 2) if adx_val is not None and np.isfinite(adx_val) else None,
+        "adx_regime": classify_adx_regime(adx_val),
+        "rsi_5": round(rsi_val, 2) if rsi_val is not None and np.isfinite(rsi_val) else None,
+        "atr_value": round(atr_val, 2) if atr_val is not None and np.isfinite(atr_val) else None,
+        "obv_status": obv_status,
+        "price_action_tag": pa_tag,
+        "entry_price": entry_px,
+        "stop_loss": sl_px,
+        "lot1_target": target_px,
+        "bar_close_time_utc": bar_close_iso,
+        "corporate_action_warning": ca_warning,
+        "options_regime_alert": options_alert,
+    }
+
+
+def _eval_adx_3atr(
+    *,
+    symbol: str,
+    segment: str,
+    style: StyleProfile,
+    direction: str,
+    exec_df: pd.DataFrame,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+    ca_warning: dict[str, object] | None,
+    tick_size: float = 0.05,
+) -> dict[str, Any]:
+    closed = _closed_only(exec_df)
+    if len(closed) < 30:
+        return _base_row(
+            symbol=symbol,
+            segment=segment,
+            strategy_key="adx_3atr_swing",
+            style=style,
+            direction=direction,
+            status="REJECTED",
+            rejection_reason="INSUFFICIENT_BARS_LT_30",
+            tf_score=0,
+            adx_val=None,
+            rsi_val=None,
+            atr_val=None,
+            obv_status="PASS_INSUFFICIENT_HISTORY",
+            pa_tag="NONE",
+            entry_px=None,
+            sl_px=None,
+            target_px=None,
+            bar_close_iso=pd.Timestamp(closed["bar_close_time"].iloc[-1]).isoformat()
+            if not closed.empty
+            else "",
+            is_confirmed=False,
+            ca_warning=ca_warning,
+        )
+
+    bar_close_ts = _utc_bar_close(closed)
+    tf_score = compute_3tf_ema_score(
+        as_of_close_time=bar_close_ts,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+    ).score
+
+    adx_df = adx_dmi(closed, 14)
+    atr_s = atr(closed, 14)
+    rsi_s = rsi(closed["close"], 5)
+    adx_curr = float(adx_df["adx"].iloc[-1])
+    adx_prev = float(adx_df["adx"].iloc[-2])
+    pdi = float(adx_df["plus_di"].iloc[-1])
+    mdi = float(adx_df["minus_di"].iloc[-1])
+    atr_v = float(atr_s.iloc[-1])
+    rsi_v = float(rsi_s.iloc[-1])
+    close_px = float(closed["close"].iloc[-1])
+    obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
+
+    dir_ok = (direction == "LONG" and pdi > mdi) or (direction == "SHORT" and mdi > pdi)
+    fresh_cross = np.isfinite(adx_prev) and np.isfinite(adx_curr) and adx_prev <= 25.0 < adx_curr
+    entry = round_to_tick(close_px, tick_size)
+    sl = (
+        round_to_tick(close_px - 3.0 * atr_v, tick_size)
+        if direction == "LONG"
+        else round_to_tick(close_px + 3.0 * atr_v, tick_size)
+    )
+    tgt = (
+        round_to_tick(close_px + 4.5 * atr_v, tick_size)
+        if direction == "LONG"
+        else round_to_tick(close_px - 4.5 * atr_v, tick_size)
+    )
+
+    if fresh_cross and dir_ok and obv_ok and np.isfinite(atr_v) and atr_v > 0:
+        status, reason, confirmed = "SIGNAL_FIRED", None, True
+    elif 20.0 <= adx_curr <= 25.0 and dir_ok:
+        status, reason, confirmed = "WATCHING", "ADX_APPROACHING_25", False
+    elif adx_curr > 25.0 and dir_ok and adx_curr <= 75.0:
+        status, reason, confirmed = "PULLBACK_READY", "TRENDING_NO_FRESH_CROSS", False
+    elif not obv_ok:
+        status, reason, confirmed = "REJECTED", obv_status, False
+    elif adx_curr > 75.0:
+        status, reason, confirmed = "REJECTED", "ADX_ABOVE_75_EXHAUSTION", False
+    else:
+        status, reason, confirmed = "REJECTED", "NO_ADX_25_CROSS", False
+
+    return _base_row(
+        symbol=symbol,
+        segment=segment,
+        strategy_key="adx_3atr_swing",
+        style=style,
+        direction=direction,
+        status=status,
+        rejection_reason=reason,
+        tf_score=tf_score,
+        adx_val=adx_curr,
+        rsi_val=rsi_v,
+        atr_val=atr_v,
+        obv_status=obv_status,
+        pa_tag="ADX_CROSS_25" if fresh_cross else "WAIT_CROSS",
+        entry_px=entry,
+        sl_px=sl,
+        target_px=tgt,
+        bar_close_iso=bar_close_ts.isoformat(),
+        is_confirmed=confirmed,
+        ca_warning=ca_warning,
+    )
+
+
+def _eval_mod_bb_pullback(
+    *,
+    symbol: str,
+    segment: str,
+    style: StyleProfile,
+    direction: str,
+    exec_df: pd.DataFrame,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+    ca_warning: dict[str, object] | None,
+    tick_size: float = 0.05,
+) -> dict[str, Any]:
+    closed = _closed_only(exec_df)
+    if len(closed) < 30:
+        return _base_row(
+            symbol=symbol,
+            segment=segment,
+            strategy_key="mod_bb_pullback",
+            style=style,
+            direction=direction,
+            status="REJECTED",
+            rejection_reason="INSUFFICIENT_BARS_LT_30",
+            tf_score=0,
+            adx_val=None,
+            rsi_val=None,
+            atr_val=None,
+            obv_status="PASS_INSUFFICIENT_HISTORY",
+            pa_tag="NONE",
+            entry_px=None,
+            sl_px=None,
+            target_px=None,
+            bar_close_iso="",
+            is_confirmed=False,
+            ca_warning=ca_warning,
+        )
+
+    bar_close_ts = _utc_bar_close(closed)
+    tf_score = compute_3tf_ema_score(
+        as_of_close_time=bar_close_ts,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+    ).score
+
+    bb = modified_bollinger(closed["close"], period=20, num_std=1.0)
+    mid = float(bb["mid"].iloc[-1])
+    upper = float(bb["upper"].iloc[-1])
+    lower = float(bb["lower"].iloc[-1])
+    sd = max(0.0, upper - mid)
+    close_px = float(closed["close"].iloc[-1])
+    low_px = float(closed["low"].iloc[-1])
+    high_px = float(closed["high"].iloc[-1])
+    adx_v = float(adx_dmi(closed, 14)["adx"].iloc[-1])
+    rsi_v = float(rsi(closed["close"], 5).iloc[-1])
+    atr_v = float(atr(closed, 14).iloc[-1])
+    obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
+
+    lookback_hi = float(closed["high"].tail(120).max())
+    lookback_lo = float(closed["low"].tail(120).min())
+    recent_hi = float(closed["high"].tail(25).max())
+    recent_lo = float(closed["low"].tail(25).min())
+
+    if direction == "LONG":
+        near_ath = recent_hi >= lookback_hi * 0.995
+        touch_mid = low_px <= mid + 0.25 * sd and close_px >= lower
+        entry = round_to_tick(mid, tick_size)
+        sl = round_to_tick(lower, tick_size)
+        tgt = round_to_tick(upper, tick_size)
+    else:
+        near_ath = recent_lo <= lookback_lo * 1.005
+        touch_mid = high_px >= mid - 0.25 * sd and close_px <= upper
+        entry = round_to_tick(mid, tick_size)
+        sl = round_to_tick(upper, tick_size)
+        tgt = round_to_tick(lower, tick_size)
+
+    if near_ath and touch_mid and obv_ok and sd > 0:
+        status, reason, confirmed = "SIGNAL_FIRED", None, True
+    elif near_ath and obv_ok:
+        status, reason, confirmed = "PULLBACK_READY", "WAIT_20SMA_TOUCH", False
+    elif not obv_ok:
+        status, reason, confirmed = "REJECTED", obv_status, False
+    else:
+        status, reason, confirmed = "REJECTED", "NO_RECENT_EXTREME_BREAKOUT", False
+
+    return _base_row(
+        symbol=symbol,
+        segment=segment,
+        strategy_key="mod_bb_pullback",
+        style=style,
+        direction=direction,
+        status=status,
+        rejection_reason=reason,
+        tf_score=tf_score,
+        adx_val=adx_v,
+        rsi_val=rsi_v,
+        atr_val=atr_v,
+        obv_status=obv_status,
+        pa_tag="MOD_BB_MID_TOUCH" if touch_mid else "WAIT_MID_BAND",
+        entry_px=entry,
+        sl_px=sl,
+        target_px=tgt,
+        bar_close_iso=bar_close_ts.isoformat(),
+        is_confirmed=confirmed,
+        ca_warning=ca_warning,
+    )
+
+
+def _eval_range_retest(
+    *,
+    symbol: str,
+    segment: str,
+    style: StyleProfile,
+    direction: str,
+    exec_df: pd.DataFrame,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+    ca_warning: dict[str, object] | None,
+    tick_size: float = 0.05,
+) -> dict[str, Any]:
+    closed = _closed_only(exec_df)
+    if len(closed) < 30:
+        return _base_row(
+            symbol=symbol,
+            segment=segment,
+            strategy_key="range_retest",
+            style=style,
+            direction=direction,
+            status="REJECTED",
+            rejection_reason="INSUFFICIENT_BARS_LT_30",
+            tf_score=0,
+            adx_val=None,
+            rsi_val=None,
+            atr_val=None,
+            obv_status="PASS_INSUFFICIENT_HISTORY",
+            pa_tag="NONE",
+            entry_px=None,
+            sl_px=None,
+            target_px=None,
+            bar_close_iso="",
+            is_confirmed=False,
+            ca_warning=ca_warning,
+        )
+
+    bar_close_ts = _utc_bar_close(closed)
+    tf_score = compute_3tf_ema_score(
+        as_of_close_time=bar_close_ts,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+    ).score
+
+    base = closed.iloc[-25:-5]
+    base_hi = float(base["high"].max())
+    base_lo = float(base["low"].min())
+    base_pct = ((base_hi - base_lo) / base_lo * 100.0) if base_lo > 0 else 999.0
+    tight_base = base_pct <= 12.0
+
+    last_close = float(closed["close"].iloc[-1])
+    atr_v = float(atr(closed, 14).iloc[-1])
+    adx_v = float(adx_dmi(closed, 14)["adx"].iloc[-1])
+    rsi_v = float(rsi(closed["close"], 5).iloc[-1])
+    obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
+    pa = evaluate_price_action(closed, direction=direction)
+
+    broke_out = (direction == "LONG" and last_close > base_hi) or (
+        direction == "SHORT" and last_close < base_lo
+    )
+    fib_ok = pa.fib_zone in ("STRONG_FIB_38", "MOD_FIB_62")
+
+    entry = (
+        round_to_tick(float(closed["high"].iloc[-1]) + atr_v, tick_size)
+        if direction == "LONG"
+        else round_to_tick(float(closed["low"].iloc[-1]) - atr_v, tick_size)
+    )
+    sl = (
+        round_to_tick(float(closed["low"].iloc[-1]) - atr_v, tick_size)
+        if direction == "LONG"
+        else round_to_tick(float(closed["high"].iloc[-1]) + atr_v, tick_size)
+    )
+    risk = abs(entry - sl)
+    tgt = (
+        round_to_tick(entry + 1.5 * risk, tick_size)
+        if direction == "LONG"
+        else round_to_tick(entry - 1.5 * risk, tick_size)
+    )
+
+    if tight_base and broke_out and obv_ok and pa.triggered:
+        status, reason, confirmed = "SIGNAL_FIRED", None, True
+    elif tight_base and broke_out and fib_ok and obv_ok:
+        status, reason, confirmed = "PULLBACK_READY", "WAIT_CANDLE_CONFIRM", False
+    elif tight_base and obv_ok:
+        status, reason, confirmed = "WATCHING", "TIGHT_BASE_FORMING", False
+    elif not obv_ok:
+        status, reason, confirmed = "REJECTED", obv_status, False
+    else:
+        status, reason, confirmed = "REJECTED", "NO_TIGHT_BASE_BREAKOUT", False
+
+    return _base_row(
+        symbol=symbol,
+        segment=segment,
+        strategy_key="range_retest",
+        style=style,
+        direction=direction,
+        status=status,
+        rejection_reason=reason,
+        tf_score=tf_score,
+        adx_val=adx_v,
+        rsi_val=rsi_v,
+        atr_val=atr_v,
+        obv_status=obv_status,
+        pa_tag=pa.tag,
+        entry_px=entry,
+        sl_px=sl,
+        target_px=tgt,
+        bar_close_iso=bar_close_ts.isoformat(),
+        is_confirmed=confirmed,
+        ca_warning=ca_warning,
+    )
+
+
+def _eval_ema_score_leader(
+    *,
+    symbol: str,
+    segment: str,
+    style: StyleProfile,
+    direction: str,
+    exec_df: pd.DataFrame,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+    ca_warning: dict[str, object] | None,
+    tick_size: float = 0.05,
+) -> dict[str, Any]:
+    closed = _closed_only(exec_df)
+    if closed.empty:
+        return _base_row(
+            symbol=symbol,
+            segment=segment,
+            strategy_key="ema_score_leader",
+            style=style,
+            direction=direction,
+            status="REJECTED",
+            rejection_reason="EMPTY_DATA",
+            tf_score=0,
+            adx_val=None,
+            rsi_val=None,
+            atr_val=None,
+            obv_status="PASS_INSUFFICIENT_HISTORY",
+            pa_tag="NONE",
+            entry_px=None,
+            sl_px=None,
+            target_px=None,
+            bar_close_iso="",
+            is_confirmed=False,
+            ca_warning=ca_warning,
+        )
+
+    bar_close_ts = _utc_bar_close(closed)
+    score_res = compute_3tf_ema_score(
+        as_of_close_time=bar_close_ts,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+    )
+    tf_score = score_res.score
+    adx_v = float(adx_dmi(closed, 14)["adx"].iloc[-1]) if len(closed) >= 28 else None
+    rsi_v = float(rsi(closed["close"], 5).iloc[-1]) if len(closed) >= 10 else None
+    atr_v = float(atr(closed, 14).iloc[-1]) if len(closed) >= 15 else None
+    obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
+    close_px = float(closed["close"].iloc[-1])
+    entry = round_to_tick(close_px, tick_size)
+    sl = (
+        round_to_tick(close_px - 2.0 * atr_v, tick_size)
+        if atr_v and np.isfinite(atr_v) and direction == "LONG"
+        else None
+    )
+    tgt = (
+        round_to_tick(close_px + 3.0 * atr_v, tick_size)
+        if atr_v and np.isfinite(atr_v) and direction == "LONG"
+        else None
+    )
+
+    if tf_score == 3 and obv_ok and adx_v is not None and adx_v > 25.0:
+        status, reason, confirmed = "SIGNAL_FIRED", None, True
+    elif tf_score == 3 and obv_ok:
+        status, reason, confirmed = "PULLBACK_READY", "SCORE_3_WAIT_ADX_25", False
+    elif tf_score in (1, 2):
+        status, reason, confirmed = "WATCHING", "CASH_ONLY_SCORE_1_2", False
+    else:
+        status, reason, confirmed = "REJECTED", "EXCLUDED_SCORE_0", False
+
+    return _base_row(
+        symbol=symbol,
+        segment=segment,
+        strategy_key="ema_score_leader",
+        style=style,
+        direction=direction,
+        status=status,
+        rejection_reason=reason,
+        tf_score=tf_score,
+        adx_val=adx_v,
+        rsi_val=rsi_v,
+        atr_val=atr_v,
+        obv_status=obv_status,
+        pa_tag=f"SCORE_{tf_score}_{score_res.routing}",
+        entry_px=entry,
+        sl_px=sl,
+        target_px=tgt,
+        bar_close_iso=bar_close_ts.isoformat(),
+        is_confirmed=confirmed,
+        ca_warning=ca_warning,
+    )
+
+
+def evaluate_scanner_strategy(
+    *,
+    strategy_key: str,
+    symbol: str,
+    segment: str,
+    style: StyleProfile,
+    direction: str,
+    trend_df: pd.DataFrame,
+    momentum_df: pd.DataFrame,
+    exec_df: pd.DataFrame,
+    monthly_df: pd.DataFrame | None = None,
+    weekly_df: pd.DataFrame | None = None,
+    daily_df: pd.DataFrame | None = None,
+    ca_warning: dict[str, object] | None = None,
+    tick_size: float = 0.05,
+) -> dict[str, Any]:
+    """Dispatch scan evaluation to the requested strategy key in SCANNER_CATALOG."""
+    if strategy_key == "adx_3atr_swing":
+        return _eval_adx_3atr(
+            symbol=symbol,
+            segment=segment,
+            style=style,
+            direction=direction,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+            ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+    if strategy_key == "mod_bb_pullback":
+        return _eval_mod_bb_pullback(
+            symbol=symbol,
+            segment=segment,
+            style=style,
+            direction=direction,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+            ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+    if strategy_key == "range_retest":
+        return _eval_range_retest(
+            symbol=symbol,
+            segment=segment,
+            style=style,
+            direction=direction,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+            ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+    if strategy_key == "ema_score_leader":
+        return _eval_ema_score_leader(
+            symbol=symbol,
+            segment=segment,
+            style=style,
+            direction=direction,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+            ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+
+    # Default: core Sahil 5-Parameter MTF strategy
+    sig = Sahil5ParamStrategy().evaluate(
+        symbol=symbol,
+        segment=segment,
+        style=style,
+        direction=direction,
+        trend_df=trend_df,
+        momentum_df=momentum_df,
+        exec_df=exec_df,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+        tick_size=tick_size,
+    )
+    opt_alert = (
+        {
+            "adx_14": sig.options_regime_alert.adx_14,
+            "regime_label": sig.options_regime_alert.regime_label,
+            "banner_text": sig.options_regime_alert.banner_text,
+        }
+        if sig.options_regime_alert
+        else None
+    )
+    return _base_row(
+        symbol=sig.symbol,
+        segment=sig.segment,
+        strategy_key="sahil_5param",
+        style=sig.style_profile,
+        direction=sig.direction,
+        status=sig.status,
+        rejection_reason=sig.rejection_reason,
+        tf_score=sig.tf_score,
+        adx_val=sig.adx_14,
+        rsi_val=sig.rsi_5,
+        atr_val=sig.atr_value,
+        obv_status=sig.obv_status,
+        pa_tag=sig.price_action_tag,
+        entry_px=sig.entry_price,
+        sl_px=sig.stop_loss,
+        target_px=sig.lot1_target,
+        bar_close_iso=sig.bar_close_time_utc.isoformat(),
+        is_confirmed=sig.is_confirmed_entry,
+        ca_warning=ca_warning,
+        bar_state=sig.bar_state,
+        options_alert=opt_alert,
+    )

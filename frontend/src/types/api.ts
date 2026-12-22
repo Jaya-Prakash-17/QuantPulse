@@ -134,6 +134,45 @@ export interface OptionsRegimeAlertPayload {
   banner_text: string;
 }
 
+export interface CorporateActionWarning {
+  code: string;
+  event_date_utc: string;
+  prev_close: number;
+  curr_close: number;
+  ratio: number;
+  bars_ago: number;
+  message: string;
+}
+
+export interface ScannerStrategyMeta {
+  key: string;
+  label: string;
+  description: string;
+  default_style: string;
+  eod_compatible: boolean;
+}
+
+export interface ScreenerUniverseResponse {
+  exchange: Exchange;
+  segment: Segment;
+  interval: string;
+  total_available?: number;
+  count: number;
+  symbols: string[];
+}
+
+export interface BhavcopySyncResponse {
+  status: string;
+  start_date: string;
+  end_date: string;
+  dates_attempted: number;
+  dates_skipped_checkpoint: number;
+  dates_holiday_or_404: number;
+  dates_failed: number;
+  rows_written_cm: number;
+  rows_written_fo: number;
+}
+
 export interface ScreenerSignalRow {
   id?: number;
   symbol: string;
@@ -146,7 +185,9 @@ export interface ScreenerSignalRow {
   status: string; // SIGNAL_FIRED | PULLBACK_READY | WATCHING | REJECTED | PROVISIONAL_WAIT
   rejection_reason?: string | null;
   tf_score: number;
+  routing_bucket?: "FNO_AND_CASH" | "CASH_ONLY" | "EXCLUDED" | string;
   adx_14: number | null;
+  adx_regime?: string;
   plus_di?: number | null;
   minus_di?: number | null;
   rsi_5: number | null;
@@ -158,11 +199,15 @@ export interface ScreenerSignalRow {
   lot1_target: number | null;
   bar_close_time_utc: string;
   detected_at_utc?: string;
+  data_mode?: "NATIVE_TF" | "EOD_FALLBACK" | string;
+  corporate_action_warning?: CorporateActionWarning | null;
   options_regime_alert?: OptionsRegimeAlertPayload | null;
 }
 
 export interface ScreenerScanResponse {
   count: number;
+  strategy_key?: string;
+  persisted_count?: number;
   signals: ScreenerSignalRow[];
 }
 

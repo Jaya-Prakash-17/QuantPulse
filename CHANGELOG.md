@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
+- **[Antigravity]** **Failover Phase 3 & 4 — Pluggable Swing/Positional Scanner Registry, Universe/Ranking/Sync APIs & Screener UI Upgrades (`STRAT-003`–`005`, `AGENT-013`, `AGENT-014`):**
+  - `backend/app/strategy/swing_scanners.py` (**New**) & `backend/tests/test_swing_scanners.py` (**New**): Added Open/Closed `SCANNER_CATALOG` (`sahil_5param`, `adx_3atr_swing`, `mod_bb_pullback`, `range_retest`, `ema_score_leader`), `classify_adx_regime()`, `routing_bucket_for_score()`, `rank_scanner_rows()`, and `evaluate_scanner_strategy()`.
+  - `backend/app/routers/screener.py`: Added `GET /api/v1/screener/strategies`, `GET /api/v1/screener/universe`, and `POST /api/v1/screener/sync-bhavcopy`; upgraded `POST /api/v1/screener/scan` with `strategy_key` validation, graceful `1D` `EOD_FALLBACK` when intraday `1H` Parquet is absent, deterministic ranking, and optional `persist=True` SQLite `screener_signals` writes.
+  - `backend/app/storage/parquet_store.py` & `backend/app/brokers/nse_bhavcopy_adapter.py`: Allowed `&` in `_SAFE_PART_RE` for NSE tickers (`M&M`, `GET&D`, `J&KBANK`, etc.); guarded `_flush_batch()` with warning-and-skip and increased default `flush_every_days` to `60`.
+  - `backend/benchmarks/run_phase10_benchmark.py`: Passed `strategy_key="sahil_5param"` to `_scan_symbol_sync()`.
+  - `frontend/src/types/api.ts`, `frontend/src/api/client.ts`, & `frontend/src/components/ScreenerDashboard.tsx`: Added Strategy Picker dropdown, `universe:FNO` / `universe:CASH` options, **Sync EOD** button, Routing filter tabs (`All Ranked`, `F&O + Cash (Score 3)`, `Cash Only (Score 1-2)`), inline amber `SPLIT?` warning badge (`UNADJUSTED_SPLIT_CHECK`), and `• EOD` mode tag.
+  - **Verified:** `ruff check backend` (All checks passed), `mypy backend/app backend/benchmarks backend/scripts` (`61` files, 0 issues), `pytest -v` (`130 passed`), `npm --prefix frontend run typecheck` (0 errors), `npm --prefix frontend test` (`5 passed`), `npm --prefix frontend run build` (`1.01s`).
 - **[Antigravity]** **Failover Phase 1 & 2 — `BaseMarketDataProvider`, Dual Legacy/UDiFF NSE Bhavcopy EOD Adapter & Split Discontinuity Detector (`DATA-001`, `DATA-006`, `BT-001`, `AGENT-013`):**
   - `backend/app/brokers/base.py`: Extracted read-only `BaseMarketDataProvider` + `ProviderCapabilities`; `BaseBrokerAdapter` now inherits `BaseMarketDataProvider` while keeping V1 `PAPER_ONLY` hard locks intact.
   - `backend/app/storage/parquet_store.py`: Expanded `_ALLOWED_SOURCES` to accept `NSE_BHAVCOPY_EOD`, `ANGEL_HIST`, `ANGEL_WS_AGG`, `UPSTOX_HIST`, `UPSTOX_WS_AGG`, and `LOCAL_CSV`.

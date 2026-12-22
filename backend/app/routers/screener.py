@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import pandas as pd
@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from backend.app.brokers.nse_bhavcopy_adapter import NSEBhavcopyClient
 from backend.app.core.logging_setup import redact_secrets
 from backend.app.indicators.technical import (
     adx_dmi,
@@ -27,7 +28,13 @@ from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
 from backend.app.storage.duckdb_client import DuckDBMode, duckdb_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
-from backend.app.strategy.sahil_5param import STYLE_MATRIX, Sahil5ParamStrategy, StyleProfile
+from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
+from backend.app.strategy.swing_scanners import (
+    SCANNER_CATALOG,
+    VALID_SCANNER_KEYS,
+    evaluate_scanner_strategy,
+    rank_scanner_rows,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
 
@@ -50,8 +57,17 @@ class ScreenerScanRequest(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=1000)
     exchange: Literal["NSE", "BSE"] = "NSE"
     segment: Literal["CASH", "FNO"] = "CASH"
+    strategy_key: str = "sahil_5param"
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
+    persist: bool = False
+
+
+class BhavcopySyncRequest(BaseModel):
+    days_back: int = Field(default=5, ge=1, le=30)
+    segment: Literal["CM", "FO", "BOTH"] = "BOTH"
+    symbols: list[str] | None = None
+    rebuild_htf: bool = True
 
 
 class BackfillRequest(BaseModel):
@@ -154,16 +170,25 @@ def _scan_symbol_sync(
     exchange: str,
     segment: str,
     symbol: str,
+    strategy_key: str,
     style: StyleProfile,
     directions: list[str],
 ) -> list[dict[str, Any]]:
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
+    eod_fallback_used = False
+    # Graceful EOD fallback: if intraday Parquet isn't downloaded yet, evaluate on 1D Bhavcopy
+    if exec_df.empty and tf.exec_tf != "1D":
+        daily_fallback = read_candles(exchange, segment, "1D", symbol)
+        if not daily_fallback.empty:
+            exec_df = daily_fallback
+            eod_fallback_used = True
     if exec_df.empty:
         return []
+
     mom_df = (
         exec_df
-        if tf.momentum_tf == tf.exec_tf
+        if eod_fallback_used or tf.momentum_tf == tf.exec_tf
         else read_candles(exchange, segment, tf.momentum_tf, symbol)
     )
     trend_df = (
@@ -177,7 +202,7 @@ def _scan_symbol_sync(
         trend_df = mom_df
 
     def _optional_tf_df(interval: str) -> pd.DataFrame | None:
-        if interval == tf.exec_tf:
+        if interval == tf.exec_tf or (eod_fallback_used and interval == "1D"):
             return exec_df
         if interval == tf.momentum_tf and not mom_df.empty:
             return mom_df
@@ -193,10 +218,10 @@ def _scan_symbol_sync(
         daily_df if daily_df is not None else exec_df
     )
 
-    strategy = Sahil5ParamStrategy()
     results: list[dict[str, Any]] = []
     for direction in directions:
-        sig = strategy.evaluate(
+        row = evaluate_scanner_strategy(
+            strategy_key=strategy_key,
             symbol=symbol,
             segment=segment,
             style=style,
@@ -207,57 +232,158 @@ def _scan_symbol_sync(
             monthly_df=monthly_df,
             weekly_df=weekly_df,
             daily_df=daily_df,
+            ca_warning=ca_warning,
         )
-        results.append(
-            {
-                "symbol": sig.symbol,
-                "segment": sig.segment,
-                "style_profile": sig.style_profile.value,
-                "direction": sig.direction,
-                "bar_state": sig.bar_state,
-                "is_confirmed_entry": sig.is_confirmed_entry,
-                "status": sig.status,
-                "rejection_reason": sig.rejection_reason,
-                "tf_score": sig.tf_score,
-                "adx_14": sig.adx_14,
-                "rsi_5": sig.rsi_5,
-                "atr_value": sig.atr_value,
-                "obv_status": sig.obv_status,
-                "price_action_tag": sig.price_action_tag,
-                "entry_price": sig.entry_price,
-                "stop_loss": sig.stop_loss,
-                "lot1_target": sig.lot1_target,
-                "bar_close_time_utc": sig.bar_close_time_utc.isoformat(),
-                "corporate_action_warning": ca_warning,
-                "options_regime_alert": (
-                    {
-                        "adx_14": sig.options_regime_alert.adx_14,
-                        "regime_label": sig.options_regime_alert.regime_label,
-                        "banner_text": sig.options_regime_alert.banner_text,
-                    }
-                    if sig.options_regime_alert
-                    else None
-                ),
-            }
-        )
+        row["data_mode"] = "EOD_FALLBACK" if eod_fallback_used else "NATIVE_TF"
+        results.append(row)
     return results
+
+
+@router.get("/screener/strategies")
+async def list_scanner_strategies() -> list[dict[str, Any]]:
+    """Return available Swing/Positional scanner strategies from SCANNER_CATALOG."""
+    return [
+        {
+            "key": m.key,
+            "label": m.label,
+            "description": m.description,
+            "default_style": m.default_style,
+            "eod_compatible": m.eod_compatible,
+        }
+        for m in SCANNER_CATALOG
+    ]
+
+
+@router.get("/screener/universe")
+async def list_screener_universe(
+    exchange: Literal["NSE", "BSE"] = "NSE",
+    segment: Literal["CASH", "FNO"] = "FNO",
+    interval: Literal["1D", "1H", "15m"] = "1D",
+    limit: int = 500,
+) -> dict[str, Any]:
+    """List populated Parquet lake symbols for one-click universe scanning."""
+    sample_dir = parquet_path(exchange, segment, interval, "_PLACEHOLDER_").parent
+    if not sample_dir.is_dir():
+        return {
+            "exchange": exchange,
+            "segment": segment,
+            "interval": interval,
+            "count": 0,
+            "symbols": [],
+        }
+    safe_limit = max(1, min(limit, 4000))
+    symbols = sorted(p.stem for p in sample_dir.glob("*.parquet"))
+    return {
+        "exchange": exchange,
+        "segment": segment,
+        "interval": interval,
+        "total_available": len(symbols),
+        "count": min(len(symbols), safe_limit),
+        "symbols": symbols[:safe_limit],
+    }
 
 
 @router.post("/screener/scan")
 async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
-    """Run Sahil 5-Param scan across requested symbols & return results."""
+    """Run ranked multi-strategy Swing/Positional scan across requested symbols."""
+    if payload.strategy_key not in VALID_SCANNER_KEYS:
+        valid = sorted(VALID_SCANNER_KEYS)
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown strategy_key {payload.strategy_key!r}. Valid: {valid}",
+        )
     all_rows: list[dict[str, Any]] = []
     for sym in payload.symbols:
         rows = await asyncio.to_thread(
             _scan_symbol_sync,
             exchange=payload.exchange,
             segment=payload.segment,
-            symbol=sym,
+            symbol=sym.strip().upper(),
+            strategy_key=payload.strategy_key,
             style=payload.style_profile,
             directions=list(payload.directions),
         )
         all_rows.extend(rows)
-    return {"count": len(all_rows), "signals": all_rows}
+
+    ranked = rank_scanner_rows(all_rows)
+    persisted_count = 0
+    if payload.persist and ranked:
+        to_save = [r for r in ranked if r.get("status") != "REJECTED"][:100]
+        if to_save:
+            now_utc = datetime.now(UTC)
+            async with write_session() as session:
+                for r in to_save:
+                    bar_ts = (
+                        datetime.fromisoformat(str(r["bar_close_time_utc"]))
+                        if r.get("bar_close_time_utc")
+                        else now_utc
+                    )
+                    session.add(
+                        ScreenerSignal(
+                            detected_at_utc=now_utc,
+                            bar_close_time_utc=bar_ts,
+                            symbol=str(r["symbol"]),
+                            segment=str(r["segment"]),
+                            strategy_key=str(r["strategy_key"]),
+                            style_profile=str(r["style_profile"]),
+                            direction=str(r["direction"]),
+                            bar_state=str(r["bar_state"]),
+                            tf_score=int(r.get("tf_score") or 0),
+                            adx_14=r.get("adx_14"),
+                            plus_di=None,
+                            minus_di=None,
+                            rsi_5=r.get("rsi_5"),
+                            atr_value=r.get("atr_value"),
+                            obv_status=str(r.get("obv_status") or ""),
+                            price_action_tag=str(r.get("price_action_tag") or ""),
+                            status=str(r["status"]),
+                            entry_price=r.get("entry_price"),
+                            stop_loss=r.get("stop_loss"),
+                            lot1_target=r.get("lot1_target"),
+                        )
+                    )
+                    persisted_count += 1
+
+    return {
+        "count": len(ranked),
+        "strategy_key": payload.strategy_key,
+        "persisted_count": persisted_count,
+        "signals": ranked,
+    }
+
+
+@router.post("/screener/sync-bhavcopy")
+async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
+    """Incremental daily NSE UDiFF Bhavcopy EOD update (zero broker auth needed)."""
+    end_dt = date.today()
+    start_dt = end_dt - timedelta(days=payload.days_back)
+    segments: tuple[Literal["CM", "FO"], ...] = (
+        ("CM", "FO") if payload.segment == "BOTH" else (payload.segment,)
+    )
+    symbols_filter = (
+        {s.strip().upper() for s in payload.symbols if s.strip()}
+        if payload.symbols
+        else None
+    )
+    client = NSEBhavcopyClient(delay_sec=0.4)
+    report = await client.sync_date_range(
+        start_date=start_dt,
+        end_date=end_dt,
+        segments=segments,
+        symbols_filter=symbols_filter,
+        rebuild_htf=payload.rebuild_htf,
+    )
+    return {
+        "status": "ok",
+        "start_date": start_dt.isoformat(),
+        "end_date": end_dt.isoformat(),
+        "dates_attempted": report.dates_attempted,
+        "dates_skipped_checkpoint": report.dates_skipped_checkpoint,
+        "dates_holiday_or_404": report.dates_holiday_or_404,
+        "dates_failed": report.dates_failed,
+        "rows_written_cm": report.rows_written_cm,
+        "rows_written_fo": report.rows_written_fo,
+    }
 
 
 def _effective_lookback_days(interval: str, requested_days: int) -> int:

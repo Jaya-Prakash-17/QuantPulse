@@ -258,6 +258,7 @@ def run_benchmark(
                     exchange="NSE",
                     segment="FNO",
                     symbol=sym,
+                    strategy_key="sahil_5param",
                     style=StyleProfile.SWING_CORE,
                     directions=["LONG", "SHORT"],
                 )

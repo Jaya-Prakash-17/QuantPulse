@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.17] - 2026-12-22
+### Added
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged Failover Phase 3 & 4 implementation (pluggable 5-strategy Swing/Positional scanner registry in `swing_scanners.py`, `/screener/{strategies,universe,sync-bhavcopy}` endpoints, graceful `EOD_FALLBACK` + ranked persistence on `/screener/scan`, Screener UI controls, `&` ticker support, and `130/130` pytest + `5/5` Vitest verification).
+
 ## [2.0.16] - 2026-12-22
 ### Added
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged Phase 1 & 2 market-data failover implementation (`BaseMarketDataProvider`, expanded Parquet `_ALLOWED_SOURCES`, dual Legacy/UDiFF `NSEBhavcopyClient`, resumable 5-year backfill CLI, and `UNADJUSTED_SPLIT_CHECK` corporate-action warning detector).

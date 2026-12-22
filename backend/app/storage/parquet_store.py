@@ -23,8 +23,8 @@ from backend.app.core.config import REPO_ROOT, settings
 
 logger = logging.getLogger(__name__)
 
-# SEC-003: Strict path-component validation (no traversal, colons, or slashes)
-_SAFE_PART_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# SEC-003: Strict path-component validation (allows '&' for NSE tickers like M&M, GET&D)
+_SAFE_PART_RE = re.compile(r"^[A-Za-z0-9._&-]{1,64}$")
 _ALLOWED_SOURCES = frozenset(
     {
         "GROWW_HIST",
