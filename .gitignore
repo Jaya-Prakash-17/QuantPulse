@@ -23,7 +23,7 @@ frontend/node_modules/
 frontend/dist/
 
 # Local runtime data lake, SQLite DB, exports, locks & logs (ARCH-003..005, SEC-005, SEC-007)
-data/
+/data/
 logs/
 *.parquet
 *.parquet.tmp
@@ -31,6 +31,7 @@ logs/
 *.db-wal
 *.db-shm
 *.lock
+!requirements.lock
 
 # OS & editor artifacts
 .DS_Store

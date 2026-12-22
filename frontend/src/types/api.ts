@@ -54,6 +54,15 @@ export interface SystemHealthResponse {
     has_valid_daily_token: boolean;
     has_telegram_bot_token: boolean;
   };
+  corporate_actions_count?: number;
+  split_suspect_symbols?: string[];
+  recent_sync_events?: Array<{
+    id: number;
+    event_time_utc: string;
+    symbol: string;
+    event_type: string;
+    details_json: string;
+  }>;
 }
 
 export interface CredentialsSaveResponse {

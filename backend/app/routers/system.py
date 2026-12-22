@@ -19,6 +19,10 @@ from backend.app.storage.storage_guard import (
     get_data_dir_size_bytes,
     get_free_disk_bytes,
 )
+from backend.data.corporate_actions import (
+    open_sqlite_conn,
+    resolve_db_path,
+)
 
 router = APIRouter(prefix="/api/v1/system", tags=["system"])
 
@@ -57,15 +61,80 @@ async def get_session_bootstrap(request: Request) -> dict[str, str]:
     }
 
 
+def _load_sync_ledger_telemetry() -> dict[str, Any]:
+    db_file = resolve_db_path()
+    if not db_file.is_file():
+        return {
+            "corporate_actions_count": 0,
+            "split_suspect_symbols": [],
+            "recent_sync_events": [],
+        }
+    try:
+        with open_sqlite_conn(db_file) as conn:
+            tables = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            ca_count = (
+                int(conn.execute("SELECT COUNT(*) FROM corporate_actions").fetchone()[0])
+                if "corporate_actions" in tables
+                else 0
+            )
+            suspects = (
+                [
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT symbol FROM symbol_health "
+                        "WHERE status = 'SPLIT_SUSPECT' ORDER BY symbol"
+                    ).fetchall()
+                ]
+                if "symbol_health" in tables
+                else []
+            )
+            events = (
+                [
+                    {
+                        "id": int(r["id"]),
+                        "event_time_utc": str(r["event_time_utc"]),
+                        "symbol": str(r["symbol"]),
+                        "event_type": str(r["event_type"]),
+                        "details_json": str(r["details_json"]),
+                    }
+                    for r in conn.execute(
+                        "SELECT id, event_time_utc, symbol, event_type, details_json "
+                        "FROM sync_events "
+                        "WHERE event_type IN ('AUTO_HEALED_SPLIT', 'SPLIT_SUSPECT') "
+                        "ORDER BY id DESC LIMIT 10"
+                    ).fetchall()
+                ]
+                if "sync_events" in tables
+                else []
+            )
+            return {
+                "corporate_actions_count": ca_count,
+                "split_suspect_symbols": suspects,
+                "recent_sync_events": events,
+            }
+    except Exception:
+        return {
+            "corporate_actions_count": 0,
+            "split_suspect_symbols": [],
+            "recent_sync_events": [],
+        }
+
+
 @router.get("/health")
 async def get_system_health(request: Request) -> dict[str, Any]:
     """Return RSS RAM, DuckDB caps, data/ storage, WS status & dropped ticks (ARCH-005)."""
     runtime = _get_runtime(request)
     proc = psutil.Process(os.getpid())
     rss_mb = round(proc.memory_info().rss / (1024 * 1024), 2)
-    data_bytes, free_bytes = await asyncio.gather(
+    data_bytes, free_bytes, ledger_telemetry = await asyncio.gather(
         asyncio.to_thread(get_data_dir_size_bytes),
         asyncio.to_thread(get_free_disk_bytes),
+        asyncio.to_thread(_load_sync_ledger_telemetry),
     )
     data_mb = round(data_bytes / (1024 * 1024), 2)
     free_disk_mb = round(free_bytes / (1024 * 1024), 2)
@@ -94,6 +163,7 @@ async def get_system_health(request: Request) -> dict[str, Any]:
         "live_quote_polling_enabled": (
             poller.enabled if poller else settings.feed.live_quote_polling_enabled
         ),
+        **ledger_telemetry,
         **runtime.get_broker_status(),
     }
 

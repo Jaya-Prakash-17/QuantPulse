@@ -369,7 +369,48 @@ export function DataLakeHealthScreen({
                   <span>Auto Roll-Up 1m → 15m after 90 days (ZSTD Parquet)</span>
                   <span className="font-bold text-[#10B981]">ON</span>
                 </div>
+                <div className="flex items-center justify-between rounded border border-[#1F2937] bg-[#0B0F17] p-2.5 text-slate-300">
+                  <span>Corporate Action Ledger &amp; Split Self-Heal</span>
+                  <span className="tabular-mono font-bold text-[#06B6D4]">
+                    {health?.corporate_actions_count ?? 0} actions
+                  </span>
+                </div>
               </div>
+
+              {(health?.split_suspect_symbols?.length || health?.recent_sync_events?.length) ? (
+                <div
+                  className="space-y-1.5 rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5 text-[11px]"
+                  data-testid="self-healing-sync-banner"
+                >
+                  {health?.split_suspect_symbols && health.split_suspect_symbols.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-amber-300">
+                      <span className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#F59E0B]">
+                        SPLIT_SUSPECT QUARANTINE
+                      </span>
+                      <span>{health.split_suspect_symbols.join(", ")}</span>
+                    </div>
+                  )}
+                  {health?.recent_sync_events?.slice(0, 3).map((ev) => (
+                    <div key={ev.id} className="flex items-center justify-between gap-2 text-slate-300">
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            ev.event_type === "AUTO_HEALED_SPLIT"
+                              ? "bg-[#10B981]/20 text-[#10B981]"
+                              : "bg-[#F59E0B]/20 text-[#F59E0B]"
+                          }`}
+                        >
+                          {ev.event_type}
+                        </span>
+                        <strong className="text-slate-100">{ev.symbol}</strong>
+                      </span>
+                      <span className="tabular-mono text-[10px] text-slate-400">
+                        {ev.event_time_utc.slice(0, 16).replace("T", " ")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
 
               <div className="flex items-center justify-between border-t border-[#1F2937] pt-3">
                 <span className="flex items-center gap-2 text-xs text-slate-300">

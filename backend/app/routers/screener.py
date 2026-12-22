@@ -35,6 +35,7 @@ from backend.app.strategy.swing_scanners import (
     evaluate_scanner_strategy,
     rank_scanner_rows,
 )
+from backend.data.corporate_actions import get_split_suspect_symbols
 
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
 
@@ -173,6 +174,7 @@ def _scan_symbol_sync(
     strategy_key: str,
     style: StyleProfile,
     directions: list[str],
+    split_suspect_symbols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
@@ -217,6 +219,15 @@ def _scan_symbol_sync(
     ca_warning = summarize_recent_corporate_action_warning(
         daily_df if daily_df is not None else exec_df
     )
+    is_split_suspect = split_suspect_symbols is not None and symbol in split_suspect_symbols
+    if is_split_suspect and ca_warning is None:
+        ca_warning = {
+            "code": "SPLIT_SUSPECT",
+            "message": (
+                f"{symbol} is quarantined (SPLIT_SUSPECT: >25% overnight gap pending feed "
+                "adjustment). Excluded from MTF Buy/Sell signals."
+            ),
+        }
 
     results: list[dict[str, Any]] = []
     for direction in directions:
@@ -234,6 +245,13 @@ def _scan_symbol_sync(
             daily_df=daily_df,
             ca_warning=ca_warning,
         )
+        if is_split_suspect:
+            row["status"] = "REJECTED"
+            row["rejection_reason"] = "SPLIT_SUSPECT_QUARANTINED"
+            row["is_confirmed_entry"] = False
+            row["entry_price"] = None
+            row["stop_loss"] = None
+            row["lot1_target"] = None
         row["data_mode"] = "EOD_FALLBACK" if eod_fallback_used else "NATIVE_TF"
         results.append(row)
     return results
@@ -292,6 +310,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}. Valid: {valid}",
         )
+    split_suspects = await asyncio.to_thread(get_split_suspect_symbols)
     all_rows: list[dict[str, Any]] = []
     for sym in payload.symbols:
         rows = await asyncio.to_thread(
@@ -302,6 +321,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             strategy_key=payload.strategy_key,
             style=payload.style_profile,
             directions=list(payload.directions),
+            split_suspect_symbols=split_suspects,
         )
         all_rows.extend(rows)
 

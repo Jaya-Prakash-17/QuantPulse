@@ -6,11 +6,12 @@ Single Responsibility: Table schema definitions only — no business logic.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -287,3 +288,102 @@ class BacktestRun(Base):
     )
     summary_metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     monte_carlo_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# 9. corporate_actions — split/bonus ledger (PK: symbol, ex_date)
+# ---------------------------------------------------------------------------
+class CorporateAction(Base):
+    __tablename__ = "corporate_actions"
+
+    symbol: Mapped[str] = mapped_column(String(50), primary_key=True)
+    ex_date: Mapped[date] = mapped_column(Date(), primary_key=True)
+    action_type: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )  # SPLIT | BONUS | COMBINED | MANUAL_OVERRIDE
+    factor: Mapped[float] = mapped_column(Float, nullable=False)
+    source: Mapped[str] = mapped_column(String(40), nullable=False)
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=_UTC_NOW_SQL,
+    )
+    applied_to_db: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+
+
+# ---------------------------------------------------------------------------
+# 10. backfill_checkpoints — resumable worker state
+# ---------------------------------------------------------------------------
+class BackfillCheckpoint(Base):
+    __tablename__ = "backfill_checkpoints"
+
+    symbol: Mapped[str] = mapped_column(String(50), primary_key=True)
+    segment: Mapped[str] = mapped_column(String(20), primary_key=True, default="FNO")
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="PENDING", server_default=text("'PENDING'")
+    )
+    last_interval: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    provider_used: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    bars_1d: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    bars_1h: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=_UTC_NOW_SQL,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 11. sync_events — self-healing & daily sync audit stream
+# ---------------------------------------------------------------------------
+class SyncEvent(Base):
+    __tablename__ = "sync_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_time_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=_UTC_NOW_SQL,
+    )
+    symbol: Mapped[str] = mapped_column(String(50), nullable=False)
+    event_type: Mapped[str] = mapped_column(
+        String(40), nullable=False
+    )  # AUTO_HEALED_SPLIT | SPLIT_SUSPECT | DAILY_SYNC | SYNC_ERROR
+    details_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default=text("'{}'")
+    )
+    acknowledged: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+
+
+# ---------------------------------------------------------------------------
+# 12. symbol_health — per-symbol screening eligibility & sync health
+# ---------------------------------------------------------------------------
+class SymbolHealth(Base):
+    __tablename__ = "symbol_health"
+
+    symbol: Mapped[str] = mapped_column(String(50), primary_key=True)
+    status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="HEALTHY", server_default=text("'HEALTHY'")
+    )  # HEALTHY | SPLIT_SUSPECT | HEALED | SYNC_ERROR
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    last_bar_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    last_synced_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=_UTC_NOW_SQL,
+    )
+    flagged_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

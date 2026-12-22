@@ -36,6 +36,7 @@ dependencies = [
     # --- HTTP & Broker SDK (DATA-001, DATA-002) ---
     "httpx>=0.28,<0.29",
     "growwapi>=1.5.0,<1.6",
+    "yfinance>=1.9,<2.0",
 
     # --- System Telemetry (ARCH-005, Phase 10) ---
     "psutil>=6.1,<7",
@@ -88,6 +89,8 @@ module = [
     "psutil",
     "growwapi",
     "growwapi.*",
+    "yfinance",
+    "yfinance.*",
 ]
 ignore_missing_imports = true
 
