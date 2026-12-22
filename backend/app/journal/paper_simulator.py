@@ -134,6 +134,7 @@ class PaperTradingSimulator:
 
         snapshot_payload = dict(req.five_param_snapshot or {})
         snapshot_payload["lot1_target"] = req.lot1_target
+        snapshot_payload["lot_size"] = req.lot_size
         snapshot_payload["tick_size"] = req.tick_size
         snapshot_payload["fill_badge"] = SIMULATED_FILLS_BADGE
 

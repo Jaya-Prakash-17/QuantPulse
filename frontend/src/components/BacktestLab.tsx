@@ -9,6 +9,7 @@ import type {
   BacktestRunHistoryItem,
   Direction,
   Exchange,
+  FnoLotSizeResponse,
   Segment,
   StyleProfile,
   TwelveMetricAudit,
@@ -72,6 +73,8 @@ export function BacktestLab({
   const [activeTab, setActiveTab] = useState<BacktestTab>("overview");
   const [symbol, setSymbol] = useState<string>(initialSymbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]);
   const [initialCapitalStr, setInitialCapitalStr] = useState<string>("1000000");
+  const [lotSizeStr, setLotSizeStr] = useState<string>("1");
+  const [lotMeta, setLotMeta] = useState<FnoLotSizeResponse | null>(null);
 
   // April 1, 2026 Cost & Slippage Controls (BT-004 / SRC-06 / UI-006 #3)
   const defaultSttPct = segment === "FNO" ? "0.05" : "0.10";
@@ -95,6 +98,33 @@ export function BacktestLab({
     setSttSellPctStr(segment === "FNO" ? "0.05" : "0.10");
     setIncludeDp(segment === "CASH");
   }, [segment]);
+
+  // Auto-resolve official NSE F&O lot size when symbol or segment changes
+  useEffect(() => {
+    const cleanSym = symbol.trim().toUpperCase();
+    if (segment !== "FNO" || !cleanSym) {
+      setLotSizeStr("1");
+      setLotMeta(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchFnoLotSize(cleanSym, "FNO")
+      .then((info) => {
+        if (!cancelled) {
+          setLotMeta(info);
+          if (info.lot_size > 0) {
+            setLotSizeStr(String(info.lot_size));
+          }
+        }
+      })
+      .catch(() => {
+        // Non-fatal in mocked or offline unit tests
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, symbol, segment]);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,6 +155,7 @@ export function BacktestLab({
     const parsedBrokerage = Math.max(0, Number.parseFloat(brokerageStr || "20"));
     const parsedSlippage = Math.max(0, Number.parseFloat(slippageValStr || "2"));
     const parsedCapital = Math.max(10_000, Number.parseFloat(initialCapitalStr || "1000000"));
+    const parsedLotSize = Math.max(1, Number.parseInt(lotSizeStr || "1", 10) || 1);
     const parsedMcRuns = Math.min(25_000, Math.max(1_000, Number.parseInt(mcRunsStr || "10000", 10)));
     const parsedSeed = Math.max(0, Number.parseInt(randomSeedStr || "42", 10));
 
@@ -137,7 +168,7 @@ export function BacktestLab({
         style_profile: styleProfile,
         initial_capital: parsedCapital,
         tick_size: 0.05,
-        lot_size: 1,
+        lot_size: parsedLotSize,
         directions: directions.length > 0 ? directions : ["LONG", "SHORT"],
         random_seed: parsedSeed,
         mc_runs: parsedMcRuns,
@@ -548,6 +579,13 @@ export function BacktestLab({
                         {String(report.properties.end_date ?? "—")}
                       </dd>
                     </div>
+                    <div className="rounded border border-[#1F2937] bg-[#0B0F17] p-2.5">
+                      <dt className="text-slate-400">Contract Lot Size</dt>
+                      <dd className="mt-0.5 text-slate-100">
+                        {String(report.properties.lot_size ?? 1)} units (
+                        {String(report.properties.lot_size_source ?? "EXPLICIT")})
+                      </dd>
+                    </div>
                   </dl>
                 </div>
               )}
@@ -644,6 +682,30 @@ export function BacktestLab({
                 min="10000"
                 value={initialCapitalStr}
                 onChange={(e) => setInitialCapitalStr(e.target.value)}
+                className="tabular-mono mt-1 w-full rounded border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="bt-lot-size"
+                className="flex items-center justify-between text-[11px] text-slate-400"
+              >
+                <span>F&amp;O Contract Lot Size</span>
+                {segment === "FNO" && (
+                  <span className="tabular-mono text-[10px] text-[#06B6D4]">
+                    {lotMeta?.effective_month ? `NSE ${lotMeta.effective_month}` : "Auto (NSE)"}
+                  </span>
+                )}
+              </label>
+              <input
+                id="bt-lot-size"
+                data-testid="bt-lot-size"
+                type="number"
+                step="1"
+                min="1"
+                value={lotSizeStr}
+                onChange={(e) => setLotSizeStr(e.target.value)}
                 className="tabular-mono mt-1 w-full rounded border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
               />
             </div>

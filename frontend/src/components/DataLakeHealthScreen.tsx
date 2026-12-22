@@ -25,6 +25,7 @@ export function DataLakeHealthScreen({
   const [capSliderGb, setCapSliderGb] = useState<number>(2.0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isConnectingGroww, setIsConnectingGroww] = useState<boolean>(false);
+  const [isSyncingLots, setIsSyncingLots] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -142,6 +143,25 @@ export function DataLakeHealthScreen({
       setStatusMsg(`Alert service test executed (${res.sent_count} channel(s) dispatched).`);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Alert test failed");
+    }
+  }
+
+  async function handleSyncNseLots() {
+    setError(null);
+    setStatusMsg(null);
+    setIsSyncingLots(true);
+    try {
+      const res = await api.syncFnoLotSizes();
+      const latestHealth = await api.fetchHealth();
+      setHealth(latestHealth);
+      onHealthUpdate?.(latestHealth);
+      setStatusMsg(
+        `Synced ${res.symbols_synced} official NSE F&O lot sizes (${res.effective_month ?? "active"} • ${res.source}).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "NSE F&O lot sync failed");
+    } finally {
+      setIsSyncingLots(false);
     }
   }
 
@@ -374,6 +394,23 @@ export function DataLakeHealthScreen({
                   <span className="tabular-mono font-bold text-[#06B6D4]">
                     {health?.corporate_actions_count ?? 0} actions
                   </span>
+                </div>
+                <div className="flex items-center justify-between rounded border border-[#1F2937] bg-[#0B0F17] p-2.5 text-slate-300">
+                  <span>
+                    Official NSE F&amp;O Lots{" "}
+                    <strong className="tabular-mono text-[#10B981]">
+                      ({health?.fno_lot_sizes_count ?? 0})
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="sync-nse-lots-btn"
+                    onClick={handleSyncNseLots}
+                    disabled={isSyncingLots}
+                    className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
+                  >
+                    {isSyncingLots ? "Syncing…" : "Sync NSE Lots"}
+                  </button>
                 </div>
               </div>
 

@@ -14,6 +14,7 @@ from backend.app.models.tables import RiskAuditLog
 from backend.app.risk.circuit_breaker import RiskEngineService
 from backend.app.risk.matrix import RISK_MATRIX_13_TIERS
 from backend.app.risk.sizer import calculate_position_size
+from backend.data.fno_lots import resolve_contract_lot_size
 
 router = APIRouter(prefix="/api/v1/risk", tags=["risk"])
 
@@ -22,9 +23,10 @@ class SizePreviewRequest(BaseModel):
     strategy_key: str = Field(default="sahil_5param", pattern=r"^[a-z0-9_]{1,50}$")
     style_profile: str = Field(default="swing_core", pattern=r"^[a-z0-9_]{1,30}$")
     segment: Literal["CASH", "FNO"] = "CASH"
+    symbol: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._&-]{1,50}$")
     entry_price: float = Field(gt=0.0)
     stop_loss: float = Field(gt=0.0)
-    lot_size: int = Field(default=1, ge=1)
+    lot_size: int | None = Field(default=None, ge=1)
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     open_positions_count: int = Field(default=0, ge=0)
 
@@ -87,6 +89,11 @@ async def preview_position_size(payload: SizePreviewRequest) -> dict[str, Any]:
         style_profile=payload.style_profile,
         total_capital=payload.total_capital,
     )
+    resolved_lot, lot_src, lot_meta = resolve_contract_lot_size(
+        symbol=payload.symbol,
+        segment=payload.segment,
+        explicit_lot_size=payload.lot_size,
+    )
     sized = calculate_position_size(
         segment=payload.segment,
         total_capital=snap.total_capital,
@@ -94,11 +101,15 @@ async def preview_position_size(payload: SizePreviewRequest) -> dict[str, Any]:
         size_multiplier=snap.size_multiplier,
         entry_price=payload.entry_price,
         stop_loss=payload.stop_loss,
-        lot_size=payload.lot_size,
+        lot_size=resolved_lot,
         open_positions_count=payload.open_positions_count,
         circuit_state=snap.circuit_state.value,
     )
-    return asdict(sized)
+    out = asdict(sized)
+    out["lot_size"] = resolved_lot
+    out["lot_size_source"] = lot_src
+    out["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
+    return out
 
 
 @router.post("/unlock-capa")

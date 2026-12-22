@@ -10,12 +10,14 @@ SRP & DIP (AGENT-013):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime, time as dt_time, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -28,7 +30,12 @@ from backend.app.brokers.groww_adapter import GrowwBrokerAdapter
 from backend.app.core.config import REPO_ROOT, settings
 from backend.app.core.credentials import CredentialService
 from backend.app.storage.csv_importer import resample_1d_to_htf
-from backend.app.storage.parquet_store import CANDLE_SCHEMA, parquet_path, read_candles, write_candles
+from backend.app.storage.parquet_store import (
+    CANDLE_SCHEMA,
+    parquet_path,
+    read_candles,
+    write_candles,
+)
 from backend.data.corporate_actions import (
     INDEX_YFINANCE_MAP,
     CorporateActionRecord,
@@ -49,10 +56,8 @@ NSE_CLOSE_IST = dt_time(15, 30)
 # Keep yfinance timezone cache inside repo-root data/ to obey AGENT-001 sandbox
 _YF_CACHE_DIR = REPO_ROOT / settings.storage.data_dir / ".yf_cache"
 _YF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-try:  # pragma: no cover - best-effort global cache path
+with contextlib.suppress(Exception):  # pragma: no cover - best-effort global cache path
     yf.set_tz_cache_location(str(_YF_CACHE_DIR))
-except Exception:
-    pass
 
 
 class MarketDataHistoryFetcher(Protocol):
@@ -164,13 +169,19 @@ class YFinanceHistoryFetcher:
                 time.sleep(backoff)
 
         if last_exc is not None:
-            raise RuntimeError(f"yfinance failed for {symbol} ({interval}): {last_exc}") from last_exc
+            raise RuntimeError(
+                f"yfinance failed for {symbol} ({interval}): {last_exc}"
+            ) from last_exc
 
         if raw is None or raw.empty:
             return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
 
         df = raw.reset_index()
-        ts_col = "Datetime" if "Datetime" in df.columns else ("Date" if "Date" in df.columns else df.columns[0])
+        ts_col = (
+            "Datetime"
+            if "Datetime" in df.columns
+            else ("Date" if "Date" in df.columns else df.columns[0])
+        )
 
         rows: list[dict[str, Any]] = []
         now_utc = datetime.now(UTC)
@@ -187,7 +198,9 @@ class YFinanceHistoryFetcher:
                     bar_dt == today_ist and datetime.now(IST).time() >= NSE_CLOSE_IST
                 )
             else:
-                ts_aware = raw_ts.tz_localize(IST) if raw_ts.tzinfo is None else raw_ts.tz_convert(IST)
+                ts_aware = (
+                    raw_ts.tz_localize(IST) if raw_ts.tzinfo is None else raw_ts.tz_convert(IST)
+                )
                 open_utc = ts_aware.to_pydatetime().astimezone(UTC)
                 close_utc = open_utc + timedelta(hours=1)
                 is_closed = close_utc <= now_utc
@@ -432,7 +445,8 @@ def _repair_yahoo_calendar_cutoff_glitches(
                     scaled = (vols * float(ca.factor)).round().astype("Int64")
                     work.loc[: i - 1, "volume"] = scaled
                 logger.info(
-                    "Repaired Yahoo %d-01-01 cutoff glitch for %s (split %s factor=%.3fx, gap=%.3fx)",
+                    "Repaired Yahoo %d-01-01 cutoff glitch for %s "
+                    "(split %s factor=%.3fx, gap=%.3fx)",
                     ca.ex_date.year,
                     symbol,
                     ca.ex_date.isoformat(),
@@ -468,8 +482,16 @@ def heal_single_symbol(
                 if not p_df.empty:
                     return p_df, primary_fetcher.provider_name
             except Exception as exc:
-                logger.debug("Primary %s failed for %s %s: %s", primary_fetcher.provider_name, clean, interval, exc)
-        f_df = fb.fetch_history(symbol=clean, interval=interval, start_date=start_date, end_date=target_end)
+                logger.debug(
+                    "Primary %s failed for %s %s: %s",
+                    primary_fetcher.provider_name,
+                    clean,
+                    interval,
+                    exc,
+                )
+        f_df = fb.fetch_history(
+            symbol=clean, interval=interval, start_date=start_date, end_date=target_end
+        )
         return f_df, fb.provider_name
 
     df_1d, provider_used = _pull("1D")

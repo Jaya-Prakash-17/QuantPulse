@@ -117,7 +117,8 @@ def ensure_ledger_schema(db_path: Path | None = None) -> None:
                 reason TEXT NULL,
                 provider_source TEXT NULL,
                 last_bar_date TEXT NULL,
-                last_synced_at_utc TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                last_synced_at_utc TIMESTAMP NOT NULL
+                    DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
                 flagged_at_utc TIMESTAMP NULL
             );
             """
@@ -441,7 +442,8 @@ def set_symbol_health(
         conn.execute(
             """
             INSERT INTO symbol_health (
-                symbol, status, reason, provider_source, last_bar_date, last_synced_at_utc, flagged_at_utc
+                symbol, status, reason, provider_source, last_bar_date,
+                last_synced_at_utc, flagged_at_utc
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(symbol) DO UPDATE SET
                 status = excluded.status,

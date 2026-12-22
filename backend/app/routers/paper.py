@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -23,12 +24,13 @@ from backend.app.journal.paper_simulator import (
 )
 from backend.app.models.database import AsyncSessionLocal
 from backend.app.models.tables import PaperTrade, RiskAuditLog, RiskState
+from backend.data.fno_lots import resolve_contract_lot_size
 
 router = APIRouter(prefix="/api/v1/paper", tags=["paper"])
 
 
 class StagePaperOrderBody(BaseModel):
-    symbol: str = Field(pattern=r"^[A-Za-z0-9._-]{1,50}$")
+    symbol: str = Field(pattern=r"^[A-Za-z0-9._&-]{1,50}$")
     segment: Literal["CASH", "FNO"] = "CASH"
     strategy_key: str = Field(default="sahil_5param", pattern=r"^[a-z0-9_]{1,50}$")
     style_profile: str = Field(default="swing_core", pattern=r"^[a-z0-9_]{1,30}$")
@@ -37,7 +39,7 @@ class StagePaperOrderBody(BaseModel):
     trigger_price: float = Field(gt=0.0)
     initial_sl: float = Field(gt=0.0)
     lot1_target: float | None = Field(default=None, gt=0.0)
-    lot_size: int = Field(default=1, ge=1)
+    lot_size: int | None = Field(default=None, ge=1)
     tick_size: float = Field(default=0.05, gt=0.0)
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     capa_notes: str | None = Field(default=None, max_length=2000)
@@ -71,6 +73,11 @@ async def list_paper_trades(limit: int = 200) -> dict[str, Any]:
                 "initial_sl": t.initial_sl,
                 "current_sl": t.current_sl,
                 "planned_r_rupees": t.planned_r_rupees,
+                "lot_size": (
+                    json.loads(t.five_param_snapshot_json).get("lot_size", 1)
+                    if t.five_param_snapshot_json
+                    else 1
+                ),
                 "total_qty": t.total_qty,
                 "lot1_qty": t.lot1_qty,
                 "lot2_qty": t.lot2_qty,
@@ -92,6 +99,11 @@ async def list_paper_trades(limit: int = 200) -> dict[str, Any]:
 @router.post("/stage")
 async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
     """Stage a V1 paper order (blocked on QUIT lock, badged SIMULATED FILLS)."""
+    resolved_lot, lot_src, _ = resolve_contract_lot_size(
+        symbol=payload.symbol,
+        segment=payload.segment,
+        explicit_lot_size=payload.lot_size,
+    )
     sim = PaperTradingSimulator()
     try:
         res = await sim.stage_order(
@@ -105,7 +117,7 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
                 trigger_price=payload.trigger_price,
                 initial_sl=payload.initial_sl,
                 lot1_target=payload.lot1_target,
-                lot_size=payload.lot_size,
+                lot_size=resolved_lot,
                 tick_size=payload.tick_size,
                 capa_notes=payload.capa_notes,
             ),
@@ -115,7 +127,10 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return asdict(res)
+    out = asdict(res)
+    out["lot_size"] = resolved_lot
+    out["lot_size_source"] = lot_src
+    return out
 
 
 @router.post("/trades/{trade_id}/close")

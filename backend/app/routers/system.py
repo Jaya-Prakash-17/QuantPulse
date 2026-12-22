@@ -62,13 +62,15 @@ async def get_session_bootstrap(request: Request) -> dict[str, str]:
 
 
 def _load_sync_ledger_telemetry() -> dict[str, Any]:
+    empty = {
+        "corporate_actions_count": 0,
+        "fno_lot_sizes_count": 0,
+        "split_suspect_symbols": [],
+        "recent_sync_events": [],
+    }
     db_file = resolve_db_path()
     if not db_file.is_file():
-        return {
-            "corporate_actions_count": 0,
-            "split_suspect_symbols": [],
-            "recent_sync_events": [],
-        }
+        return empty
     try:
         with open_sqlite_conn(db_file) as conn:
             tables = {
@@ -80,6 +82,11 @@ def _load_sync_ledger_telemetry() -> dict[str, Any]:
             ca_count = (
                 int(conn.execute("SELECT COUNT(*) FROM corporate_actions").fetchone()[0])
                 if "corporate_actions" in tables
+                else 0
+            )
+            fno_lots_count = (
+                int(conn.execute("SELECT COUNT(*) FROM fno_lot_sizes").fetchone()[0])
+                if "fno_lot_sizes" in tables
                 else 0
             )
             suspects = (
@@ -114,15 +121,12 @@ def _load_sync_ledger_telemetry() -> dict[str, Any]:
             )
             return {
                 "corporate_actions_count": ca_count,
+                "fno_lot_sizes_count": fno_lots_count,
                 "split_suspect_symbols": suspects,
                 "recent_sync_events": events,
             }
     except Exception:
-        return {
-            "corporate_actions_count": 0,
-            "split_suspect_symbols": [],
-            "recent_sync_events": [],
-        }
+        return empty
 
 
 @router.get("/health")

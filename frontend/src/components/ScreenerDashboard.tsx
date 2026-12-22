@@ -619,6 +619,15 @@ export function ScreenerDashboard({
                           <div className="text-[10px] font-normal text-slate-400">
                             {row.segment} • {row.bar_state}
                             {row.data_mode === "EOD_FALLBACK" ? " • EOD" : ""}
+                            {row.segment === "FNO" && row.lot_size && row.lot_size > 1
+                              ? ` • Lot ${row.lot_size}`
+                              : ""}
+                            {row.segment === "FNO" &&
+                            row.next_lot_size &&
+                            row.lot_size &&
+                            row.next_lot_size !== row.lot_size
+                              ? ` (Next ${row.next_lot_size})`
+                              : ""}
                           </div>
                         </td>
                         <td className="py-2.5 pr-3">
@@ -733,6 +742,8 @@ export function ScreenerDashboard({
           entryPrice={selectedRow?.entry_price ?? null}
           stopLoss={selectedRow?.stop_loss ?? null}
           lot1Target={selectedRow?.lot1_target ?? null}
+          lotSize={selectedRow?.lot_size ?? null}
+          nextLotSize={selectedRow?.next_lot_size ?? null}
           barState={selectedRow?.bar_state ?? "CONFIRMED"}
           isFeedStale={isFeedStale}
           circuitState={circuitState}

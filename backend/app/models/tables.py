@@ -387,3 +387,29 @@ class SymbolHealth(Base):
         server_default=_UTC_NOW_SQL,
     )
     flagged_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# 13. fno_lot_sizes — official NSE F&O market lots (fo_mktlots.csv)
+# ---------------------------------------------------------------------------
+class FnoLotSize(Base):
+    __tablename__ = "fno_lot_sizes"
+
+    symbol: Mapped[str] = mapped_column(String(50), primary_key=True)
+    underlying: Mapped[str] = mapped_column(String(120), nullable=False)
+    lot_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    next_lot_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    far_lot_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    effective_month: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    monthly_lots_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default=text("'{}'")
+    )
+    source: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="NSE_FO_MKTLOTS_CSV"
+    )
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=_UTC_NOW_SQL,
+    )

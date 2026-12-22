@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.19] - 2026-12-22
+### Added
+- **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Documented SQLite `fno_lot_sizes` (`0003_fno_lot_sizes`), official NSE `fo_mktlots.csv` ingestion (`backend/data/fno_lots.py`, `224` contracts), automatic F&O lot-size resolution in Risk/Paper/Backtest endpoints, and F&O P&L/Lot-Size UI synchronization.
+
 ## [2.0.18] - 2026-12-22
 ### Added
 - **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Documented SQLite `corporate_actions`, `backfill_checkpoints`, `sync_events`, and `symbol_health` schema extensions (`0002_corporate_actions_and_sync`), user-approved `yfinance==1.9.0` fallback standard (`auto_adjust=False`), `NSE/FNO` & `NSE/CASH` synchronized `2020-01-01 -> present` dataset (`292.39 MB`), 3-layer self-healing `daily_sync.py` quarantine rules, and observed `audit_db_consistency.py` results.

@@ -55,6 +55,7 @@ export interface SystemHealthResponse {
     has_telegram_bot_token: boolean;
   };
   corporate_actions_count?: number;
+  fno_lot_sizes_count?: number;
   split_suspect_symbols?: string[];
   recent_sync_events?: Array<{
     id: number;
@@ -170,6 +171,25 @@ export interface ScreenerUniverseResponse {
   symbols: string[];
 }
 
+export interface FnoLotSizeResponse {
+  symbol: string;
+  segment: Segment;
+  lot_size: number;
+  next_lot_size: number | null;
+  far_lot_size: number | null;
+  effective_month: string | null;
+  monthly_lots: Record<string, number>;
+  source: string;
+}
+
+export interface LotSizesSyncResponse {
+  status: string;
+  source: string;
+  symbols_synced: number;
+  effective_month: string | null;
+  sample: Record<string, number>;
+}
+
 export interface BhavcopySyncResponse {
   status: string;
   start_date: string;
@@ -209,6 +229,10 @@ export interface ScreenerSignalRow {
   bar_close_time_utc: string;
   detected_at_utc?: string;
   data_mode?: "NATIVE_TF" | "EOD_FALLBACK" | string;
+  lot_size?: number | null;
+  next_lot_size?: number | null;
+  lot_effective_month?: string | null;
+  lot_size_source?: string | null;
   corporate_action_warning?: CorporateActionWarning | null;
   options_regime_alert?: OptionsRegimeAlertPayload | null;
 }

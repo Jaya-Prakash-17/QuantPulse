@@ -13,7 +13,9 @@ import type {
   CsvImportResponse,
   Direction,
   Exchange,
+  FnoLotSizeResponse,
   GrowwConnectResponse,
+  LotSizesSyncResponse,
   PaperTradesListResponse,
   PaperTradeUpdateResponse,
   PositionSizePreviewResponse,
@@ -174,6 +176,17 @@ export class QuantPulseApiClient {
     );
   }
 
+  async fetchFnoLotSize(symbol: string, segment: Segment = "FNO"): Promise<FnoLotSizeResponse> {
+    return this.requestJson<FnoLotSizeResponse>(
+      "GET",
+      `/api/v1/screener/lot-sizes/${encodeURIComponent(symbol)}?segment=${encodeURIComponent(segment)}`,
+    );
+  }
+
+  async syncFnoLotSizes(): Promise<LotSizesSyncResponse> {
+    return this.requestJson<LotSizesSyncResponse>("POST", "/api/v1/screener/sync-lot-sizes");
+  }
+
   async fetchChartSeries(params: {
     exchange: Exchange;
     segment: Segment;
@@ -218,6 +231,7 @@ export class QuantPulseApiClient {
     strategy_key: string;
     style_profile: StyleProfile | string;
     segment: Segment;
+    symbol?: string;
     entry_price: number;
     stop_loss: number;
     lot_size: number;

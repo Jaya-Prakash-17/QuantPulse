@@ -25,6 +25,7 @@ from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.storage.parquet_store import read_candles
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
+from backend.data.fno_lots import resolve_contract_lot_size
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["backtest"])
 
@@ -39,14 +40,14 @@ class CostOverrideSchema(BaseModel):
 
 
 class BacktestRunRequest(BaseModel):
-    symbol: str = Field(pattern=r"^[A-Za-z0-9._-]{1,50}$")
+    symbol: str = Field(pattern=r"^[A-Za-z0-9._&-]{1,50}$")
     exchange: Literal["NSE", "BSE"] = "NSE"
     segment: Literal["CASH", "FNO"] = "CASH"
     strategy_key: str = Field(default="sahil_5param", pattern=r"^[a-z0-9_]{1,50}$")
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     initial_capital: float = Field(default=1_000_000.0, gt=0.0)
     tick_size: float = Field(default=0.05, gt=0.0)
-    lot_size: int = Field(default=1, ge=1)
+    lot_size: int | None = Field(default=None, ge=1)
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     random_seed: int = Field(default=42, ge=0)
     mc_runs: int = Field(default=10_000, ge=1_000, le=25_000)
@@ -166,6 +167,13 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         else None
     )
 
+    resolved_lot, lot_src, lot_meta = await asyncio.to_thread(
+        resolve_contract_lot_size,
+        symbol=payload.symbol,
+        segment=payload.segment,
+        explicit_lot_size=payload.lot_size,
+    )
+
     loop = asyncio.get_running_loop()
     try:
         with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
@@ -181,7 +189,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 exec_df=exec_df,
                 initial_capital=payload.initial_capital,
                 tick_size=payload.tick_size,
-                lot_size=payload.lot_size,
+                lot_size=resolved_lot,
                 directions=tuple(payload.directions),
                 random_seed=payload.random_seed,
                 mc_runs=payload.mc_runs,
@@ -193,6 +201,8 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     serialized = _serialize_report(report)
+    serialized["properties"]["lot_size_source"] = lot_src
+    serialized["properties"]["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
 
     async with write_session() as session:
         session.add(

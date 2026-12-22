@@ -8,6 +8,7 @@ import { formatInr } from "../constants/styles";
 import type {
   CircuitState,
   Direction,
+  FnoLotSizeResponse,
   OrderType,
   PaperTradeUpdateResponse,
   PositionSizePreviewResponse,
@@ -24,6 +25,8 @@ interface PaperTradeTicketProps {
   entryPrice: number | null;
   stopLoss: number | null;
   lot1Target: number | null;
+  lotSize?: number | null;
+  nextLotSize?: number | null;
   barState: string;
   isFeedStale: boolean;
   circuitState: CircuitState | null;
@@ -41,6 +44,8 @@ export function PaperTradeTicket({
   entryPrice,
   stopLoss,
   lot1Target,
+  lotSize,
+  nextLotSize,
   barState,
   isFeedStale,
   circuitState,
@@ -60,7 +65,10 @@ export function PaperTradeTicket({
   const [targetStr, setTargetStr] = useState<string>(
     lot1Target ? lot1Target.toFixed(2) : "",
   );
-  const [lotSizeStr, setLotSizeStr] = useState<string>("1");
+  const [lotSizeStr, setLotSizeStr] = useState<string>(
+    segment === "FNO" && lotSize && lotSize > 0 ? String(lotSize) : "1",
+  );
+  const [lotMeta, setLotMeta] = useState<FnoLotSizeResponse | null>(null);
   const [capitalStr, setCapitalStr] = useState<string>("1000000");
 
   const [sizePreview, setSizePreview] = useState<PositionSizePreviewResponse | null>(null);
@@ -84,6 +92,35 @@ export function PaperTradeTicket({
     setReceipt(null);
     setSubmitError(null);
   }, [symbol, direction, entryPrice, stopLoss, lot1Target]);
+
+  // Sync official NSE F&O lot size when symbol or segment changes
+  useEffect(() => {
+    if (segment !== "FNO" || !symbol) {
+      setLotSizeStr("1");
+      setLotMeta(null);
+      return;
+    }
+    if (lotSize && lotSize > 0) {
+      setLotSizeStr(String(lotSize));
+    }
+    let cancelled = false;
+    api
+      .fetchFnoLotSize(symbol, "FNO")
+      .then((info) => {
+        if (!cancelled) {
+          setLotMeta(info);
+          if (info.lot_size > 0) {
+            setLotSizeStr(String(info.lot_size));
+          }
+        }
+      })
+      .catch(() => {
+        // Keep passed/existing lot size cleanly when offline/mocked
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, symbol, segment, lotSize]);
 
   const parsedEntry = Number.parseFloat(triggerPriceStr);
   const parsedSl = Number.parseFloat(stopLossStr);
@@ -115,6 +152,7 @@ export function PaperTradeTicket({
         strategy_key: "sahil_5param",
         style_profile: styleProfile,
         segment,
+        symbol: symbol || undefined,
         entry_price: parsedEntry,
         stop_loss: parsedSl,
         lot_size: parsedLotSize,
@@ -138,7 +176,7 @@ export function PaperTradeTicket({
     return () => {
       cancelled = true;
     };
-  }, [api, segment, styleProfile, parsedEntry, parsedSl, parsedLotSize, parsedCapital]);
+  }, [api, segment, symbol, styleProfile, parsedEntry, parsedSl, parsedLotSize, parsedCapital]);
 
   const isQuitLocked = circuitState === "QUIT";
   const isProvisionalBlocked = barState === "PROVISIONAL" && isFeedStale;
@@ -288,8 +326,17 @@ export function PaperTradeTicket({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label htmlFor="ticket-lot-size" className="block text-[11px] font-medium text-slate-400">
-                Contract Lot Size
+              <label htmlFor="ticket-lot-size" className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+                <span>Contract Lot Size</span>
+                {segment === "FNO" && (
+                  <span className="tabular-mono text-[10px] text-[#06B6D4]">
+                    {lotMeta?.effective_month ? `NSE ${lotMeta.effective_month}` : "F&O Lot"}
+                    {(lotMeta?.next_lot_size ?? nextLotSize) &&
+                    (lotMeta?.next_lot_size ?? nextLotSize) !== parsedLotSize
+                      ? ` → Next ${lotMeta?.next_lot_size ?? nextLotSize}`
+                      : ""}
+                  </span>
+                )}
               </label>
               <input
                 id="ticket-lot-size"

@@ -49,6 +49,7 @@ from backend.data.corporate_actions import (  # noqa: E402
     set_symbol_health,
     upsert_corporate_actions,
 )
+from backend.data.fno_lots import sync_official_nse_lot_sizes  # noqa: E402
 from backend.data.heal_engine import (  # noqa: E402
     GrowwHistoryFetcher,
     MarketDataHistoryFetcher,
@@ -298,6 +299,11 @@ def run_daily_sync_batch(
 ) -> dict[str, Any]:
     """Run incremental self-healing sync across target symbols (max 4 workers)."""
     ensure_ledger_schema(db_path)
+    try:
+        lot_sync = sync_official_nse_lot_sizes(db_path=db_path)
+        logger.info("Synced official NSE F&O lot sizes: %s", lot_sync["symbols_synced"])
+    except Exception as exc:
+        logger.warning("Skipping NSE fo_mktlots.csv sync (offline/transient): %s", exc)
     targets = symbols or resolve_active_fno_universe(db_path=db_path)
     workers = max(1, min(max_workers, 4))
     counts: dict[str, int] = {

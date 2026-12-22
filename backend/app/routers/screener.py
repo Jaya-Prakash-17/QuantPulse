@@ -36,6 +36,11 @@ from backend.app.strategy.swing_scanners import (
     rank_scanner_rows,
 )
 from backend.data.corporate_actions import get_split_suspect_symbols
+from backend.data.fno_lots import (
+    get_fno_lot_map,
+    resolve_contract_lot_size,
+    sync_official_nse_lot_sizes,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
 
@@ -301,6 +306,55 @@ async def list_screener_universe(
     }
 
 
+@router.get("/screener/lot-sizes")
+async def list_fno_lot_sizes(symbols: str | None = None) -> dict[str, Any]:
+    """Return official NSE F&O market lots stored in SQLite `fno_lot_sizes`."""
+    sym_list = (
+        [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+    )
+    lot_map = await asyncio.to_thread(get_fno_lot_map, symbols=sym_list)
+    items = list(lot_map.values())
+    eff_month = items[0]["effective_month"] if items else None
+    return {"count": len(items), "effective_month": eff_month, "items": items}
+
+
+@router.get("/screener/lot-sizes/{symbol}")
+async def get_symbol_lot_size(
+    symbol: str,
+    segment: Literal["CASH", "FNO"] = "FNO",
+) -> dict[str, Any]:
+    """Resolve official NSE contract lot size for a single symbol & segment."""
+    if not symbol or ".." in symbol or "/" in symbol or "\\" in symbol:
+        raise HTTPException(status_code=422, detail="Invalid symbol.")
+    lot, src, meta = await asyncio.to_thread(
+        resolve_contract_lot_size,
+        symbol=symbol.strip().upper(),
+        segment=segment,
+    )
+    return {
+        "symbol": symbol.strip().upper(),
+        "segment": segment,
+        "lot_size": lot,
+        "next_lot_size": meta["next_lot_size"] if meta else None,
+        "far_lot_size": meta["far_lot_size"] if meta else None,
+        "effective_month": meta["effective_month"] if meta else None,
+        "monthly_lots": meta["monthly_lots"] if meta else {},
+        "source": src,
+    }
+
+
+@router.post("/screener/sync-lot-sizes")
+async def sync_fno_lot_sizes_endpoint() -> dict[str, Any]:
+    """Download official NSE `fo_mktlots.csv` and update SQLite `fno_lot_sizes`."""
+    try:
+        return await asyncio.to_thread(sync_official_nse_lot_sizes)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed syncing official NSE F&O lot sizes: {exc}",
+        ) from exc
+
+
 @router.post("/screener/scan")
 async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
     """Run ranked multi-strategy Swing/Positional scan across requested symbols."""
@@ -310,19 +364,40 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}. Valid: {valid}",
         )
-    split_suspects = await asyncio.to_thread(get_split_suspect_symbols)
+    clean_syms = [s.strip().upper() for s in payload.symbols if s.strip()]
+    split_suspects, lot_map = await asyncio.gather(
+        asyncio.to_thread(get_split_suspect_symbols),
+        asyncio.to_thread(
+            get_fno_lot_map,
+            symbols=clean_syms if clean_syms else None,
+        )
+        if payload.segment == "FNO"
+        else asyncio.sleep(0, result={}),
+    )
     all_rows: list[dict[str, Any]] = []
-    for sym in payload.symbols:
+    for sym in clean_syms:
         rows = await asyncio.to_thread(
             _scan_symbol_sync,
             exchange=payload.exchange,
             segment=payload.segment,
-            symbol=sym.strip().upper(),
+            symbol=sym,
             strategy_key=payload.strategy_key,
             style=payload.style_profile,
             directions=list(payload.directions),
             split_suspect_symbols=split_suspects,
         )
+        lot_meta = lot_map.get(sym) if payload.segment == "FNO" else None
+        for r in rows:
+            if payload.segment == "FNO":
+                r["lot_size"] = int(lot_meta["lot_size"]) if lot_meta else 1
+                r["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
+                r["lot_effective_month"] = lot_meta["effective_month"] if lot_meta else None
+                r["lot_size_source"] = lot_meta["source"] if lot_meta else "DEFAULT_FALLBACK"
+            else:
+                r["lot_size"] = 1
+                r["next_lot_size"] = None
+                r["lot_effective_month"] = None
+                r["lot_size_source"] = "CASH_EQUITY"
         all_rows.extend(rows)
 
     ranked = rank_scanner_rows(all_rows)
