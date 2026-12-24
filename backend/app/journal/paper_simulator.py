@@ -117,6 +117,35 @@ class PaperTradingSimulator:
         if req.direction not in ("LONG", "SHORT"):
             raise ValueError(f"Unsupported direction: {req.direction!r}")
 
+        # P0-1: Enforce direction vs order_type / initial_sl / lot1_target invariants
+        if req.direction == "LONG":
+            if req.order_type not in ("BUY_STOP", "BUY_LIMIT"):
+                raise ValueError(
+                    f"Invalid order_type {req.order_type!r} for LONG; expected BUY_STOP/BUY_LIMIT."
+                )
+            if not (req.initial_sl < req.trigger_price):
+                raise ValueError(
+                    "Invalid LONG order: initial_sl must be strictly below trigger_price."
+                )
+            if req.lot1_target is not None and not (req.lot1_target > req.trigger_price):
+                raise ValueError(
+                    "Invalid LONG order: lot1_target must be strictly above trigger_price."
+                )
+        else:
+            if req.order_type not in ("SELL_STOP", "SELL_LIMIT"):
+                raise ValueError(
+                    f"Invalid order_type {req.order_type!r} for SHORT; "
+                    "expected SELL_STOP/SELL_LIMIT."
+                )
+            if not (req.initial_sl > req.trigger_price):
+                raise ValueError(
+                    "Invalid SHORT order: initial_sl must be strictly above trigger_price."
+                )
+            if req.lot1_target is not None and not (req.lot1_target < req.trigger_price):
+                raise ValueError(
+                    "Invalid SHORT order: lot1_target must be strictly below trigger_price."
+                )
+
         risk_snap = await self._risk_engine.get_or_create_state(
             strategy_key=req.strategy_key,
             style_profile=req.style_profile,

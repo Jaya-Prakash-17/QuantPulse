@@ -1200,6 +1200,7 @@ export function ScreenerDashboard({
         api={api}
         symbol={selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]}
         segment={selectedRow?.segment ?? segment}
+        strategyKey={selectedRow?.strategy_key ?? strategyKey}
         styleProfile={styleProfile}
         direction={ticketDirectionOverride ?? selectedRow?.direction ?? "LONG"}
         entryPrice={selectedRow?.entry_price ?? null}

@@ -86,7 +86,7 @@ export function ChartInspector({
   onSymbolChange,
   onStepSymbol,
 }: ChartInspectorProps) {
-  const { chartFx, fxDrawerOpen, setFxDrawerOpen } = useQuantStore();
+  const { chartFx, fxDrawerOpen, setFxDrawerOpen, strategyKey } = useQuantStore();
   const styleMeta = getStyleMeta(styleProfile);
   const [interval, setInterval] = useState<ChartInterval>(styleMeta.execTf);
   const [pane2Indicator, setPane2Indicator] = useState<"obv" | "adx14">("obv");
@@ -547,6 +547,7 @@ export function ChartInspector({
               api={api}
               symbol={symbol}
               segment={segment}
+              strategyKey={selectedSignal?.strategy_key ?? strategyKey}
               styleProfile={styleProfile}
               direction={effectiveDirection}
               entryPrice={selectedSignal?.entry_price ?? lastCandle?.close ?? null}

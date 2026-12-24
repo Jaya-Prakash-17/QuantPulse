@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.29] - 2026-12-24
+### Fixed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged Deep-Audit Remediation final 10-item pass (`P0-1` direction/SL/target/order_type invariants, `P1-1` `QUIT` exit safety, `P1-2` dynamic `strategyKey` in `PaperTradeTicket`, `P1-3` `YFinanceHistoryFetcher` `15:30 IST` clamp, `P1-4` exclude `EXCLUDED` from `ScreenerSignal`, `P1-5` dynamic `active_cutoff`, `P2-1` `+250` chart indicator warm-up, plus `P2-2`/`P2-3`/`P2-4` from `0418329`; `185/185` pytest, `7/7` vitest, `mypy` 71 files clean, `vite build` 335ms).
+
 ## [2.0.28] - 2026-12-24
 ### Fixed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged Final Micro-Polish (`0.55%` rollover basis default parity, `_last_flushed_close` duplicate-flush guard on post-close stray ticks, and 30s silent-feed `expire_stale_pending_orders()` TTL sweep; `179/179` pytest, `7/7` vitest, `mypy` 71 files clean, `vite build` 323ms).

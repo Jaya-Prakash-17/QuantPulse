@@ -21,17 +21,20 @@ from backend.app.backtest.engine import BacktestEngine
 from backend.app.backtest.monte_carlo import MonteCarloResult
 from backend.app.brokers.base import TickEvent
 from backend.app.core.config import settings
+from backend.app.core.exceptions import RiskCircuitBreakerError
 from backend.app.journal.paper_simulator import PaperOrderStageRequest, PaperTradingSimulator
 from backend.app.models.database import ensure_database_schema
 from backend.app.models.tables import PaperTrade, ScreenerSignal
-from backend.app.risk.circuit_breaker import RiskEngineService
+from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
 from backend.app.routers import paper as paper_router
 from backend.app.routers import screener as screener_router
 from backend.app.services.candle_aggregator import CandleAggregator, align_bar_bounds_utc
+from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.parquet_store import write_candles
 from backend.app.strategy.runner_trail import compute_runner_trail_stop
 from backend.app.strategy.sahil_5param import StrategySignalResult, StyleProfile
 from backend.app.strategy.swing_scanners import _base_row, evaluate_scanner_strategy
+from backend.data import heal_engine as heal_engine_mod
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -572,6 +575,335 @@ async def test_expire_stale_pending_orders_without_ticks(tmp_path: Path) -> None
     assert row.status == "CANCELLED"
     assert "TTL_EXPIRED" in str(row.capa_notes or "")
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_paper_stage_direction_sl_target_order_type_invariants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-1: Direction vs SL / Target / order_type invariants raise ValueError (HTTP 422)."""
+    db_file = tmp_path / "paper_invariants.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(engine)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    risk = RiskEngineService(session_factory=sf)
+    sim = PaperTradingSimulator(session_factory=sf, risk_engine=risk)
+
+    bad_cases = [
+        ("LONG", "BUY_STOP", 100.0, 100.0, 120.0),   # SL == entry
+        ("LONG", "BUY_STOP", 100.0, 105.0, 120.0),   # SL > entry
+        ("LONG", "BUY_STOP", 100.0, 95.0, 99.0),     # inverted target
+        ("LONG", "SELL_STOP", 100.0, 95.0, 120.0),   # mismatched order_type
+        ("SHORT", "SELL_STOP", 100.0, 100.0, 80.0),  # SL == entry
+        ("SHORT", "SELL_STOP", 100.0, 95.0, 80.0),   # SL < entry
+        ("SHORT", "SELL_STOP", 100.0, 105.0, 101.0), # inverted target
+        ("SHORT", "BUY_LIMIT", 100.0, 105.0, 80.0),  # mismatched order_type
+    ]
+    for direction, otype, trig, sl, tgt in bad_cases:
+        with pytest.raises(ValueError):
+            await sim.stage_order(
+                PaperOrderStageRequest(
+                    symbol="INVSYM",
+                    segment="CASH",
+                    strategy_key="sahil_5param",
+                    style_profile="swing_core",
+                    direction=direction,
+                    order_type=otype,
+                    trigger_price=trig,
+                    initial_sl=sl,
+                    lot1_target=tgt,
+                ),
+                total_capital=1_000_000.0,
+            )
+
+    monkeypatch.setattr("backend.app.models.database.AsyncSessionLocal", sf)
+    monkeypatch.setattr(paper_router, "AsyncSessionLocal", sf)
+    monkeypatch.setattr(
+        paper_router,
+        "resolve_contract_lot_size",
+        lambda symbol, segment, explicit_lot_size=None: (1, "MOCK", None),
+    )
+    app = FastAPI()
+    app.include_router(paper_router.router)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/paper/stage",
+            json={
+                "symbol": "INVSYM",
+                "segment": "CASH",
+                "strategy_key": "sahil_5param",
+                "style_profile": "swing_core",
+                "direction": "LONG",
+                "order_type": "SELL_STOP",
+                "trigger_price": 100.0,
+                "initial_sl": 95.0,
+                "lot1_target": 115.0,
+                "total_capital": 1_000_000.0,
+            },
+        )
+    assert resp.status_code == 422
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_close_open_positions_while_quit_active(tmp_path: Path) -> None:
+    """P1-1: Already-open positions close cleanly via tick & manual close under QUIT lock."""
+    db_file = tmp_path / "paper_quit_close.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(engine)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    risk = RiskEngineService(session_factory=sf)
+    sim = PaperTradingSimulator(session_factory=sf, risk_engine=risk)
+
+    # Stage & fill 3 open trades before QUIT triggers
+    staged_ids: list[int] = []
+    for sym in ("Q1", "Q2", "Q3"):
+        u = await sim.stage_order(
+            PaperOrderStageRequest(
+                symbol=sym,
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="swing_core",
+                direction="LONG",
+                order_type="BUY_STOP",
+                trigger_price=100.0,
+                initial_sl=90.0,
+                lot1_target=120.0,
+            ),
+            total_capital=1_000_000.0,
+        )
+        staged_ids.append(u.trade_id)
+        t_fill = int(datetime(2026, 6, 15, 4, 0, tzinfo=UTC).timestamp() * 1000)
+        await sim.process_tick(TickEvent("NSE", "CASH", "1", sym, t_fill, 100.1))
+
+    # Push streak to 51 (1 loss away from QUIT at 52 for 21% tier)
+    for _ in range(51):
+        await risk.record_closed_trade(
+            strategy_key="sahil_5param", style_profile="swing_core", net_pnl=-500.0
+        )
+
+    # Trade 1 stops out -> trips QUIT
+    t_stop1 = int(datetime(2026, 6, 15, 5, 0, tzinfo=UTC).timestamp() * 1000)
+    await sim.process_tick(TickEvent("NSE", "CASH", "1", "Q1", t_stop1, 89.0))
+    snap_q1 = await risk.get_or_create_state(
+        strategy_key="sahil_5param", style_profile="swing_core"
+    )
+    assert snap_q1.circuit_state == CircuitState.QUIT
+    assert snap_q1.size_multiplier == 0.0
+    losses_after_q1 = snap_q1.logged_losses_count
+
+    # Trade 2 stops out via process_tick while QUIT is active -> NO RiskCircuitBreakerError
+    await sim.process_tick(TickEvent("NSE", "CASH", "1", "Q2", t_stop1 + 60_000, 88.0))
+    snap_q2 = await risk.get_or_create_state(
+        strategy_key="sahil_5param", style_profile="swing_core"
+    )
+    assert snap_q2.circuit_state == CircuitState.QUIT
+    assert snap_q2.size_multiplier == 0.0
+    assert snap_q2.logged_losses_count == losses_after_q1 + 1
+
+    # Trade 3 closes manually with a WIN while QUIT is active -> STILL QUIT, 0.0R!
+    await sim.close_trade_manually(trade_id=staged_ids[2], exit_price=115.0)
+    snap_q3 = await risk.get_or_create_state(
+        strategy_key="sahil_5param", style_profile="swing_core"
+    )
+    assert snap_q3.circuit_state == CircuitState.QUIT
+    assert snap_q3.size_multiplier == 0.0
+
+    # New staging MUST still raise RiskCircuitBreakerError
+    with pytest.raises(RiskCircuitBreakerError, match="QUIT"):
+        await sim.stage_order(
+            PaperOrderStageRequest(
+                symbol="BLOCKED",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="swing_core",
+                direction="LONG",
+                order_type="BUY_STOP",
+                trigger_price=100.0,
+                initial_sl=90.0,
+            ),
+            total_capital=1_000_000.0,
+        )
+    await engine.dispose()
+
+
+def test_yfinance_fetcher_clamps_1515_1h_bar_to_1530_ist() -> None:
+    """P1-3: YFinanceHistoryFetcher clamps 15:15 IST 1H bar to 15:30 IST & keeps at 15:35 IST."""
+    ts_1515_ist = datetime(2026, 6, 15, 15, 15, tzinfo=IST)
+    idx = pd.DatetimeIndex([ts_1515_ist], name="Datetime")
+    mock_raw = pd.DataFrame(
+        {
+            "Open": [2900.0],
+            "High": [2910.0],
+            "Low": [2895.0],
+            "Close": [2905.0],
+            "Volume": [100000.0],
+        },
+        index=idx,
+    )
+
+    class _FakeTicker:
+        def __init__(self, _sym: str) -> None:
+            pass
+
+        def history(self, **_kwargs: Any) -> pd.DataFrame:
+            return mock_raw
+
+    class _FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            ref = datetime(2026, 6, 15, 15, 35, tzinfo=IST)
+            return ref.astimezone(tz) if tz is not None else ref.replace(tzinfo=None)
+
+    fetcher = heal_engine_mod.YFinanceHistoryFetcher(
+        ticker_factory=_FakeTicker, max_retries=1, base_delay_sec=0.0
+    )
+    with patch.object(heal_engine_mod, "datetime", _FakeDatetime):
+        df = fetcher.fetch_history(
+            symbol="RELIANCE",
+            interval="1H",
+            start_date=date(2026, 6, 15),
+            end_date=date(2026, 6, 15),
+        )
+    assert len(df) == 1
+    bar_close_ist = pd.Timestamp(df["bar_close_time"].iloc[0]).tz_convert(IST)
+    assert (bar_close_ist.hour, bar_close_ist.minute, bar_close_ist.second) == (15, 30, 0)
+
+
+@pytest.mark.asyncio
+async def test_screener_scan_does_not_persist_excluded_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-4: /api/v1/screener/scan persists SIGNAL_FIRED but never EXCLUDED rows."""
+    db_file = tmp_path / "screener_excl.db"
+    eng = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(eng)
+    sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+    monkeypatch.setattr("backend.app.models.database.AsyncSessionLocal", sf)
+    monkeypatch.setattr(screener_router, "AsyncSessionLocal", sf)
+    monkeypatch.setattr(screener_router, "get_split_suspect_symbols", lambda: set())
+    monkeypatch.setattr(
+        screener_router,
+        "get_fno_lot_map",
+        lambda symbols=None: {},
+    )
+
+    now_iso = datetime(2026, 6, 15, 10, 0, tzinfo=UTC).isoformat()
+
+    def _fake_scan_sync(**kwargs: Any) -> list[dict[str, Any]]:
+        sym = kwargs["symbol"]
+        if sym == "EXCL":
+            return [
+                _base_row(
+                    symbol="EXCL",
+                    segment="CASH",
+                    strategy_key="ema_score_leader",
+                    style=StyleProfile.POSITIONAL,
+                    direction="SHORT",
+                    status="SIGNAL_FIRED",
+                    rejection_reason=None,
+                    tf_score=3,
+                    adx_val=30.0,
+                    rsi_val=45.0,
+                    atr_val=2.0,
+                    obv_status="PASS",
+                    pa_tag="TEST",
+                    entry_px=100.0,
+                    sl_px=None,
+                    target_px=None,
+                    bar_close_iso=now_iso,
+                    is_confirmed=True,
+                    ca_warning=None,
+                )
+            ]
+        return [
+            _base_row(
+                symbol=sym,
+                segment="CASH",
+                strategy_key="ema_score_leader",
+                style=StyleProfile.POSITIONAL,
+                direction="LONG",
+                status="SIGNAL_FIRED",
+                rejection_reason=None,
+                tf_score=3,
+                adx_val=30.0,
+                rsi_val=45.0,
+                atr_val=2.0,
+                obv_status="PASS",
+                pa_tag="TEST",
+                entry_px=100.0,
+                sl_px=95.0,
+                target_px=110.0,
+                bar_close_iso=now_iso,
+                is_confirmed=True,
+                ca_warning=None,
+            )
+        ]
+
+    monkeypatch.setattr(screener_router, "_scan_symbol_sync", _fake_scan_sync)
+    app = FastAPI()
+    app.include_router(screener_router.router)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/screener/scan",
+            json={
+                "exchange": "NSE",
+                "segment": "CASH",
+                "strategy_key": "ema_score_leader",
+                "style_profile": "positional",
+                "symbols": ["EXCL", "GOOD"],
+                "directions": ["LONG"],
+                "persist": True,
+            },
+        )
+    assert resp.status_code == 200
+    assert resp.json()["persisted_count"] == 1
+    async with sf() as session:
+        rows = (await session.execute(select(ScreenerSignal))).scalars().all()
+    assert [r.symbol for r in rows] == ["GOOD"]
+    assert all(r.status != "EXCLUDED" for r in rows)
+    await eng.dispose()
+
+
+def test_resolve_active_fno_universe_dynamic_cutoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-5: active_cutoff=None derives cutoff dynamically (latest_date - 45 days)."""
+    monkeypatch.setattr(heal_engine_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(settings.storage, "data_dir", "data")
+    fno_dir = tmp_path / "data" / "parquet" / "NSE" / "FNO" / "1D"
+    fno_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"bar_open_time": [pd.Timestamp("2027-06-15", tz="UTC")]}).to_parquet(
+        fno_dir / "RECENT.parquet"
+    )
+    pd.DataFrame({"bar_open_time": [pd.Timestamp("2027-03-01", tz="UTC")]}).to_parquet(
+        fno_dir / "OLD.parquet"
+    )
+    universe = heal_engine_mod.resolve_active_fno_universe(
+        db_path=tmp_path / "missing.db", active_cutoff=None, include_indices=False
+    )
+    assert universe == ["RECENT"]
+
+
+def test_chart_payload_warmup_buffer_returns_ema200_on_first_bar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-1: _load_chart_payload_sync(..., limit=100) warms up EMA(200) on 350-bar file."""
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "lake"))
+    df_350 = _trend_df(350, start=100.0, step=1.0, start_dt=datetime(2025, 1, 1, 3, 45, tzinfo=UTC))
+    write_candles(df_350, "NSE", "CASH", "1D", "WARM")
+    runtime = AppRuntimeState()
+    payload = screener_router._load_chart_payload_sync(
+        runtime=runtime,
+        exchange="NSE",
+        segment="CASH",
+        interval="1D",
+        symbol="WARM",
+        limit=100,
+    )
+    candles = payload["candles"]
+    assert len(candles) == 100
+    assert candles[0]["ema200"] is not None
 
 
 def test_monte_carlo_uses_initial_tier_matching_one_r_after_streak_mutation() -> None:

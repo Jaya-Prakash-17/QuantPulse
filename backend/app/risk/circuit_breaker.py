@@ -19,7 +19,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import settings
-from backend.app.core.exceptions import RiskCircuitBreakerError
 from backend.app.models.database import write_session
 from backend.app.models.tables import RiskAuditLog, RiskState
 from backend.app.risk.matrix import (
@@ -178,12 +177,19 @@ class RiskEngineService:
 
             prev_state = CircuitState(row.circuit_state)
             if prev_state == CircuitState.QUIT:
-                raise RiskCircuitBreakerError(
-                    "Cannot record normal progression while QUIT lock is active; "
-                    "unlock via CAPA review first."
+                # P1-1: Allow closing already-open positions while QUIT is active; stay locked
+                if net_pnl < 0:
+                    row.logged_losses_count += 1
+                    row.current_loss_streak += 1
+                    row.react_consecutive_wins = 0
+                tier = resolve_risk_tier(
+                    empirical_accuracy_pct=empirical_accuracy_pct,
+                    logged_losses_count=row.logged_losses_count,
+                    min_losses_to_unlock=self._min_losses,
                 )
-
-            if net_pnl < 0:
+                new_state = CircuitState.QUIT
+                reason = f"Closed position during QUIT lock (net_pnl={net_pnl:.2f})"
+            elif net_pnl < 0:
                 row.logged_losses_count += 1
                 row.current_loss_streak += 1
                 row.react_consecutive_wins = 0

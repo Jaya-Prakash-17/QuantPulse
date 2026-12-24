@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from backend.app.core.config import REPO_ROOT
-from backend.app.core.exceptions import RiskCircuitBreakerError
 from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
 from backend.app.risk.matrix import (
     RISK_MATRIX_13_TIERS,
@@ -378,10 +377,12 @@ class TestRiskCircuitBreakerPersistence:
             assert blocked.approved is False
             assert blocked.rejection_reason == "CIRCUIT_BREAKER_QUIT_LOCK"
 
-            with pytest.raises(RiskCircuitBreakerError):
-                await restarted_svc.record_closed_trade(
-                    strategy_key="sahil_5param", style_profile="swing_core", net_pnl=100.0
-                )
+            # P1-1: Already-open positions may close while QUIT is active, staying QUIT (0.0R)
+            closed_during_quit = await restarted_svc.record_closed_trade(
+                strategy_key="sahil_5param", style_profile="swing_core", net_pnl=100.0
+            )
+            assert closed_during_quit.circuit_state == CircuitState.QUIT
+            assert closed_during_quit.size_multiplier == pytest.approx(0.0)
 
             # CAPA unlock rejects blank note
             with pytest.raises(ValueError, match="CAPA"):

@@ -202,7 +202,15 @@ class YFinanceHistoryFetcher:
                     raw_ts.tz_localize(IST) if raw_ts.tzinfo is None else raw_ts.tz_convert(IST)
                 )
                 open_utc = ts_aware.to_pydatetime().astimezone(UTC)
-                close_utc = open_utc + timedelta(hours=1)
+                session_close_ist = datetime.combine(
+                    ts_aware.date(), NSE_CLOSE_IST, tzinfo=IST
+                )
+                close_ist = (
+                    min(ts_aware.to_pydatetime() + timedelta(hours=1), session_close_ist)
+                    if ts_aware.time() < NSE_CLOSE_IST
+                    else ts_aware.to_pydatetime() + timedelta(hours=1)
+                )
+                close_utc = close_ist.astimezone(UTC)
                 is_closed = close_utc <= now_utc
 
             if not is_closed:
@@ -308,7 +316,7 @@ class GrowwHistoryFetcher:
 def resolve_active_fno_universe(
     *,
     db_path: Path | None = None,
-    active_cutoff: date = date(2026, 11, 1),
+    active_cutoff: date | None = None,
     include_indices: bool = True,
 ) -> list[str]:
     """Discover the active NSE F&O stock universe (~218-225 stocks + NIFTY/BANKNIFTY)."""
@@ -316,17 +324,26 @@ def resolve_active_fno_universe(
     active: list[str] = []
 
     if fno_1d_dir.is_dir():
-        cutoff_ts = pd.Timestamp(active_cutoff, tz="UTC")
+        sym_dates: list[tuple[str, date]] = []
         for p in sorted(fno_1d_dir.glob("*.parquet")):
             sym = p.stem.upper()
             if sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYFPI"):
                 continue
             try:
                 times = pd.read_parquet(p, columns=["bar_open_time"])
-                if not times.empty and pd.Timestamp(times["bar_open_time"].max()) >= cutoff_ts:
-                    active.append(sym)
+                if not times.empty:
+                    max_dt = pd.Timestamp(times["bar_open_time"].max()).date()
+                    sym_dates.append((sym, max_dt))
             except Exception:
                 continue
+
+        if active_cutoff is not None:
+            eff_cutoff = active_cutoff
+        else:
+            latest_date = max((d for _, d in sym_dates), default=date.today())
+            eff_cutoff = latest_date - timedelta(days=45)
+
+        active = [sym for sym, max_dt in sym_dates if max_dt >= eff_cutoff]
 
     if not active:
         resolved_db = resolve_db_path(db_path)

@@ -21,6 +21,7 @@ interface PaperTradeTicketProps {
   api: QuantPulseApiClient;
   symbol: string;
   segment: Segment;
+  strategyKey?: string;
   styleProfile: StyleProfile;
   direction: Direction;
   entryPrice: number | null;
@@ -40,6 +41,7 @@ export function PaperTradeTicket({
   api,
   symbol,
   segment,
+  strategyKey = "sahil_5param",
   styleProfile,
   direction,
   entryPrice,
@@ -156,7 +158,7 @@ export function PaperTradeTicket({
 
     api
       .previewPositionSize({
-        strategy_key: "sahil_5param",
+        strategy_key: strategyKey,
         style_profile: styleProfile,
         segment: ticketSegment,
         symbol: symbol || undefined,
@@ -188,6 +190,7 @@ export function PaperTradeTicket({
     api,
     ticketSegment,
     symbol,
+    strategyKey,
     styleProfile,
     parsedEntry,
     parsedSl,
@@ -196,6 +199,26 @@ export function PaperTradeTicket({
     riskCapitalMode,
   ]);
 
+  const hasTarget = targetStr.trim() !== "";
+  let directionValidationError: string | null = null;
+  if (Number.isFinite(parsedEntry) && parsedEntry > 0 && Number.isFinite(parsedSl) && parsedSl > 0) {
+    if (direction === "LONG") {
+      if (orderType !== "BUY_STOP" && orderType !== "BUY_LIMIT") {
+        directionValidationError = "LONG requires BUY_STOP or BUY_LIMIT.";
+      } else if (parsedSl >= parsedEntry) {
+        directionValidationError = "LONG Initial SL must be strictly below Entry Price.";
+      } else if (hasTarget && (!Number.isFinite(parsedTarget) || parsedTarget <= parsedEntry)) {
+        directionValidationError = "LONG Lot 1 Target must be strictly above Entry Price.";
+      }
+    } else if (orderType !== "SELL_STOP" && orderType !== "SELL_LIMIT") {
+      directionValidationError = "SHORT requires SELL_STOP or SELL_LIMIT.";
+    } else if (parsedSl <= parsedEntry) {
+      directionValidationError = "SHORT Initial SL must be strictly above Entry Price.";
+    } else if (hasTarget && (!Number.isFinite(parsedTarget) || parsedTarget >= parsedEntry)) {
+      directionValidationError = "SHORT Lot 1 Target must be strictly below Entry Price.";
+    }
+  }
+
   const isQuitLocked = circuitState === "QUIT";
   const isProvisionalBlocked = barState === "PROVISIONAL" && isFeedStale;
   const isRejectedZeroLot = sizePreview !== null && !sizePreview.approved;
@@ -203,6 +226,7 @@ export function PaperTradeTicket({
     isQuitLocked ||
     isProvisionalBlocked ||
     isRejectedZeroLot ||
+    directionValidationError !== null ||
     isSubmitting ||
     !symbol ||
     !Number.isFinite(parsedEntry) ||
@@ -218,7 +242,7 @@ export function PaperTradeTicket({
       const res = await api.stagePaperTrade({
         symbol,
         segment: ticketSegment,
-        strategy_key: "sahil_5param",
+        strategy_key: strategyKey,
         style_profile: styleProfile,
         direction,
         order_type: orderType,
@@ -251,7 +275,7 @@ export function PaperTradeTicket({
           <div>
             <h2 className="text-sm font-semibold text-slate-100">Paper Trade Ticket</h2>
             <p className="text-[11px] text-slate-400">
-              {symbol || "Select symbol"} • {ticketSegment} • {styleProfile}
+              {symbol || "Select symbol"} • {ticketSegment} • {styleProfile} • {strategyKey}
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -552,6 +576,16 @@ export function PaperTradeTicket({
               <p className="text-slate-500">Enter distinct Entry & Stop-Loss to preview 2-lot size.</p>
             )}
           </div>
+
+          {directionValidationError && (
+            <p
+              role="alert"
+              data-testid="direction-validation-warning"
+              className="rounded border border-amber-500/40 bg-amber-950/40 px-2.5 py-1.5 text-xs text-amber-200"
+            >
+              {directionValidationError}
+            </p>
+          )}
 
           {submitError && (
             <p role="alert" className="rounded border border-red-500/40 bg-red-950/40 px-2.5 py-1.5 text-xs text-red-200">

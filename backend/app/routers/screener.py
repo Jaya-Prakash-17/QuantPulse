@@ -515,7 +515,9 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
     ranked = rank_scanner_rows(all_rows)
     persisted_count = 0
     if payload.persist and ranked:
-        to_save = [r for r in ranked if r.get("status") != "REJECTED"][:100]
+        to_save = [
+            r for r in ranked if r.get("status") not in ("REJECTED", "EXCLUDED")
+        ][:100]
         if to_save:
             now_utc = datetime.now(UTC)
             async with write_session() as session:
@@ -690,10 +692,11 @@ def _load_chart_payload_sync(
     if not path.is_file():
         return {"symbol": symbol, "interval": interval, "candles": [], "obv_state": "EMPTY"}
 
+    fetch_limit = int(limit) + 250
     with duckdb_connection(mode=DuckDBMode.LIVE) as conn:
         df = conn.execute(
             "SELECT * FROM read_parquet(?) ORDER BY bar_open_time DESC LIMIT ?",
-            [str(path.resolve()), int(limit)],
+            [str(path.resolve()), fetch_limit],
         ).fetchdf()
 
     df = df.sort_values("bar_open_time").reset_index(drop=True)
@@ -705,6 +708,7 @@ def _load_chart_payload_sync(
         interval=interval,
         trading_symbol=symbol,
     )
+    has_forming = forming is not None
     if forming is not None:
         live_row = pd.DataFrame(
             [
@@ -746,6 +750,22 @@ def _load_chart_payload_sync(
     atr_p = max(2, atr_period)
     atr_s = atr(df, atr_p) if len(df) >= atr_p else pd.Series(float("nan"), index=df.index)
     stoch_s = stochastic_k(df, 5) if len(df) >= 5 else pd.Series(float("nan"), index=df.index)
+
+    # P2-1: Slice back to final requested limit (+ live forming bar) after recursive warm-up
+    keep_rows = int(limit) + (1 if has_forming else 0)
+    if len(df) > keep_rows:
+        cut = len(df) - keep_rows
+        df = df.iloc[cut:].reset_index(drop=True)
+        ema20 = ema20.iloc[cut:]
+        ema50 = ema50.iloc[cut:]
+        ema200 = ema200.iloc[cut:]
+        sma20 = sma20.iloc[cut:]
+        bb = bb.iloc[cut:]
+        rsi_s = rsi_s.iloc[cut:]
+        obv_s = obv_s.iloc[cut:]
+        adx_df = adx_df.iloc[cut:]
+        atr_s = atr_s.iloc[cut:]
+        stoch_s = stoch_s.iloc[cut:]
 
     def _opt_floats(series: pd.Series) -> list[float | None]:
         return [None if pd.isna(v) else float(v) for v in series.tolist()]
