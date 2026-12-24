@@ -225,7 +225,7 @@ def _scan_symbol_sync(
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
     eod_fallback_used = False
-    # Graceful EOD fallback: if intraday Parquet isn't downloaded yet, evaluate on 1D Bhavcopy
+    # Degrade cleanly to 1W/1D/1D POSITIONAL_EOD_FALLBACK instead of silent 1D/1D/1D collapse
     if exec_df.empty and tf.exec_tf != "1D":
         daily_fallback = read_candles(exchange, segment, "1D", symbol)
         if not daily_fallback.empty:
@@ -234,16 +234,21 @@ def _scan_symbol_sync(
     if exec_df.empty:
         return []
 
-    mom_df = (
-        exec_df
-        if eod_fallback_used or tf.momentum_tf == tf.exec_tf
-        else read_candles(exchange, segment, tf.momentum_tf, symbol)
-    )
-    trend_df = (
-        mom_df
-        if tf.trend_tf == tf.momentum_tf
-        else read_candles(exchange, segment, tf.trend_tf, symbol)
-    )
+    if eod_fallback_used:
+        mom_df = exec_df
+        weekly_fb = read_candles(exchange, segment, "1W", symbol)
+        trend_df = weekly_fb if not weekly_fb.empty else exec_df
+    else:
+        mom_df = (
+            exec_df
+            if tf.momentum_tf == tf.exec_tf
+            else read_candles(exchange, segment, tf.momentum_tf, symbol)
+        )
+        trend_df = (
+            mom_df
+            if tf.trend_tf == tf.momentum_tf
+            else read_candles(exchange, segment, tf.trend_tf, symbol)
+        )
     if mom_df.empty:
         mom_df = exec_df
     if trend_df.empty:
@@ -532,8 +537,8 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
                             bar_state=str(r["bar_state"]),
                             tf_score=int(r.get("tf_score") or 0),
                             adx_14=r.get("adx_14"),
-                            plus_di=None,
-                            minus_di=None,
+                            plus_di=r.get("plus_di"),
+                            minus_di=r.get("minus_di"),
                             rsi_5=r.get("rsi_5"),
                             atr_value=r.get("atr_value"),
                             obv_status=str(r.get("obv_status") or ""),

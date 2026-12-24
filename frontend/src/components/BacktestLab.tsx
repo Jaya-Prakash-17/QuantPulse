@@ -100,6 +100,8 @@ export function BacktestLab({
   const [symbol, setSymbol] = useState<string>(initialSymbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]);
   const [initialCapitalStr, setInitialCapitalStr] = useState<string>("1000000");
   const [lotSizeStr, setLotSizeStr] = useState<string>("1");
+  const [lotSizeLoading, setLotSizeLoading] = useState<boolean>(false);
+  const [lotSizeEdited, setLotSizeEdited] = useState<boolean>(false);
   const [lotMeta, setLotMeta] = useState<FnoLotSizeResponse | null>(null);
 
   // April 1, 2026 Cost & Slippage Controls
@@ -170,12 +172,15 @@ export function BacktestLab({
 
   useEffect(() => {
     const cleanSym = symbol.trim().toUpperCase();
+    setLotSizeEdited(false);
     if (segment !== "FNO" || !cleanSym) {
       setLotSizeStr("1");
       setLotMeta(null);
+      setLotSizeLoading(false);
       return;
     }
     let cancelled = false;
+    setLotSizeLoading(true);
     api
       .fetchFnoLotSize(cleanSym, "FNO")
       .then((info) => {
@@ -184,8 +189,11 @@ export function BacktestLab({
           if (info.lot_size > 0) setLotSizeStr(String(info.lot_size));
         }
       })
-      .catch(() => {});
-  return () => {
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLotSizeLoading(false);
+      });
+    return () => {
       cancelled = true;
     };
   }, [api, symbol, segment]);
@@ -245,7 +253,7 @@ export function BacktestLab({
           style_profile: styleProfile,
           initial_capital: parsedCapital,
           tick_size: 0.05,
-          lot_size: parsedLotSize,
+          lot_size: lotSizeEdited ? parsedLotSize : null,
           start_date: startDate.trim() || null,
           end_date: endDate.trim() || null,
           cash_fallback_on_oversized: cashFallbackOnOversized,
@@ -389,7 +397,17 @@ export function BacktestLab({
             <span className="font-sans text-[10px] text-slate-400">
               Lot ({mode === "batch" ? "Auto NSE" : (lotMeta?.effective_month ?? "NSE")})
             </span>
-            <input type="number" disabled={mode === "batch"} value={mode === "batch" ? "" : lotSizeStr} placeholder={mode === "batch" ? "Auto" : undefined} onChange={(e) => setLotSizeStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white disabled:opacity-50" />
+            <input
+              type="number"
+              disabled={mode === "batch"}
+              value={mode === "batch" ? "" : lotSizeStr}
+              placeholder={mode === "batch" ? "Auto" : undefined}
+              onChange={(e) => {
+                setLotSizeEdited(true);
+                setLotSizeStr(e.target.value);
+              }}
+              className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white disabled:opacity-50"
+            />
           </label>
           <label className="space-y-0.5">
             <span className="font-sans text-[10px] text-slate-400">Sell STT %</span>
@@ -611,12 +629,12 @@ export function BacktestLab({
             <button
               type="button"
               onClick={() => void executeSingleBacktest()}
-              disabled={isRunning}
+              disabled={isRunning || lotSizeLoading}
               data-testid="run-backtest-btn"
               className="inline-flex items-center gap-1.5 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              {isRunning ? "Running 10k Sim…" : "Run Backtest"}
+              {isRunning ? "Running 10k Sim…" : lotSizeLoading ? "Loading Lot…" : "Run Backtest"}
             </button>
           ) : (
             <button
@@ -782,6 +800,12 @@ export function BacktestLab({
                   {report.overview.diagnostic.cash_fallback_used_count > 0
                     ? " • Cash-Equivalent Sizing"
                     : ""}
+                  {report.overview.data_mode === "POSITIONAL_EOD_FALLBACK"
+                    ? " • POSITIONAL_EOD_FALLBACK (1W/1D/1D)"
+                    : ""}
+                  {report.properties.cost_schedule_applied
+                    ? ` • ${String(report.properties.cost_schedule_applied)}`
+                    : ""}
                 </span>
               )}
             </div>
@@ -790,6 +814,19 @@ export function BacktestLab({
               {activeTab === "overview" && (
                 report ? (
                   <div className="space-y-3">
+                    {report.open_position_mtm && (
+                      <div
+                        data-testid="open-position-mtm-banner"
+                        className="tabular-mono rounded-lg border border-amber-500/40 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200"
+                      >
+                        <strong>OPEN MTM (Excluded from Closed Stats &amp; MC):</strong>{" "}
+                        {report.open_position_mtm.direction} #{report.open_position_mtm.trade_id}{" "}
+                        @ {formatNum(report.open_position_mtm.entry_price)} →{" "}
+                        {formatNum(report.open_position_mtm.lot2_exit_price)} •{" "}
+                        {formatInr(report.open_position_mtm.net_pnl)} (
+                        {formatNum(report.open_position_mtm.realized_r)}R)
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-2 md:grid-cols-6">
                       <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-2.5">
                         <div className="text-[10px] text-slate-400">Net Profit</div>

@@ -260,6 +260,8 @@ class IndianCostEngine:
         quantity: int,
         segment: str,
         trade_date: date,
+        entry_date: date | None = None,
+        exit_date: date | None = None,
         tick_size: float = 0.05,
         exchange: str = "NSE",
         overrides: CostOverrides | None = None,
@@ -268,7 +270,9 @@ class IndianCostEngine:
         if direction not in ("LONG", "SHORT"):
             raise ValueError(f"Unsupported direction: {direction!r}")
 
-        sched = self.resolve_schedule(trade_date=trade_date, exchange=exchange)
+        e_dt = entry_date or trade_date
+        x_dt = exit_date or trade_date
+        sched = self.resolve_schedule(trade_date=x_dt, exchange=exchange)
         seg_key = self.normalize_segment_key(segment)
         entry_side = "BUY" if direction == "LONG" else "SELL"
         exit_side = "SELL" if direction == "LONG" else "BUY"
@@ -278,7 +282,7 @@ class IndianCostEngine:
             price=entry_price,
             quantity=quantity,
             segment=segment,
-            trade_date=trade_date,
+            trade_date=e_dt,
             exchange=exchange,
             overrides=overrides,
         )
@@ -287,7 +291,7 @@ class IndianCostEngine:
             price=exit_price,
             quantity=quantity,
             segment=segment,
-            trade_date=trade_date,
+            trade_date=x_dt,
             exchange=exchange,
             overrides=overrides,
         )
@@ -295,7 +299,7 @@ class IndianCostEngine:
             price=entry_price,
             tick_size=tick_size,
             segment=segment,
-            trade_date=trade_date,
+            trade_date=e_dt,
             exchange=exchange,
             overrides=overrides,
         )
@@ -303,7 +307,7 @@ class IndianCostEngine:
             price=exit_price,
             tick_size=tick_size,
             segment=segment,
-            trade_date=trade_date,
+            trade_date=x_dt,
             exchange=exchange,
             overrides=overrides,
         )
@@ -313,4 +317,97 @@ class IndianCostEngine:
             entry=entry_cost,
             exit=exit_cost,
             slippage_rupees=round((slip_entry + slip_exit) * quantity, 2),
+        )
+
+    def compute_split_round_trip(
+        self,
+        *,
+        direction: str,
+        entry_price: float,
+        entry_date: date,
+        total_qty: int,
+        exit_legs: list[tuple[float, int, date]],
+        segment: str,
+        tick_size: float = 0.05,
+        exchange: str = "NSE",
+        overrides: CostOverrides | None = None,
+    ) -> RoundTripCostBreakdown:
+        """Calculate entry + 1 or 2 separate exit legs (split brokerage/DP/dates)."""
+        if direction not in ("LONG", "SHORT"):
+            raise ValueError(f"Unsupported direction: {direction!r}")
+        valid_legs = [(px, q, dt) for px, q, dt in exit_legs if q > 0]
+        if not valid_legs:
+            raise ValueError("At least one positive-quantity exit leg is required.")
+
+        sched = self.resolve_schedule(trade_date=valid_legs[-1][2], exchange=exchange)
+        seg_key = self.normalize_segment_key(segment)
+        entry_side = "BUY" if direction == "LONG" else "SELL"
+        exit_side = "SELL" if direction == "LONG" else "BUY"
+
+        entry_cost = self.compute_leg_cost(
+            side=entry_side,
+            price=entry_price,
+            quantity=total_qty,
+            segment=segment,
+            trade_date=entry_date,
+            exchange=exchange,
+            overrides=overrides,
+        )
+        slip_total = (
+            self.compute_slippage_per_unit(
+                price=entry_price,
+                tick_size=tick_size,
+                segment=segment,
+                trade_date=entry_date,
+                exchange=exchange,
+                overrides=overrides,
+            )
+            * total_qty
+        )
+
+        brk = stt = exch = sebi = stamp = gst = dp = 0.0
+        for px, qty, dt in valid_legs:
+            leg = self.compute_leg_cost(
+                side=exit_side,
+                price=px,
+                quantity=qty,
+                segment=segment,
+                trade_date=dt,
+                exchange=exchange,
+                overrides=overrides,
+            )
+            brk += leg.brokerage
+            stt += leg.stt
+            exch += leg.exchange_txn
+            sebi += leg.sebi_turnover
+            stamp += leg.stamp_duty
+            gst += leg.gst
+            dp += leg.dp_charge
+            slip_total += (
+                self.compute_slippage_per_unit(
+                    price=px,
+                    tick_size=tick_size,
+                    segment=segment,
+                    trade_date=dt,
+                    exchange=exchange,
+                    overrides=overrides,
+                )
+                * qty
+            )
+
+        exit_sum = LegCostBreakdown(
+            brokerage=round(brk, 4),
+            stt=round(stt, 4),
+            exchange_txn=round(exch, 4),
+            sebi_turnover=round(sebi, 4),
+            stamp_duty=round(stamp, 4),
+            gst=round(gst, 4),
+            dp_charge=round(dp, 4),
+        )
+        return RoundTripCostBreakdown(
+            effective_from=str(sched["effective_from"]),
+            segment_key=seg_key,
+            entry=entry_cost,
+            exit=exit_sum,
+            slippage_rupees=round(slip_total, 2),
         )

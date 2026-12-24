@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -110,6 +110,7 @@ class SimulatedBacktestTrade:
     lot1_exit_time_utc: str | None = None
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
+    is_open_mtm: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +127,7 @@ class BacktestReport:
     engine_version: str
     cost_schedule_version: str
     random_seed: int
+    open_position_mtm: SimulatedBacktestTrade | None = None
 
 
 @dataclass(slots=True)
@@ -136,6 +138,7 @@ class _PendingOrder:
     lot1_target: float
     signal_time_utc: datetime
     valid_from_idx: int
+    expires_at_idx: int = 10**9
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
 
@@ -218,12 +221,30 @@ class BacktestEngine:
         cash_fallback_on_oversized: bool = True,
         eod_fallback_used: bool = False,
         sahil_params: SahilParams | None = None,
+        daily_df: pd.DataFrame | None = None,
+        weekly_df: pd.DataFrame | None = None,
+        monthly_df: pd.DataFrame | None = None,
+        single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
+        max_pending_bars: int | None = None,
+        max_entry_gap_r: float = 0.5,
+        simulate_circuit_breaker: bool = True,
+        quit_cooldown_bars: int = 20,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         cfg = sahil_params or SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
         if strategy_key not in self._strategies and strategy_key not in VALID_SCANNER_KEYS:
             raise ValueError(f"Unknown strategy_key: {strategy_key!r}")
 
+        exec_tf = STYLE_MATRIX[style].exec_tf
+        if eod_fallback_used:
+            exec_tf = "1D"
+        eff_max_pending_bars = (
+            max_pending_bars
+            if max_pending_bars is not None
+            else (3 if exec_tf in ("1D", "1W", "1M") else 5)
+        )
+
+        # P2-2: Keep full history for indicator warmup BEFORE slicing loop to [start_date, end_date]
         exec_closed = (
             exec_df[exec_df["is_closed"].astype(bool)].copy()
             if "is_closed" in exec_df.columns
@@ -235,18 +256,41 @@ class BacktestEngine:
             if not exec_closed.empty
             else None
         )
-        if not exec_closed.empty and (start_date is not None or end_date is not None):
-            bar_dates = pd.to_datetime(exec_closed["bar_open_time"], utc=True).dt.date
-            mask = pd.Series(True, index=exec_closed.index)
+        if not exec_closed.empty:
+            bar_dates_arr = pd.to_datetime(exec_closed["bar_open_time"], utc=True).dt.date.tolist()
+            date_start_idx = 0
+            date_end_idx = len(exec_closed) - 1
             if start_date is not None:
-                mask &= bar_dates >= start_date
+                while (
+                    date_start_idx < len(exec_closed)
+                    and bar_dates_arr[date_start_idx] < start_date
+                ):
+                    date_start_idx += 1
             if end_date is not None:
-                mask &= bar_dates <= end_date
-            exec_closed = exec_closed[mask].reset_index(drop=True)
+                while date_end_idx >= 0 and bar_dates_arr[date_end_idx] > end_date:
+                    date_end_idx -= 1
+        else:
+            date_start_idx = 0
+            date_end_idx = -1
 
         data_hash = compute_candles_sha256(exec_closed)
         trend_closed, trend_close_ns = _prepare_closed_htf(trend_df)
         mom_closed, mom_close_ns = _prepare_closed_htf(momentum_df)
+        daily_closed, daily_close_ns = (
+            _prepare_closed_htf(daily_df)
+            if daily_df is not None and not daily_df.empty
+            else (exec_closed, np.empty(0, dtype="int64"))
+        )
+        weekly_closed, weekly_close_ns = (
+            _prepare_closed_htf(weekly_df)
+            if weekly_df is not None and not weekly_df.empty
+            else (pd.DataFrame(), np.empty(0, dtype="int64"))
+        )
+        monthly_closed, monthly_close_ns = (
+            _prepare_closed_htf(monthly_df)
+            if monthly_df is not None and not monthly_df.empty
+            else (pd.DataFrame(), np.empty(0, dtype="int64"))
+        )
         exec_close_ns = (
             pd.to_datetime(exec_closed["bar_close_time"], utc=True)
             .dt.as_unit("ns")
@@ -268,7 +312,7 @@ class BacktestEngine:
             else pd.Series(np.nan, index=exec_closed.index)
         )
 
-        # Precompute vector arrays once (15-30x speedup vs slicing DataFrames per bar)
+        # Precompute vector arrays once across FULL history (preserves warmup before start_date)
         pre_eval = (
             self._build_fast_signal_cache(
                 strategy_key=strategy_key,
@@ -278,6 +322,18 @@ class BacktestEngine:
                 exec_closed=exec_closed,
                 atr_series=atr_series,
                 atr_14_series=atr_14_series,
+                daily_closed=daily_closed if daily_df is not None and not daily_df.empty else None,
+                daily_close_ns=daily_close_ns,
+                weekly_closed=(
+                    weekly_closed if weekly_df is not None and not weekly_df.empty else None
+                ),
+                weekly_close_ns=weekly_close_ns,
+                monthly_closed=(
+                    monthly_closed if monthly_df is not None and not monthly_df.empty else None
+                ),
+                monthly_close_ns=monthly_close_ns,
+                exec_close_ns=exec_close_ns,
+                atr_period=atr_period,
                 cfg=cfg,
             )
             if precomputed_signals is None and not exec_closed.empty
@@ -292,14 +348,28 @@ class BacktestEngine:
         max_dd_pct = 0.0
         equity_curve: list[dict[str, Any]] = []
 
+        # P1-3: Dynamic circuit-breaker simulation state
+        cb_state = "INDIFFERENT"
+        cb_loss_streak = 0
+        cb_logged_losses = 0
+        cb_wins = 0
+        cb_react_wins = 0
+        cb_size_mult = 1.0
+        cb_quit_until_idx = -1
+        cb_events: list[dict[str, Any]] = []
+
         pending: _PendingOrder | None = None
         position: _OpenPosition | None = None
         closed_trades: list[SimulatedBacktestTrade] = []
+        open_position_mtm: SimulatedBacktestTrade | None = None
         trade_seq = 0
         total_slippage = 0.0
         signals_fired = 0
         blocked_by_capital_sizing = 0
         cash_fallback_used_count = 0
+        pending_expired_count = 0
+        pending_invalidated_sl_count = 0
+        gap_chase_rejected_count = 0
         blocked_counts: dict[str, int] = {
             "trend_adx_lt_20": 0,
             "trend_di_or_exhaustion": 0,
@@ -307,6 +377,7 @@ class BacktestEngine:
             "obv_divergence": 0,
             "price_action_wait": 0,
             "scope_guard": 0,
+            "quit_lock": 0,
         }
 
         cost_sched_version = str(
@@ -318,14 +389,84 @@ class BacktestEngine:
             )["effective_from"]
         )
 
-        start_idx = min(warmup_bars, max(0, len(exec_closed) - 1))
+        # Warmup uses full history; replay loop covers [sim_start_idx..date_end_idx]
+        sim_start_idx = max(date_start_idx, min(warmup_bars, max(0, len(exec_closed) - 1)))
+        sim_end_idx = date_end_idx
         clamped_start_date = (
-            pd.Timestamp(exec_closed["bar_open_time"].iloc[start_idx]).date()
-            if not exec_closed.empty
+            pd.Timestamp(exec_closed["bar_open_time"].iloc[sim_start_idx]).date()
+            if not exec_closed.empty and sim_start_idx <= sim_end_idx
             else None
         )
+        start_idx = sim_start_idx
 
-        for i in range(len(exec_closed)):
+        def _record_cb_close(net_pnl_val: float, bar_idx_val: int, bar_ts: pd.Timestamp) -> None:
+            nonlocal tier, cb_state, cb_loss_streak, cb_logged_losses, cb_wins
+            nonlocal cb_react_wins, cb_size_mult, cb_quit_until_idx
+            if not simulate_circuit_breaker:
+                return
+            total_c = cb_logged_losses + cb_wins + 1
+            if net_pnl_val < 0:
+                cb_logged_losses += 1
+                cb_loss_streak += 1
+                cb_react_wins = 0
+            elif net_pnl_val > 0:
+                cb_wins += 1
+                if cb_state in ("INDIFFERENT", "ALERT"):
+                    cb_loss_streak = 0
+                    cb_react_wins = 0
+                    cb_state = "INDIFFERENT"
+                    cb_size_mult = 1.0
+                elif cb_state == "REACT":
+                    cb_react_wins += 1
+                    if cb_react_wins >= 2:
+                        cb_state = "ALERT"
+                        cb_loss_streak = max(0, tier.alert_at)
+                        cb_react_wins = 0
+                        cb_size_mult = 1.0
+            emp_acc = (cb_wins / total_c * 100.0) if total_c > 0 else 21.0
+            tier = resolve_risk_tier(
+                empirical_accuracy_pct=emp_acc,
+                logged_losses_count=cb_logged_losses,
+            )
+            if net_pnl_val < 0:
+                prev_cb = cb_state
+                if cb_loss_streak >= tier.quit_at:
+                    cb_state = "QUIT"
+                    cb_size_mult = 0.0
+                    cb_quit_until_idx = bar_idx_val + max(1, quit_cooldown_bars)
+                elif cb_loss_streak >= tier.react_at:
+                    cb_state = "REACT"
+                    cb_size_mult = 0.5
+                elif cb_loss_streak >= tier.alert_at:
+                    cb_state = "ALERT"
+                    cb_size_mult = 1.0
+                if cb_state != prev_cb:
+                    cb_events.append(
+                        {
+                            "time": bar_ts.isoformat(),
+                            "prev_state": prev_cb,
+                            "new_state": cb_state,
+                            "streak": cb_loss_streak,
+                        }
+                    )
+
+        for i in range(sim_start_idx, sim_end_idx + 1):
+            if simulate_circuit_breaker and cb_state == "QUIT" and i >= cb_quit_until_idx:
+                cb_events.append(
+                    {
+                        "time": pd.Timestamp(exec_closed.iloc[i]["bar_close_time"])
+                        .tz_convert("UTC")
+                        .isoformat(),
+                        "prev_state": "QUIT",
+                        "new_state": "INDIFFERENT",
+                        "reason": "HISTORICAL_COOLDOWN_RESET",
+                    }
+                )
+                cb_state = "INDIFFERENT"
+                cb_loss_streak = 0
+                cb_react_wins = 0
+                cb_size_mult = 1.0
+
             bar = exec_closed.iloc[i]
             bar_open_t = pd.Timestamp(bar["bar_open_time"]).tz_convert("UTC")
             bar_close_t = pd.Timestamp(bar["bar_close_time"]).tz_convert("UTC")
@@ -334,6 +475,9 @@ class BacktestEngine:
             b_low = float(bar["low"])
             b_close = float(bar["close"])
             trade_dt = bar_close_t.date()
+            exec_atr_i = (
+                float(atr_series.iloc[i]) if np.isfinite(atr_series.iloc[i]) else None
+            )
 
             # 1. Manage existing open position (conservative SL-before-Target, gap-through SL)
             if position is not None:
@@ -346,156 +490,219 @@ class BacktestEngine:
                     bar_close=b_close,
                     bar_close_t=bar_close_t,
                     exec_closed=exec_closed,
-                    atr_val=(
-                        float(atr_14_series.iloc[i])
-                        if np.isfinite(atr_14_series.iloc[i])
-                        else None
-                    ),
+                    atr_val=exec_atr_i,
                     exchange=exchange,
                     tick_size=tick_size,
                     overrides=cost_overrides,
-                    force_close=(i == len(exec_closed) - 1),
+                    force_close=(i == sim_end_idx),
+                    single_lot_exit_mode=single_lot_exit_mode,
                 )
                 if closed_trade is not None:
-                    closed_trades.append(closed_trade)
-                    total_slippage += closed_trade.slippage_rupees
-                    equity += closed_trade.net_pnl
-                    peak_equity = max(peak_equity, equity)
-                    dd_now = (
-                        ((peak_equity - equity) / peak_equity * 100.0)
-                        if peak_equity > 0
-                        else 0.0
-                    )
-                    max_dd_pct = max(max_dd_pct, dd_now)
-                    equity_curve.append(
-                        {
-                            "time": bar_close_t.isoformat(),
-                            "equity": round(equity, 2),
-                            "drawdown_pct": round(dd_now, 4),
-                        }
-                    )
+                    if closed_trade.is_open_mtm:
+                        open_position_mtm = closed_trade
+                    else:
+                        closed_trades.append(closed_trade)
+                        total_slippage += closed_trade.slippage_rupees
+                        equity += closed_trade.net_pnl
+                        peak_equity = max(peak_equity, equity)
+                        dd_now = (
+                            ((peak_equity - equity) / peak_equity * 100.0)
+                            if peak_equity > 0
+                            else 0.0
+                        )
+                        max_dd_pct = max(max_dd_pct, dd_now)
+                        equity_curve.append(
+                            {
+                                "time": bar_close_t.isoformat(),
+                                "equity": round(equity, 2),
+                                "drawdown_pct": round(dd_now, 4),
+                            }
+                        )
+                        _record_cb_close(closed_trade.net_pnl, i, bar_close_t)
                     position = None
 
-            # 2. Check pending stop entry placed on prior closed bar
+            # 2. Check pending stop entry placed on prior closed bar (P0-2 TTL/SL + P0-3 gap guard)
             if position is None and pending is not None and i >= pending.valid_from_idx:
-                filled_px = self._check_stop_entry_fill(
-                    pending=pending,
-                    bar_open=b_open,
-                    bar_high=b_high,
-                    bar_low=b_low,
-                    segment=segment,
-                    exchange=exchange,
-                    trade_date=trade_dt,
-                    tick_size=tick_size,
-                    overrides=cost_overrides,
-                )
-                if filled_px is not None:
-                    cur_r = equity / tier.oas
-                    sized = calculate_position_size(
-                        segment=segment,
-                        total_capital=equity,
-                        one_r_rupees=cur_r,
-                        size_multiplier=1.0,
-                        entry_price=filled_px,
-                        stop_loss=pending.initial_sl,
-                        lot_size=lot_size,
-                        symbol=symbol,
-                        fno_margin_pct=margin_rate.fno_margin_pct,
-                        cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
-                        margin_source=margin_rate.source,
+                planned_risk = abs(pending.trigger_price - pending.initial_sl)
+                gap_open_chase = (
+                    pending.direction == "LONG"
+                    and (
+                        b_open >= pending.lot1_target
+                        or (
+                            planned_risk > 0
+                            and (b_open - pending.trigger_price) > max_entry_gap_r * planned_risk
+                        )
                     )
-                    eff_segment = segment
-                    if (
-                        not sized.approved
-                        and sized.rejection_reason
-                        in ("OVERSIZED_FOR_ACCOUNT_CAPITAL", "INSUFFICIENT_MARGIN_FOR_1_LOT")
-                    ):
-                        blocked_by_capital_sizing += 1
-                        if segment == "FNO" and cash_fallback_on_oversized:
-                            sized = calculate_position_size(
-                                segment="CASH",
-                                total_capital=equity,
-                                one_r_rupees=cur_r,
-                                size_multiplier=1.0,
-                                entry_price=filled_px,
-                                stop_loss=pending.initial_sl,
-                                lot_size=1,
-                                symbol=symbol,
-                                cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
-                                margin_source=margin_rate.source,
-                            )
-                            if sized.approved and sized.total_qty > 0:
-                                cash_fallback_used_count += 1
-                                eff_segment = "CASH"
-                    if sized.approved and sized.total_qty > 0:
-                        trade_seq += 1
-                        position = _OpenPosition(
-                            trade_id=trade_seq,
-                            symbol=symbol,
-                            segment=eff_segment,
-                            direction=pending.direction,
-                            signal_time_utc=pending.signal_time_utc,
-                            entry_time_utc=bar_open_t.to_pydatetime(),
-                            entry_price=filled_px,
-                            initial_sl=pending.initial_sl,
-                            current_sl=pending.initial_sl,
-                            lot1_target=pending.lot1_target,
-                            total_qty=sized.total_qty,
-                            lot1_qty=sized.lot1_qty,
-                            lot2_qty=sized.lot2_qty,
-                            lot1_exited=False,
-                            lot1_exit_price=None,
-                            lot1_exit_idx=None,
-                            breakeven_trailed=False,
-                            planned_r_rupees=sized.planned_r_rupees,
-                            entry_bar_idx=i,
-                            r2_trigger_tag=pending.r2_trigger_tag,
-                            r5_confluence_grade=pending.r5_confluence_grade,
+                ) or (
+                    pending.direction == "SHORT"
+                    and (
+                        b_open <= pending.lot1_target
+                        or (
+                            planned_risk > 0
+                            and (pending.trigger_price - b_open) > max_entry_gap_r * planned_risk
                         )
-                        # Conservative intra-bar check on entry bar (BT-001)
-                        closed_same = self._step_open_position(
-                            pos=position,
-                            bar_idx=i,
-                            bar_open=b_open,
-                            bar_high=b_high,
-                            bar_low=b_low,
-                            bar_close=b_close,
-                            bar_close_t=bar_close_t,
-                            exec_closed=exec_closed,
-                            atr_val=(
-                                float(atr_series.iloc[i])
-                                if np.isfinite(atr_series.iloc[i])
-                                else None
-                            ),
-                            exchange=exchange,
-                            tick_size=tick_size,
-                            overrides=cost_overrides,
-                            force_close=(i == len(exec_closed) - 1),
-                            allow_gap_open_check=False,
-                        )
-                        if closed_same is not None:
-                            closed_trades.append(closed_same)
-                            total_slippage += closed_same.slippage_rupees
-                            equity += closed_same.net_pnl
-                            peak_equity = max(peak_equity, equity)
-                            dd_now = (
-                                ((peak_equity - equity) / peak_equity * 100.0)
-                                if peak_equity > 0
-                                else 0.0
-                            )
-                            max_dd_pct = max(max_dd_pct, dd_now)
-                            equity_curve.append(
-                                {
-                                    "time": bar_close_t.isoformat(),
-                                    "equity": round(equity, 2),
-                                    "drawdown_pct": round(dd_now, 4),
-                                }
-                            )
-                            position = None
+                    )
+                )
+                if i >= pending.expires_at_idx:
+                    pending_expired_count += 1
                     pending = None
+                elif gap_open_chase:
+                    gap_chase_rejected_count += 1
+                    pending = None
+                elif (
+                    (pending.direction == "LONG" and b_low <= pending.initial_sl)
+                    or (pending.direction == "SHORT" and b_high >= pending.initial_sl)
+                ):
+                    pending_invalidated_sl_count += 1
+                    pending = None
+                else:
+                    filled_px, reject_reason = self._check_stop_entry_fill(
+                        pending=pending,
+                        bar_open=b_open,
+                        bar_high=b_high,
+                        bar_low=b_low,
+                        segment=segment,
+                        exchange=exchange,
+                        trade_date=trade_dt,
+                        tick_size=tick_size,
+                        overrides=cost_overrides,
+                        max_entry_gap_r=max_entry_gap_r,
+                    )
+                    if reject_reason == "GAP_CHASE_REJECTED":
+                        gap_chase_rejected_count += 1
+                        pending = None
+                    elif filled_px is not None:
+                        eff_target = pending.lot1_target
+                        if filled_px != pending.trigger_price:
+                            fill_risk = abs(filled_px - pending.initial_sl)
+                            if fill_risk > 0:
+                                if pending.direction == "LONG":
+                                    min_t = round_to_tick(
+                                        filled_px + cfg.lot1_rr * fill_risk, tick_size
+                                    )
+                                    eff_target = max(eff_target, min_t)
+                                else:
+                                    min_t = round_to_tick(
+                                        filled_px - cfg.lot1_rr * fill_risk, tick_size
+                                    )
+                                    eff_target = min(eff_target, min_t)
+
+                        cur_r = equity / tier.oas
+                        eff_mult = cb_size_mult if simulate_circuit_breaker else 1.0
+                        sized = calculate_position_size(
+                            segment=segment,
+                            total_capital=equity,
+                            one_r_rupees=cur_r,
+                            size_multiplier=eff_mult,
+                            entry_price=filled_px,
+                            stop_loss=pending.initial_sl,
+                            lot_size=lot_size,
+                            symbol=symbol,
+                            fno_margin_pct=margin_rate.fno_margin_pct,
+                            cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
+                            margin_source=margin_rate.source,
+                        )
+                        eff_segment = segment
+                        if (
+                            not sized.approved
+                            and sized.rejection_reason
+                            in ("OVERSIZED_FOR_ACCOUNT_CAPITAL", "INSUFFICIENT_MARGIN_FOR_1_LOT")
+                        ):
+                            blocked_by_capital_sizing += 1
+                            if segment == "FNO" and cash_fallback_on_oversized:
+                                sized = calculate_position_size(
+                                    segment="CASH",
+                                    total_capital=equity,
+                                    one_r_rupees=cur_r,
+                                    size_multiplier=eff_mult,
+                                    entry_price=filled_px,
+                                    stop_loss=pending.initial_sl,
+                                    lot_size=1,
+                                    symbol=symbol,
+                                    cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
+                                    margin_source=margin_rate.source,
+                                )
+                                if sized.approved and sized.total_qty > 0:
+                                    cash_fallback_used_count += 1
+                                    eff_segment = "CASH"
+                        if sized.approved and sized.total_qty > 0:
+                            trade_seq += 1
+                            position = _OpenPosition(
+                                trade_id=trade_seq,
+                                symbol=symbol,
+                                segment=eff_segment,
+                                direction=pending.direction,
+                                signal_time_utc=pending.signal_time_utc,
+                                entry_time_utc=bar_open_t.to_pydatetime(),
+                                entry_price=filled_px,
+                                initial_sl=pending.initial_sl,
+                                current_sl=pending.initial_sl,
+                                lot1_target=eff_target,
+                                total_qty=sized.total_qty,
+                                lot1_qty=sized.lot1_qty,
+                                lot2_qty=sized.lot2_qty,
+                                lot1_exited=False,
+                                lot1_exit_price=None,
+                                lot1_exit_idx=None,
+                                breakeven_trailed=False,
+                                planned_r_rupees=sized.planned_r_rupees,
+                                entry_bar_idx=i,
+                                r2_trigger_tag=pending.r2_trigger_tag,
+                                r5_confluence_grade=pending.r5_confluence_grade,
+                            )
+                            # Conservative intra-bar check on entry bar (BT-001)
+                            closed_same = self._step_open_position(
+                                pos=position,
+                                bar_idx=i,
+                                bar_open=b_open,
+                                bar_high=b_high,
+                                bar_low=b_low,
+                                bar_close=b_close,
+                                bar_close_t=bar_close_t,
+                                exec_closed=exec_closed,
+                                atr_val=exec_atr_i,
+                                exchange=exchange,
+                                tick_size=tick_size,
+                                overrides=cost_overrides,
+                                force_close=(i == sim_end_idx),
+                                allow_gap_open_check=False,
+                                single_lot_exit_mode=single_lot_exit_mode,
+                            )
+                            if closed_same is not None:
+                                if closed_same.is_open_mtm:
+                                    open_position_mtm = closed_same
+                                else:
+                                    closed_trades.append(closed_same)
+                                    total_slippage += closed_same.slippage_rupees
+                                    equity += closed_same.net_pnl
+                                    peak_equity = max(peak_equity, equity)
+                                    dd_now = (
+                                        ((peak_equity - equity) / peak_equity * 100.0)
+                                        if peak_equity > 0
+                                        else 0.0
+                                    )
+                                    max_dd_pct = max(max_dd_pct, dd_now)
+                                    equity_curve.append(
+                                        {
+                                            "time": bar_close_t.isoformat(),
+                                            "equity": round(equity, 2),
+                                            "drawdown_pct": round(dd_now, 4),
+                                        }
+                                    )
+                                    _record_cb_close(closed_same.net_pnl, i, bar_close_t)
+                                position = None
+                        pending = None
 
             # 3. Evaluate strategy at bar close i for potential bar i+1 entry
-            if position is None and pending is None and i >= start_idx and i < len(exec_closed) - 1:
+            if (
+                position is None
+                and pending is None
+                and i >= sim_start_idx
+                and i < sim_end_idx
+            ):
+                if simulate_circuit_breaker and cb_state == "QUIT":
+                    blocked_counts["quit_lock"] += 1
+                    continue
                 sig = None
                 if precomputed_signals is not None and i in precomputed_signals:
                     sig = precomputed_signals[i]
@@ -535,6 +742,7 @@ class BacktestEngine:
                         lot1_target=sig.lot1_target,
                         signal_time_utc=bar_close_t.to_pydatetime(),
                         valid_from_idx=i + 1,
+                        expires_at_idx=i + 1 + max(1, eff_max_pending_bars),
                         r2_trigger_tag=sig.r2_trigger_tag,
                         r5_confluence_grade=sig.r5_confluence_grade,
                     )
@@ -574,8 +782,14 @@ class BacktestEngine:
             )
         if eod_fallback_used:
             warnings.append(
-                f"1D EOD Fallback applied for {symbol}: "
-                "intraday candles unavailable in Parquet; replaying Daily bars."
+                f"POSITIONAL_EOD_FALLBACK (1W/1D/1D) applied for {symbol}: "
+                "intraday candles unavailable in Parquet; degraded to Weekly Trend / Daily Exec."
+            )
+        if open_position_mtm is not None:
+            warnings.append(
+                f"Open position MTM at series end ({open_position_mtm.direction} "
+                f"#{open_position_mtm.trade_id}, ₹{open_position_mtm.net_pnl:,.2f}) "
+                "excluded from closed Win Rate, Expectancy, Profit Factor & Monte Carlo."
             )
         if (
             clamped_start_date is not None
@@ -620,7 +834,7 @@ class BacktestEngine:
         )
         first_avail_iso = first_available_date.isoformat() if first_available_date else None
         diagnostic = {
-            "bars_evaluated": max(0, len(exec_closed) - start_idx),
+            "bars_evaluated": max(0, (sim_end_idx - sim_start_idx + 1)),
             "warmup_bars": start_idx,
             "first_available_date": first_avail_iso,
             "clamped_start_date": clamped_start_date.isoformat() if clamped_start_date else None,
@@ -629,6 +843,10 @@ class BacktestEngine:
             "trades_executed": len(closed_trades),
             "blocked_by_capital_sizing": blocked_by_capital_sizing,
             "cash_fallback_used_count": cash_fallback_used_count,
+            "pending_expired_count": pending_expired_count,
+            "pending_invalidated_sl_count": pending_invalidated_sl_count,
+            "gap_chase_rejected_count": gap_chase_rejected_count,
+            "circuit_breaker_events": cb_events,
             "sizing_mode": sizing_mode,
             "eod_fallback_used": eod_fallback_used,
             "blocked_counts": blocked_counts,
@@ -636,14 +854,22 @@ class BacktestEngine:
         }
 
         start_date_str = (
-            str(pd.Timestamp(exec_closed["bar_open_time"].iloc[0]).date())
-            if not exec_closed.empty
+            str(pd.Timestamp(exec_closed["bar_open_time"].iloc[sim_start_idx]).date())
+            if not exec_closed.empty and sim_start_idx <= sim_end_idx
             else ""
         )
         end_date_str = (
-            str(pd.Timestamp(exec_closed["bar_close_time"].iloc[-1]).date())
-            if not exec_closed.empty
+            str(pd.Timestamp(exec_closed["bar_close_time"].iloc[sim_end_idx]).date())
+            if not exec_closed.empty and sim_start_idx <= sim_end_idx
             else ""
+        )
+        cost_schedule_applied = (
+            f"{cost_sched_version}_STRESS_TEST"
+            if start_date_str and start_date_str < cost_sched_version
+            else cost_sched_version
+        )
+        data_mode_label = (
+            "POSITIONAL_EOD_FALLBACK" if eod_fallback_used else "MTF"
         )
 
         overview = {
@@ -665,8 +891,9 @@ class BacktestEngine:
             "cv_status": all_audit.cv_status,
             "expense_ratio_gross_pct": all_audit.expense_ratio_gross_pct,
             "equity_curve": equity_curve,
-            "data_mode": "EOD_FALLBACK" if eod_fallback_used else "MTF",
+            "data_mode": data_mode_label,
             "sizing_mode": sizing_mode,
+            "open_position_mtm": asdict(open_position_mtm) if open_position_mtm else None,
             "diagnostic": diagnostic,
         }
 
@@ -675,6 +902,11 @@ class BacktestEngine:
             "strategy_version": ENGINE_VERSION,
             "engine_version": ENGINE_VERSION,
             "cost_schedule_version": cost_sched_version,
+            "cost_schedule_applied": cost_schedule_applied,
+            "single_lot_exit_mode": single_lot_exit_mode,
+            "simulate_circuit_breaker": simulate_circuit_breaker,
+            "max_pending_bars": eff_max_pending_bars,
+            "max_entry_gap_r": max_entry_gap_r,
             "data_hash": data_hash,
             "random_seed": random_seed,
             "mc_runs": mc_runs,
@@ -700,6 +932,7 @@ class BacktestEngine:
             engine_version=ENGINE_VERSION,
             cost_schedule_version=cost_sched_version,
             random_seed=random_seed,
+            open_position_mtm=open_position_mtm,
         )
 
     def _check_stop_entry_fill(
@@ -714,7 +947,9 @@ class BacktestEngine:
         trade_date: Any,
         tick_size: float,
         overrides: CostOverrides | None,
-    ) -> float | None:
+        max_entry_gap_r: float = 0.5,
+    ) -> tuple[float | None, str | None]:
+        planned_risk = abs(pending.trigger_price - pending.initial_sl)
         slip = self._cost_engine.compute_slippage_per_unit(
             price=pending.trigger_price,
             tick_size=tick_size,
@@ -724,15 +959,26 @@ class BacktestEngine:
             overrides=overrides,
         )
         if pending.direction == "LONG":
+            # P0-3: Reject gap beyond lot1_target or excessive chase gap (> max_entry_gap_r * R)
+            if bar_open >= pending.lot1_target or (
+                planned_risk > 0
+                and (bar_open - pending.trigger_price) > max_entry_gap_r * planned_risk
+            ):
+                return None, "GAP_CHASE_REJECTED"
             if bar_high < pending.trigger_price:
-                return None
+                return None, None
             raw = max(bar_open, pending.trigger_price)
-            return round(raw + slip, 6)
+            return round(raw + slip, 6), None
 
+        if bar_open <= pending.lot1_target or (
+            planned_risk > 0
+            and (pending.trigger_price - bar_open) > max_entry_gap_r * planned_risk
+        ):
+            return None, "GAP_CHASE_REJECTED"
         if bar_low > pending.trigger_price:
-            return None
+            return None, None
         raw = min(bar_open, pending.trigger_price)
-        return round(raw - slip, 6)
+        return round(raw - slip, 6), None
 
     def _step_open_position(
         self,
@@ -751,6 +997,7 @@ class BacktestEngine:
         overrides: CostOverrides | None,
         force_close: bool,
         allow_gap_open_check: bool = True,
+        single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
     ) -> SimulatedBacktestTrade | None:
         trade_dt = bar_close_t.date()
         slip = self._cost_engine.compute_slippage_per_unit(
@@ -808,19 +1055,53 @@ class BacktestEngine:
                 overrides=overrides,
             )
 
-        # Lot 1 partial target hit (only if Lot 1 > 0 and not yet exited)
-        if pos.lot1_qty > 0 and not pos.lot1_exited:
+        # Lot 1 partial target OR Single-lot fallback virtual T1 milestone / exit (P0-1, P1-2)
+        if not pos.lot1_exited:
             t1_hit = (
                 (pos.direction == "LONG" and bar_high >= pos.lot1_target)
                 or (pos.direction == "SHORT" and bar_low <= pos.lot1_target)
             )
             if t1_hit:
-                pos.lot1_exited = True
-                pos.lot1_exit_price = pos.lot1_target
-                pos.lot1_exit_idx = bar_idx
-                pos.lot1_exit_time_utc = bar_close_t.isoformat()
+                slip_l1 = self._cost_engine.compute_slippage_per_unit(
+                    price=pos.lot1_target,
+                    tick_size=tick_size,
+                    segment=pos.segment,
+                    trade_date=trade_dt,
+                    exchange=exchange,
+                    overrides=overrides,
+                )
+                if pos.lot1_qty > 0:
+                    pos.lot1_exited = True
+                    pos.lot1_exit_price = (
+                        round(pos.lot1_target - slip_l1, 6)
+                        if pos.direction == "LONG"
+                        else round(pos.lot1_target + slip_l1, 6)
+                    )
+                    pos.lot1_exit_idx = bar_idx
+                    pos.lot1_exit_time_utc = bar_close_t.isoformat()
+                elif pos.lot2_qty > 0:
+                    if single_lot_exit_mode == "EXIT_AT_T1":
+                        exit_px = (
+                            round(pos.lot1_target - slip_l1, 6)
+                            if pos.direction == "LONG"
+                            else round(pos.lot1_target + slip_l1, 6)
+                        )
+                        return self._finalize_trade(
+                            pos=pos,
+                            lot2_exit_px=exit_px,
+                            exit_time_t=bar_close_t,
+                            exit_reason="SINGLE_LOT_T1_EXIT",
+                            exchange=exchange,
+                            tick_size=tick_size,
+                            overrides=overrides,
+                        )
+                    # TRAIL_AFTER_T1: virtual T1 milestone arms breakeven + ATR(5) runner trail
+                    pos.lot1_exited = True
+                    pos.lot1_exit_price = None
+                    pos.lot1_exit_idx = bar_idx
+                    pos.lot1_exit_time_utc = bar_close_t.isoformat()
 
-        # After Lot 1 exits, evaluate 5-20 bar base -> Breakeven-Trailed Stop & Pivotal ATR trail
+        # After Lot 1 exits/milestone, evaluate 5-20 bar base -> Breakeven-Trailed Stop & ATR(5)
         if pos.lot1_exited and pos.lot1_exit_idx is not None:
             bars_since_l1 = exec_closed.iloc[pos.lot1_exit_idx : bar_idx + 1]
             be_res = evaluate_breakeven_trailed_stop(
@@ -829,12 +1110,13 @@ class BacktestEngine:
                 current_sl=pos.current_sl,
                 lot1_exited=True,
                 recent_closed_bars=bars_since_l1,
+                atr5_value=atr_val,
             )
             if be_res.should_ratchet:
-                pos.current_sl = be_res.new_sl
+                pos.current_sl = round_to_tick(be_res.new_sl, tick_size)
                 pos.breakeven_trailed = True
 
-            # Runner trail via Pivotal Low/High +/- 1 ATR (BT-003, monotonic tighten only)
+            # Runner trail via Pivotal Low/High +/- 1 ATR(5) (BT-003, monotonic tighten only)
             if pos.breakeven_trailed and atr_val is not None and atr_val > 0:
                 if pos.direction == "LONG":
                     pivotal = round_to_tick(
@@ -857,10 +1139,11 @@ class BacktestEngine:
                 pos=pos,
                 lot2_exit_px=exit_px,
                 exit_time_t=bar_close_t,
-                exit_reason="END_OF_SERIES",
+                exit_reason="END_OF_SERIES_MTM",
                 exchange=exchange,
                 tick_size=tick_size,
                 overrides=overrides,
+                is_open_mtm=True,
             )
 
         return None
@@ -875,28 +1158,43 @@ class BacktestEngine:
         exchange: str,
         tick_size: float,
         overrides: CostOverrides | None,
+        is_open_mtm: bool = False,
     ) -> SimulatedBacktestTrade:
         sign = 1.0 if pos.direction == "LONG" else -1.0
+        entry_dt = pos.entry_time_utc.date()
+        l2_dt = exit_time_t.date()
         if pos.lot1_exited and pos.lot1_exit_price is not None and pos.lot1_qty > 0:
             gross_l1 = (pos.lot1_exit_price - pos.entry_price) * pos.lot1_qty * sign
             gross_l2 = (lot2_exit_px - pos.entry_price) * pos.lot2_qty * sign
             gross_pnl = gross_l1 + gross_l2
-            weighted_exit = (
-                pos.lot1_exit_price * pos.lot1_qty + lot2_exit_px * pos.lot2_qty
-            ) / pos.total_qty
             l1_px: float | None = pos.lot1_exit_price
+            l1_iso = pos.lot1_exit_time_utc
+            l1_dt = (
+                pd.Timestamp(l1_iso).tz_convert("UTC").date() if l1_iso else l2_dt
+            )
+            separate_exits = l1_iso is None or l1_iso != exit_time_t.isoformat()
+            if separate_exits:
+                exit_legs = [
+                    (pos.lot1_exit_price, pos.lot1_qty, l1_dt),
+                    (lot2_exit_px, pos.lot2_qty, l2_dt),
+                ]
+            else:
+                weighted_exit = (
+                    pos.lot1_exit_price * pos.lot1_qty + lot2_exit_px * pos.lot2_qty
+                ) / pos.total_qty
+                exit_legs = [(weighted_exit, pos.total_qty, l2_dt)]
         else:
             gross_pnl = (lot2_exit_px - pos.entry_price) * pos.total_qty * sign
-            weighted_exit = lot2_exit_px
+            exit_legs = [(lot2_exit_px, pos.total_qty, l2_dt)]
             l1_px = None
 
-        costs = self._cost_engine.compute_round_trip(
+        costs = self._cost_engine.compute_split_round_trip(
             direction=pos.direction,
             entry_price=pos.entry_price,
-            exit_price=weighted_exit,
-            quantity=pos.total_qty,
+            entry_date=entry_dt,
+            total_qty=pos.total_qty,
+            exit_legs=exit_legs,
             segment=pos.segment,
-            trade_date=exit_time_t.date(),
             tick_size=tick_size,
             exchange=exchange,
             overrides=overrides,
@@ -931,6 +1229,7 @@ class BacktestEngine:
             lot1_exit_time_utc=pos.lot1_exit_time_utc,
             r2_trigger_tag=pos.r2_trigger_tag,
             r5_confluence_grade=pos.r5_confluence_grade,
+            is_open_mtm=is_open_mtm,
         )
 
     @staticmethod
@@ -983,9 +1282,63 @@ class BacktestEngine:
         exec_closed: pd.DataFrame,
         atr_series: pd.Series,
         atr_14_series: pd.Series,
+        daily_closed: pd.DataFrame | None = None,
+        daily_close_ns: NDArray[np.int64] | None = None,
+        weekly_closed: pd.DataFrame | None = None,
+        weekly_close_ns: NDArray[np.int64] | None = None,
+        monthly_closed: pd.DataFrame | None = None,
+        monthly_close_ns: NDArray[np.int64] | None = None,
+        exec_close_ns: NDArray[np.int64] | None = None,
+        atr_period: int = 5,
         cfg: SahilParams | None = None,
     ) -> dict[str, Any]:
         params = cfg or SahilParams()
+        e_len = len(exec_closed)
+        exec_ns = exec_close_ns if exec_close_ns is not None else np.empty(0, dtype="int64")
+
+        def _causal_align_bool_ema(
+            htf_df: pd.DataFrame | None,
+            htf_ns: NDArray[np.int64] | None,
+        ) -> tuple[NDArray[np.bool_], NDArray[np.bool_], bool]:
+            if (
+                htf_df is None
+                or htf_ns is None
+                or htf_df.empty
+                or len(htf_ns) == 0
+                or len(htf_df) < 50
+            ):
+                return np.zeros(e_len, dtype=bool), np.zeros(e_len, dtype=bool), False
+            c = htf_df["close"].to_numpy(dtype=float)
+            e20 = ema(htf_df["close"], 20).to_numpy(dtype=float)
+            e50 = ema(htf_df["close"], 50).to_numpy(dtype=float)
+            bull = (c > e20) & (e20 > e50)
+            bear = (c < e20) & (e20 < e50)
+            idx = np.searchsorted(htf_ns, exec_ns, side="right") - 1
+            valid = idx >= 0
+            out_b = np.zeros(e_len, dtype=bool)
+            out_s = np.zeros(e_len, dtype=bool)
+            out_b[valid] = bull[idx[valid]]
+            out_s[valid] = bear[idx[valid]]
+            return out_b, out_s, True
+
+        # Causal daily ATR(5) carry-forward floor onto exec bars (P1-1)
+        d_atr_floor = np.full(e_len, np.nan)
+        if (
+            daily_closed is not None
+            and daily_close_ns is not None
+            and not daily_closed.empty
+            and len(daily_closed) >= atr_period + 1
+            and len(daily_close_ns) > 0
+            and len(exec_ns) == e_len
+        ):
+            d_atr_vals = atr(daily_closed, period=atr_period).to_numpy(dtype=float)
+            d_idx = np.searchsorted(daily_close_ns, exec_ns, side="right") - 1
+            d_valid = d_idx >= 0
+            d_atr_floor[d_valid] = d_atr_vals[d_idx[d_valid]]
+
+        m_bull, m_bear, m_avail = _causal_align_bool_ema(monthly_closed, monthly_close_ns)
+        w_bull, w_bear, w_avail = _causal_align_bool_ema(weekly_closed, weekly_close_ns)
+        d_bull, d_bear, d_avail = _causal_align_bool_ema(daily_closed, daily_close_ns)
         # Precompute Trend arrays once
         t_len = len(trend_closed)
         if t_len >= 28:
@@ -1081,6 +1434,14 @@ class BacktestEngine:
             "m_cci20": m_cci20,
             "e_atr": atr_series.to_numpy(dtype=float),
             "e_atr14": atr_14_series.to_numpy(dtype=float),
+            "d_atr_floor": d_atr_floor,
+            "ema3_available": m_avail and w_avail and d_avail,
+            "m_bull": m_bull,
+            "m_bear": m_bear,
+            "w_bull": w_bull,
+            "w_bear": w_bear,
+            "d_bull": d_bull,
+            "d_bear": d_bear,
             "e_bb_up": e_bb_up,
             "e_bb_mid": e_bb_mid,
             "e_bb_low": e_bb_low,
@@ -1255,8 +1616,27 @@ class BacktestEngine:
             if not np.isfinite(adx_v) or adx_v <= 25.0:
                 return None, "trend_adx_lt_20"
             exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
+            ema3_avail = bool(cache.get("ema3_available", False))
             for d in directions:
-                aligned = (c_px > e20_v > e50_v) if d == "LONG" else (c_px < e20_v < e50_v)
+                if ema3_avail:
+                    # P1-1: True causal 3-TF EMA scoring (Monthly=1 required for Cash; 3/3 for F&O)
+                    if d == "LONG":
+                        m_ok = bool(cache["m_bull"][bar_idx])
+                        score = (
+                            int(m_ok)
+                            + int(bool(cache["w_bull"][bar_idx]))
+                            + int(bool(cache["d_bull"][bar_idx]))
+                        )
+                    else:
+                        m_ok = bool(cache["m_bear"][bar_idx])
+                        score = (
+                            int(m_ok)
+                            + int(bool(cache["w_bear"][bar_idx]))
+                            + int(bool(cache["d_bear"][bar_idx]))
+                        )
+                    aligned = score == 3 if segment == "FNO" else (m_ok and score >= 1)
+                else:
+                    aligned = (c_px > e20_v > e50_v) if d == "LONG" else (c_px < e20_v < e50_v)
                 if aligned:
                     obv_ok, _ = check_obv_divergence(exec_win, direction=d)
                     if obv_ok:
@@ -1288,7 +1668,17 @@ class BacktestEngine:
         rsi_v = float(cache["m_rsi5"][m_idx])
         stoch_v = float(cache["m_stoch5"][m_idx])
         srsi_v = float(cache["m_srsi"][m_idx])
-        atr_v = float(cache["e_atr"][bar_idx])
+        atr_exec = float(cache["e_atr"][bar_idx])
+        d_floor_arr = cache.get("d_atr_floor")
+        d_floor = float(d_floor_arr[bar_idx]) if d_floor_arr is not None else float("nan")
+        if np.isfinite(atr_exec) and np.isfinite(d_floor) and d_floor > 0:
+            atr_v = max(atr_exec, d_floor)
+        elif np.isfinite(atr_exec):
+            atr_v = atr_exec
+        elif np.isfinite(d_floor) and d_floor > 0:
+            atr_v = d_floor
+        else:
+            atr_v = float("nan")
         if not np.isfinite(rsi_v) or not np.isfinite(atr_v) or atr_v <= 0:
             return None, "momentum_no_pullback"
 
@@ -1377,30 +1767,21 @@ class BacktestEngine:
                 first_block = first_block or "price_action_wait"
                 continue
 
-            bb_up = float(cache["e_bb_up"][bar_idx])
-            bb_low = float(cache["e_bb_low"][bar_idx])
+            # P1-1: Honor params.lot1_rr (1.5R default) without mixing Modified BB into sahil_5param
             if d == "LONG":
                 entry = round_to_tick(h_px + atr_v, tick_size)
                 sl = round_to_tick(l_px - atr_v, tick_size)
                 if (entry - sl) < atr_v:
                     sl = round_to_tick(entry - atr_v, tick_size)
                 r_pts = entry - sl
-                raw_tgt = (
-                    max(bb_up, entry + r_pts)
-                    if np.isfinite(bb_up) and bb_up > entry
-                    else (entry + params.lot1_rr * r_pts)
-                )
+                raw_tgt = entry + params.lot1_rr * r_pts
             else:
                 entry = round_to_tick(l_px - atr_v, tick_size)
                 sl = round_to_tick(h_px + atr_v, tick_size)
                 if (sl - entry) < atr_v:
                     sl = round_to_tick(entry + atr_v, tick_size)
                 r_pts = sl - entry
-                raw_tgt = (
-                    min(bb_low, entry - r_pts)
-                    if np.isfinite(bb_low) and bb_low < entry
-                    else (entry - params.lot1_rr * r_pts)
-                )
+                raw_tgt = entry - params.lot1_rr * r_pts
             return (
                 _make_sig(
                     d,

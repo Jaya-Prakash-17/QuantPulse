@@ -78,6 +78,8 @@ class BacktestRunRequest(BaseModel):
     mc_mode: Literal["bootstrap", "permutation"] = "bootstrap"
     cost_overrides: CostOverrideSchema | None = None
     sahil_params: SahilParamsSchema | None = None
+    single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1"
+    simulate_circuit_breaker: bool = True
 
 
 class BatchBacktestRequest(BaseModel):
@@ -92,39 +94,70 @@ class BatchBacktestRequest(BaseModel):
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     cash_fallback_on_oversized: bool = True
     sahil_params: SahilParamsSchema | None = None
+    single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1"
+    simulate_circuit_breaker: bool = True
 
 
 def _load_mtf_frames(
     exchange: str, segment: str, symbol: str, style: StyleProfile
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, bool]:
+) -> tuple[
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    bool,
+    pd.DataFrame | None,
+    pd.DataFrame | None,
+    pd.DataFrame | None,
+]:
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
     eod_fallback = False
     if exec_df.empty and tf.exec_tf != "1D":
-        daily_df = read_candles(exchange, segment, "1D", symbol)
-        if not daily_df.empty:
-            exec_df = daily_df
+        daily_fallback = read_candles(exchange, segment, "1D", symbol)
+        if not daily_fallback.empty:
+            exec_df = daily_fallback
             eod_fallback = True
     if exec_df.empty:
         raise FileNotFoundError(
             f"No historical {tf.exec_tf} or 1D candles found in Parquet lake for "
             f"{exchange}/{segment}/{symbol}."
         )
-    mom_df = (
+    daily_df = (
         exec_df
-        if eod_fallback or tf.momentum_tf == tf.exec_tf
-        else read_candles(exchange, segment, tf.momentum_tf, symbol)
+        if tf.exec_tf == "1D" or eod_fallback
+        else read_candles(exchange, segment, "1D", symbol)
     )
-    trend_df = (
-        mom_df
-        if tf.trend_tf == tf.momentum_tf
-        else read_candles(exchange, segment, tf.trend_tf, symbol)
-    )
+    weekly_df = read_candles(exchange, segment, "1W", symbol)
+    monthly_df = read_candles(exchange, segment, "1M", symbol)
+
+    if eod_fallback:
+        # P1-1: Degrade cleanly to 1W / 1D / 1D (POSITIONAL_EOD_FALLBACK), never silent 1D/1D/1D
+        mom_df = exec_df
+        trend_df = weekly_df if not weekly_df.empty else exec_df
+    else:
+        mom_df = (
+            exec_df
+            if tf.momentum_tf == tf.exec_tf
+            else read_candles(exchange, segment, tf.momentum_tf, symbol)
+        )
+        trend_df = (
+            mom_df
+            if tf.trend_tf == tf.momentum_tf
+            else read_candles(exchange, segment, tf.trend_tf, symbol)
+        )
     if mom_df.empty:
         mom_df = exec_df
     if trend_df.empty:
         trend_df = mom_df
-    return trend_df, mom_df, exec_df, eod_fallback
+    return (
+        trend_df,
+        mom_df,
+        exec_df,
+        eod_fallback,
+        daily_df if not daily_df.empty else None,
+        weekly_df if not weekly_df.empty else None,
+        monthly_df if not monthly_df.empty else None,
+    )
 
 
 def _serialize_report(report: BacktestReport) -> dict[str, Any]:
@@ -134,6 +167,9 @@ def _serialize_report(report: BacktestReport) -> dict[str, Any]:
             k: asdict(v) for k, v in report.performance_summary.items()
         },
         "list_of_trades": [asdict(t) for t in report.list_of_trades],
+        "open_position_mtm": (
+            asdict(report.open_position_mtm) if report.open_position_mtm is not None else None
+        ),
         "properties": report.properties,
         "monte_carlo": asdict(report.monte_carlo),
         "warnings": report.warnings,
@@ -167,6 +203,11 @@ def _run_backtest_subprocess(
     cash_fallback_on_oversized: bool,
     eod_fallback_used: bool,
     sahil_params: SahilParams | None = None,
+    daily_df: pd.DataFrame | None = None,
+    weekly_df: pd.DataFrame | None = None,
+    monthly_df: pd.DataFrame | None = None,
+    single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
+    simulate_circuit_breaker: bool = True,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
     engine = BacktestEngine()
@@ -192,6 +233,11 @@ def _run_backtest_subprocess(
         cash_fallback_on_oversized=cash_fallback_on_oversized,
         eod_fallback_used=eod_fallback_used,
         sahil_params=sahil_params,
+        daily_df=daily_df,
+        weekly_df=weekly_df,
+        monthly_df=monthly_df,
+        single_lot_exit_mode=single_lot_exit_mode,
+        simulate_circuit_breaker=simulate_circuit_breaker,
     )
 
 
@@ -208,7 +254,15 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
             ),
         )
     try:
-        trend_df, mom_df, exec_df, eod_fallback = await asyncio.to_thread(
+        (
+            trend_df,
+            mom_df,
+            exec_df,
+            eod_fallback,
+            daily_df,
+            weekly_df,
+            monthly_df,
+        ) = await asyncio.to_thread(
             _load_mtf_frames,
             payload.exchange,
             payload.segment,
@@ -269,6 +323,11 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
                 eod_fallback_used=eod_fallback,
                 sahil_params=s_params,
+                daily_df=daily_df,
+                weekly_df=weekly_df,
+                monthly_df=monthly_df,
+                single_lot_exit_mode=payload.single_lot_exit_mode,
+                simulate_circuit_breaker=payload.simulate_circuit_breaker,
             )
             report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
@@ -312,6 +371,8 @@ def _run_batch_backtest_sync(
     directions: tuple[str, ...],
     cash_fallback_on_oversized: bool,
     sahil_params: SahilParams | None,
+    single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
+    simulate_circuit_breaker: bool = True,
 ) -> dict[str, Any]:
     engine = BacktestEngine()
     rows: list[dict[str, Any]] = []
@@ -321,7 +382,9 @@ def _run_batch_backtest_sync(
         if not sym:
             continue
         try:
-            t_df, m_df, e_df, eod_fb = _load_mtf_frames(exchange, segment, sym, style)
+            t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
+                exchange, segment, sym, style
+            )
             lot, _, _ = resolve_contract_lot_size(symbol=sym, segment=segment)
             rep = engine.run(
                 symbol=sym,
@@ -341,6 +404,11 @@ def _run_batch_backtest_sync(
                 cash_fallback_on_oversized=cash_fallback_on_oversized,
                 eod_fallback_used=eod_fb,
                 sahil_params=sahil_params,
+                daily_df=d_df,
+                weekly_df=w_df,
+                monthly_df=mo_df,
+                single_lot_exit_mode=single_lot_exit_mode,
+                simulate_circuit_breaker=simulate_circuit_breaker,
             )
             ov = rep.overview
             all_m = rep.performance_summary.get("all")
@@ -417,6 +485,8 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             directions=tuple(payload.directions),
             cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
             sahil_params=s_params,
+            single_lot_exit_mode=payload.single_lot_exit_mode,
+            simulate_circuit_breaker=payload.simulate_circuit_breaker,
         )
         return await loop.run_in_executor(pool, fn)
 

@@ -62,6 +62,7 @@ class RiskSnapshot:
     current_oas: int
     current_r_value: float
     size_multiplier: float
+    react_consecutive_wins: int = 0
 
 
 def _to_snapshot(row: RiskState) -> RiskSnapshot:
@@ -78,6 +79,7 @@ def _to_snapshot(row: RiskState) -> RiskSnapshot:
         current_oas=row.current_oas,
         current_r_value=row.current_r_value,
         size_multiplier=row.size_multiplier,
+        react_consecutive_wins=int(getattr(row, "react_consecutive_wins", 0) or 0),
     )
 
 
@@ -110,7 +112,6 @@ class RiskEngineService:
             if min_losses_to_unlock is not None
             else settings.risk.min_losses_to_unlock
         )
-        self._react_win_counters: dict[tuple[str, str], int] = {}
 
     async def get_or_create_state(
         self,
@@ -142,6 +143,7 @@ class RiskEngineService:
                     logged_losses_count=0,
                     system_accuracy_pct=float(tier.accuracy_pct),
                     current_loss_streak=0,
+                    react_consecutive_wins=0,
                     circuit_state=CircuitState.INDIFFERENT.value,
                     current_obs_pct=tier.table_obs_pct,
                     current_oas=tier.oas,
@@ -181,11 +183,10 @@ class RiskEngineService:
                     "unlock via CAPA review first."
                 )
 
-            key = (strategy_key, style_profile)
             if net_pnl < 0:
                 row.logged_losses_count += 1
                 row.current_loss_streak += 1
-                self._react_win_counters[key] = 0
+                row.react_consecutive_wins = 0
                 tier = resolve_risk_tier(
                     empirical_accuracy_pct=empirical_accuracy_pct,
                     logged_losses_count=row.logged_losses_count,
@@ -202,16 +203,17 @@ class RiskEngineService:
                 if prev_state in (CircuitState.INDIFFERENT, CircuitState.ALERT):
                     # RISK-004: Single winning trade resets streak only from INDIFFERENT/ALERT
                     row.current_loss_streak = 0
+                    row.react_consecutive_wins = 0
                     new_state = CircuitState.INDIFFERENT
                     reason = f"Winning trade reset streak from {prev_state.value}"
                 else:
                     # In REACT (0.5R): 1 win keeps 0.5R; 2 consecutive wins step back to ALERT
-                    wins = self._react_win_counters.get(key, 0) + 1
-                    self._react_win_counters[key] = wins
+                    wins = int(row.react_consecutive_wins or 0) + 1
+                    row.react_consecutive_wins = wins
                     if wins >= 2:
                         row.current_loss_streak = max(0, tier.alert_at)
                         new_state = CircuitState.ALERT
-                        self._react_win_counters[key] = 0
+                        row.react_consecutive_wins = 0
                         reason = "Two consecutive REACT wins stepped back to ALERT"
                     else:
                         new_state = CircuitState.REACT
@@ -283,6 +285,7 @@ class RiskEngineService:
                 min_losses_to_unlock=self._min_losses,
             )
             row.current_loss_streak = 0
+            row.react_consecutive_wins = 0
             row.circuit_state = CircuitState.INDIFFERENT.value
             row.size_multiplier = 1.0
             row.system_accuracy_pct = float(tier.accuracy_pct)
@@ -295,7 +298,6 @@ class RiskEngineService:
                 risk_capital_mode=self._capital_mode,
             )
             row.updated_at_utc = datetime.now(UTC)
-            self._react_win_counters[(strategy_key, style_profile)] = 0
 
             session.add(
                 RiskAuditLog(

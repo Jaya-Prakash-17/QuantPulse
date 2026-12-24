@@ -494,7 +494,9 @@ def apply_demerger_spos_back_adjustment(
         curr_o = float(work["open"].iloc[ex_idx])
         if prev_c <= 0 or curr_o <= 0:
             continue
-        gap_ratio = abs(curr_o - prev_c) / prev_c
+        if curr_o >= prev_c:
+            continue
+        gap_ratio = (prev_c - curr_o) / prev_c
         if gap_ratio <= gap_threshold:
             continue
         spos_factor = prev_c / curr_o

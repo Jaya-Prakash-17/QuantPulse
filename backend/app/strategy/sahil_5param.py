@@ -26,7 +26,6 @@ from backend.app.indicators.technical import (
     cci,
     check_obv_divergence,
     ema,
-    modified_bollinger,
     round_to_tick,
     rsi,
     stoch_rsi,
@@ -606,13 +605,7 @@ class Sahil5ParamStrategy:
         sig_high = float(exec_closed["high"].iloc[-1])
         sig_low = float(exec_closed["low"].iloc[-1])
 
-        bb_upper = float("nan")
-        bb_lower = float("nan")
-        if len(exec_closed) >= 20:
-            bb = modified_bollinger(exec_closed["close"], period=20, num_std=1.0)
-            bb_upper = float(bb["upper"].iloc[-1])
-            bb_lower = float(bb["lower"].iloc[-1])
-
+        # Pure Sahil Lot 1 target honors lot1_rr (1.5R default) without mixing BB bands
         if direction == "LONG":
             entry = round_to_tick(sig_high + atr_val, tick_size)
             sl = round_to_tick(sig_low - atr_val, tick_size)
@@ -620,12 +613,7 @@ class Sahil5ParamStrategy:
             if (entry - sl) < atr_val:
                 sl = round_to_tick(entry - atr_val, tick_size)
             risk_pts = entry - sl
-            fallback_target = entry + lot1_rr * risk_pts
-            raw_target = (
-                max(bb_upper, entry + risk_pts)
-                if np.isfinite(bb_upper) and bb_upper > entry
-                else fallback_target
-            )
+            raw_target = entry + lot1_rr * risk_pts
             return entry, sl, round_to_tick(raw_target, tick_size)
 
         entry = round_to_tick(sig_low - atr_val, tick_size)
@@ -633,12 +621,7 @@ class Sahil5ParamStrategy:
         if (sl - entry) < atr_val:
             sl = round_to_tick(entry + atr_val, tick_size)
         risk_pts = sl - entry
-        fallback_target = entry - lot1_rr * risk_pts
-        raw_target = (
-            min(bb_lower, entry - risk_pts)
-            if np.isfinite(bb_lower) and bb_lower < entry
-            else fallback_target
-        )
+        raw_target = entry - lot1_rr * risk_pts
         return entry, sl, round_to_tick(raw_target, tick_size)
 
 

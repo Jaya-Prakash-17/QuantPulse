@@ -167,9 +167,20 @@ def backup_sqlite_db(
 
 
 async def ensure_database_schema(engine: AsyncEngine | None = None) -> None:
-    """Create missing SQLite operational tables idempotently on server startup."""
+    """Create missing SQLite operational tables and columns idempotently on startup."""
+    from sqlalchemy import text
+
     from backend.app.models.tables import Base
 
     target_engine = engine or _async_engine
     async with target_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        res = await conn.execute(text("PRAGMA table_info(risk_state)"))
+        cols = {row[1] for row in res.fetchall()}
+        if "react_consecutive_wins" not in cols:
+            await conn.execute(
+                text(
+                    "ALTER TABLE risk_state "
+                    "ADD COLUMN react_consecutive_wins INTEGER NOT NULL DEFAULT 0"
+                )
+            )

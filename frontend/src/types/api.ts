@@ -706,7 +706,7 @@ export interface BacktestRunPayload {
   style_profile: StyleProfile;
   initial_capital: number;
   tick_size: number;
-  lot_size: number;
+  lot_size?: number | null;
   directions: Direction[];
   random_seed: number;
   mc_runs: number;
@@ -761,10 +761,12 @@ export interface BacktestReportResponse {
     equity_curve: Array<number | { time?: string; equity: number; drawdown_pct?: number }>;
     data_mode?: string;
     sizing_mode?: string;
+    open_position_mtm?: SimulatedBacktestTrade | null;
     diagnostic?: BacktestDiagnostic;
   };
   performance_summary: Record<string, TwelveMetricAudit>;
   list_of_trades: SimulatedBacktestTrade[];
+  open_position_mtm?: SimulatedBacktestTrade | null;
   properties: Record<string, unknown>;
   monte_carlo: MonteCarloResult;
   warnings: string[];

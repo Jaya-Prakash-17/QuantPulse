@@ -26,7 +26,7 @@ schedules:
         gst_pct: 0.18                    # 18% on (Brokerage + Exch + SEBI + IPFT)
         dp_charges:
           enabled: true
-          per_sell_scrip: 15.93          # ~₹15.93 (configurable, Groww DP charge)
+          per_sell_scrip: 13.50          # ₹13.50 pre-GST (+18% GST = ₹15.93 Groww DP charge)
           gst_on_dp_pct: 0.18
         slippage:
           default_mode: "ticks"

@@ -26,6 +26,7 @@ from backend.app.backtest.cost_engine import IndianCostEngine
 from backend.app.brokers.base import TickEvent
 from backend.app.core.config import settings
 from backend.app.core.exceptions import RiskCircuitBreakerError
+from backend.app.indicators.technical import atr
 from backend.app.journal.alerts import AlertEventType, AlertService
 from backend.app.models.database import write_session
 from backend.app.models.tables import PaperTrade
@@ -239,6 +240,61 @@ class PaperTradingSimulator:
                 )
 
                 if trade.status == "PENDING" and trade.entry_price is not None:
+                    # P0-2: Cancel pending order if expired (TTL) or SL breached prior to trigger
+                    expires_iso = snap.get("expires_at_utc")
+                    if expires_iso:
+                        try:
+                            exp_dt = datetime.fromisoformat(str(expires_iso))
+                            if exp_dt.tzinfo is None:
+                                exp_dt = exp_dt.replace(tzinfo=UTC)
+                            if tick_dt >= exp_dt:
+                                trade.status = "CANCELLED"
+                                trade.lot1_status = "CANCELLED"
+                                trade.lot2_status = "CANCELLED"
+                                note = str(trade.capa_notes or "").strip()
+                                trade.capa_notes = (
+                                    f"{note} | SETUP_EXPIRED_TTL" if note else "SETUP_EXPIRED_TTL"
+                                )
+                                updates.append(
+                                    PaperTradeUpdate(
+                                        trade_id=trade.id,
+                                        symbol=trade.symbol,
+                                        status="CANCELLED",
+                                        fill_badge=SIMULATED_FILLS_BADGE,
+                                        entry_price=trade.entry_price,
+                                        net_pnl=None,
+                                        realized_r=None,
+                                        behavior_penalty=0,
+                                        warning="Pending order expired (TTL).",
+                                    )
+                                )
+                                continue
+                        except ValueError:
+                            pass
+                    if trade.initial_sl is not None and _is_sl_hit(
+                        trade.direction, tick.ltp, float(trade.initial_sl)
+                    ):
+                        trade.status = "CANCELLED"
+                        trade.lot1_status = "CANCELLED"
+                        trade.lot2_status = "CANCELLED"
+                        note = str(trade.capa_notes or "").strip()
+                        trade.capa_notes = (
+                            f"{note} | SETUP_INVALIDATED_SL" if note else "SETUP_INVALIDATED_SL"
+                        )
+                        updates.append(
+                            PaperTradeUpdate(
+                                trade_id=trade.id,
+                                symbol=trade.symbol,
+                                status="CANCELLED",
+                                fill_badge=SIMULATED_FILLS_BADGE,
+                                entry_price=trade.entry_price,
+                                net_pnl=None,
+                                realized_r=None,
+                                behavior_penalty=0,
+                                warning="Pending order invalidated: price breached initial SL.",
+                            )
+                        )
+                        continue
                     fill_px = self._check_trigger_fill(
                         order_type=trade.order_type,
                         trigger_price=trade.entry_price,
@@ -312,8 +368,14 @@ class PaperTradingSimulator:
                         and trade.lot1_status == "OPEN"
                         and _is_target_hit(trade.direction, tick.ltp, float(lot1_target))
                     ):
+                        # P1-2: Apply adverse slippage on Lot 1 exit fill
+                        l1_fill = (
+                            round(float(lot1_target) - slip, 4)
+                            if trade.direction == "LONG"
+                            else round(float(lot1_target) + slip, 4)
+                        )
                         trade.lot1_status = "CLOSED"
-                        trade.lot1_exit_price = float(lot1_target)
+                        trade.lot1_exit_price = l1_fill
                         trade.lot1_exit_time_utc = tick_dt
                         self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
                         lot1_alerts.append(trade.symbol)
@@ -329,7 +391,32 @@ class PaperTradingSimulator:
                                 behavior_penalty=0,
                             )
                         )
-                    elif trade.lot1_status == "CLOSED":
+                    elif (
+                        lot1_target is not None
+                        and (trade.lot1_qty or 0) == 0
+                        and (trade.lot2_qty or 0) > 0
+                        and trade.lot1_status not in ("MILESTONE_HIT", "CLOSED")
+                        and _is_target_hit(trade.direction, tick.ltp, float(lot1_target))
+                    ):
+                        # P0-1: Virtual T1 milestone arms breakeven + ATR(5) runner trail
+                        trade.lot1_status = "MILESTONE_HIT"
+                        trade.lot1_exit_price = None
+                        trade.lot1_exit_time_utc = tick_dt
+                        self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
+                        lot1_alerts.append(trade.symbol)
+                        updates.append(
+                            PaperTradeUpdate(
+                                trade_id=trade.id,
+                                symbol=trade.symbol,
+                                status="OPEN",
+                                fill_badge=SIMULATED_FILLS_BADGE,
+                                entry_price=trade.entry_price,
+                                net_pnl=None,
+                                realized_r=None,
+                                behavior_penalty=0,
+                            )
+                        )
+                    elif trade.lot1_status in ("CLOSED", "MILESTONE_HIT"):
                         self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
 
         for sym in lot1_alerts:
@@ -419,17 +506,13 @@ class PaperTradingSimulator:
 
     @staticmethod
     def _maybe_ratchet_lot2_sl(*, trade: PaperTrade, exchange: str) -> bool:
-        """Ratchet Lot 2 SL to entry once Lot 1 exits and 5-20 closed bars hold (P2-02)."""
+        """Ratchet & continuously trail Lot 2 SL via Breakeven + ATR(5) (P0-1, RISK-006)."""
         if (
-            trade.lot1_status != "CLOSED"
+            trade.lot1_status not in ("CLOSED", "MILESTONE_HIT")
             or (trade.lot2_qty or 0) <= 0
             or trade.entry_price is None
             or trade.current_sl is None
         ):
-            return False
-        if trade.direction == "LONG" and trade.current_sl >= trade.entry_price:
-            return False
-        if trade.direction == "SHORT" and trade.current_sl <= trade.entry_price:
             return False
 
         try:
@@ -448,6 +531,13 @@ class PaperTradingSimulator:
         if closed.empty:
             return False
 
+        atr5_val: float | None = None
+        if len(closed) >= 5:
+            atr_s = atr(closed, period=5)
+            last_atr = float(atr_s.iloc[-1]) if not atr_s.empty else float("nan")
+            if last_atr > 0 and last_atr == last_atr:
+                atr5_val = last_atr
+
         if trade.lot1_exit_time_utc is not None and "bar_close_time" in closed.columns:
             lot1_ts = pd.Timestamp(trade.lot1_exit_time_utc)
             if lot1_ts.tzinfo is None:
@@ -463,6 +553,7 @@ class PaperTradingSimulator:
             current_sl=trade.current_sl,
             lot1_exited=True,
             recent_closed_bars=closed,
+            atr5_value=atr5_val,
         )
         if trail.should_ratchet:
             trade.current_sl = round(trail.new_sl, 4)
@@ -504,23 +595,44 @@ class PaperTradingSimulator:
         trade.lot2_exit_time_utc = exit_time_utc
         trade.status = "CLOSED"
 
+        entry_dt = (
+            trade.entry_time_utc.date()
+            if trade.entry_time_utc is not None
+            else exit_time_utc.date()
+        )
         if trade.lot1_status == "CLOSED" and trade.lot1_exit_price is not None and l1_qty > 0:
             gross = (
                 (trade.lot1_exit_price - trade.entry_price) * l1_qty * sign
                 + (exit_price - trade.entry_price) * l2_qty * sign
             )
-            weighted_exit = (trade.lot1_exit_price * l1_qty + exit_price * l2_qty) / qty
+            l1_dt = (
+                trade.lot1_exit_time_utc.date()
+                if trade.lot1_exit_time_utc is not None
+                else exit_time_utc.date()
+            )
+            separate_exits = (
+                trade.lot1_exit_time_utc is None
+                or trade.lot1_exit_time_utc != exit_time_utc
+            )
+            if separate_exits:
+                exit_legs = [
+                    (float(trade.lot1_exit_price), l1_qty, l1_dt),
+                    (exit_price, l2_qty, exit_time_utc.date()),
+                ]
+            else:
+                weighted = (trade.lot1_exit_price * l1_qty + exit_price * l2_qty) / qty
+                exit_legs = [(weighted, qty, exit_time_utc.date())]
         else:
             gross = (exit_price - trade.entry_price) * qty * sign
-            weighted_exit = exit_price
+            exit_legs = [(exit_price, qty, exit_time_utc.date())]
 
-        costs = self._cost_engine.compute_round_trip(
+        costs = self._cost_engine.compute_split_round_trip(
             direction=trade.direction,
             entry_price=trade.entry_price,
-            exit_price=weighted_exit,
-            quantity=qty,
+            entry_date=entry_dt,
+            total_qty=qty,
+            exit_legs=exit_legs,
             segment=trade.segment,
-            trade_date=exit_time_utc.date(),
             tick_size=tick_size,
             exchange=exchange,
         )

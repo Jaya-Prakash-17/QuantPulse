@@ -262,7 +262,7 @@ class TestBacktestDiagnosticAndCashFallback:
         )
         assert bt_resp.status_code == 200
         body = bt_resp.json()
-        assert body["overview"]["data_mode"] == "EOD_FALLBACK"
+        assert body["overview"]["data_mode"] == "POSITIONAL_EOD_FALLBACK"
         assert body["overview"]["diagnostic"]["first_available_date"] == "2021-03-26"
 
         bad_strat = client.post(
@@ -289,7 +289,9 @@ class TestBacktestDiagnosticAndCashFallback:
 
         engine = BacktestEngine()
         for sym in ("MCX", "KALYANKJIL", "RELIANCE", "BAJFINANCE", "TCS"):
-            t_df, m_df, e_df, eod_fb = _load_mtf_frames("NSE", "FNO", sym, StyleProfile.SWING_CORE)
+            t_df, m_df, e_df, eod_fb, *_ = _load_mtf_frames(
+                "NSE", "FNO", sym, StyleProfile.SWING_CORE
+            )
             lot, _, _ = resolve_contract_lot_size(symbol=sym, segment="FNO")
             res = engine.run(
                 symbol=sym,

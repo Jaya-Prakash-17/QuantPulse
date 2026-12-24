@@ -216,6 +216,9 @@ class RiskState(Base):
     current_loss_streak: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    react_consecutive_wins: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     circuit_state: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

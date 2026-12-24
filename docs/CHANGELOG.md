@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.24] - 2026-12-24
+### Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md` & `config/cost_schedules.yaml`: Logged End-to-End Audit P0/P1/P2 fixes (`SINGLE_LOT_FALLBACK` T1 milestone/trail, pending TTL + SL invalidation, `GAP_CHASE_REJECTED` + re-anchoring, causal `daily_atr5` floor, pure `lot1_rr` Sahil target, 3-TF `ema_score_leader`, `POSITIONAL_EOD_FALLBACK` `1W/1D/1D`, DP `13.50` pre-GST = `₹15.93`, split-leg brokerage/slippage, persisted `react_consecutive_wins` via `0006_risk_react_wins`, backtest circuit-breaker sim, downward-only SPOS demerger guard, `END_OF_SERIES_MTM` separation, pre-`start_date` warmup, `plus_di`/`minus_di` persistence, and `BacktestLab` lot-size loading race).
+
 ## [2.0.23] - 2026-12-24
 ### Added & Changed
 - **[Antigravity]** `docs/04_SAHIL_5PARAM_AND_RISK_ENGINE.md` & `docs/SESSION_STATE.md`: Updated canonical spec for **QuantPulse Ultimate Master Upgrade** — corporate-action ledger/SPOS demerger healing (`0005_corp_actions_upgrade`, `11/11` golden checks PASS, `CORP_ACTION_PENDING` quarantine), strict R1 (`ADX` in `(25, 75]`, `+DI > 25 & -DI < 20` / mirrored Short, no EMA fallback), R2 Oversold Reclaim Hook (`R2_DIRECT_OVERSOLD` vs `R2_OVERSOLD_RECLAIM`), `ATR(5)` execution/carry-forward floor & Lot-2 trail, R5 Confluence Grade (`A+/A/B/C`), `Mod BB ddof=0` TV parity, `Monthly == 1` gating, `POST /api/v1/backtest/batch`, TradingView-style `fx` / split BacktestTradeChart, calm `EOD MODE` banner/pill, and `/charts` `limit<=5000` alignment.

@@ -92,7 +92,7 @@ class TestEffectiveDatedIndianCostEngine:
             trade_date=trade_dt,
         )
         assert cash_sell.brokerage == pytest.approx(10.0)
-        assert cash_sell.dp_charge == pytest.approx(15.93 * 1.18)
+        assert cash_sell.dp_charge == pytest.approx(13.50 * 1.18)
 
         # Cost Drawer override disables DP & customizes STT
         custom = engine.compute_leg_cost(
