@@ -351,6 +351,7 @@ class TestBacktestEngineRealism:
         report = engine.run(
             symbol="RELIANCE",
             segment="CASH",
+            style=StyleProfile.POSITIONAL,
             trend_df=bars,
             momentum_df=bars,
             exec_df=bars,

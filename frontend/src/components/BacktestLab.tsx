@@ -848,6 +848,10 @@ export function BacktestLab({
                   data-testid="backtest-diagnostic-banner"
                   className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200"
                 >
+                  <strong className="mr-1.5 text-cyan-100">
+                    {report.overview.style_profile.toUpperCase()} •{" "}
+                    {report.overview.exec_tf ?? (report.overview.data_mode === "POSITIONAL_EOD_FALLBACK" ? "1D" : "—")}
+                  </strong>
                   {report.overview.diagnostic.summary_note}
                   {report.overview.diagnostic.cash_fallback_used_count > 0
                     ? " • Cash-Equivalent Sizing"
@@ -1022,8 +1026,23 @@ export function BacktestLab({
                                 {tr.direction}
                               </td>
                               <td className="tabular-mono py-1.5 pr-2 text-slate-200">
-                                {formatNum(tr.entry_price)} → {formatNum(tr.lot2_exit_price)}
-                                <div className="text-[10px] text-slate-400">{tr.exit_reason}</div>
+                                {tr.lot1_exit_price !== null ? (
+                                  <div>
+                                    {formatNum(tr.entry_price)} → L1:{formatNum(tr.lot1_exit_price)} / L2:{formatNum(tr.lot2_exit_price)}
+                                  </div>
+                                ) : (
+                                  <div>
+                                    {formatNum(tr.entry_price)} → {formatNum(tr.lot2_exit_price)}
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                                  <span>{tr.exit_reason}</span>
+                                  {(tr.rollover_count ?? 0) > 0 && (
+                                    <span className="rounded bg-amber-500/15 px-1 text-amber-300">
+                                      Rolls: {tr.rollover_count} ({formatInr(tr.rollover_charges ?? 0)})
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-1.5 pr-2 text-[10px]">
                                 <span className="rounded bg-[#161F30] px-1 py-0.5 text-cyan-200">

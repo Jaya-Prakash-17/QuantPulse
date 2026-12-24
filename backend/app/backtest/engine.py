@@ -15,9 +15,10 @@ Single Responsibility: Deterministic trade simulation & 4-tab report builder.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
-from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import numpy as np
@@ -59,6 +60,28 @@ from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
 
 ENGINE_VERSION = "2.0.0"
 _EVAL_WINDOW_BARS = 300
+_NSE_TUESDAY_EXPIRY_EFFECTIVE = date(2025, 9, 1)
+
+
+def nse_monthly_expiry_date(year: int, month: int) -> date:
+    """Return NSE monthly equity F&O expiry date for (year, month).
+
+    - Prior to 2025-09-01: last Thursday of the month (weekday == 3).
+    - On or after 2025-09-01: last Tuesday of the month (weekday == 1).
+    """
+    last_dom = calendar.monthrange(year, month)[1]
+    candidate = date(year, month, last_dom)
+    target_weekday = 1 if candidate >= _NSE_TUESDAY_EXPIRY_EFFECTIVE else 3
+    delta = (candidate.weekday() - target_weekday) % 7
+    return candidate - timedelta(days=delta)
+
+
+def nse_rollover_target_date(expiry: date) -> date:
+    """Return expiry minus 1 weekday trading day (skips Sat/Sun)."""
+    roll = expiry - timedelta(days=1)
+    while roll.weekday() >= 5:
+        roll -= timedelta(days=1)
+    return roll
 
 
 def _prepare_closed_htf(df: pd.DataFrame) -> tuple[pd.DataFrame, NDArray[np.int64]]:
@@ -111,6 +134,8 @@ class SimulatedBacktestTrade:
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
     is_open_mtm: bool = False
+    rollover_count: int = 0
+    rollover_charges: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +192,10 @@ class _OpenPosition:
     lot1_exit_time_utc: str | None = None
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
+    rollover_count: int = 0
+    rollover_charges: float = 0.0
+    rollover_slippage: float = 0.0
+    rolled_expiries: set[date] = field(default_factory=set)
 
 
 def compute_candles_sha256(exec_df: pd.DataFrame) -> str:
@@ -229,6 +258,9 @@ class BacktestEngine:
         max_entry_gap_r: float = 0.5,
         simulate_circuit_breaker: bool = True,
         quit_cooldown_bars: int = 20,
+        simulate_fno_rollover: bool = True,
+        rollover_basis_pct: float = 0.0055,
+        rollover_flat_inr_per_lot: float | None = None,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         cfg = sahil_params or SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
@@ -238,10 +270,13 @@ class BacktestEngine:
         exec_tf = STYLE_MATRIX[style].exec_tf
         if eod_fallback_used:
             exec_tf = "1D"
+        is_daily_or_higher = exec_tf in ("1D", "1W", "1M")
+        runner_min_base_bars = 5 if is_daily_or_higher else 15
+        runner_pivot_lookback = 5 if is_daily_or_higher else 15
         eff_max_pending_bars = (
             max_pending_bars
             if max_pending_bars is not None
-            else (3 if exec_tf in ("1D", "1W", "1M") else 5)
+            else (3 if is_daily_or_higher else 5)
         )
 
         # P2-2: Keep full history for indicator warmup BEFORE slicing loop to [start_date, end_date]
@@ -339,6 +374,24 @@ class BacktestEngine:
             if precomputed_signals is None and not exec_closed.empty
             else None
         )
+
+        # Causal Daily ATR(5) carry-forward floor available even when precomputed_signals is set
+        if pre_eval is not None:
+            daily_atr_floor_arr: NDArray[np.float64] = pre_eval["d_atr_floor"]
+        elif (
+            daily_df is not None
+            and not daily_df.empty
+            and len(daily_closed) >= atr_period + 1
+            and len(daily_close_ns) > 0
+            and len(exec_close_ns) == len(exec_closed)
+        ):
+            d_vals = atr(daily_closed, period=atr_period).to_numpy(dtype=float)
+            d_idx = np.searchsorted(daily_close_ns, exec_close_ns, side="right") - 1
+            daily_atr_floor_arr = np.full(len(exec_closed), np.nan)
+            d_valid = d_idx >= 0
+            daily_atr_floor_arr[d_valid] = d_vals[d_idx[d_valid]]
+        else:
+            daily_atr_floor_arr = np.full(len(exec_closed), np.nan)
 
         tier = resolve_risk_tier(empirical_accuracy_pct=21.0, logged_losses_count=0)
         one_r = initial_capital / tier.oas
@@ -478,6 +531,15 @@ class BacktestEngine:
             exec_atr_i = (
                 float(atr_series.iloc[i]) if np.isfinite(atr_series.iloc[i]) else None
             )
+            d_floor_i = (
+                float(daily_atr_floor_arr[i])
+                if i < len(daily_atr_floor_arr) and np.isfinite(daily_atr_floor_arr[i])
+                else None
+            )
+            if exec_atr_i is not None and d_floor_i is not None and d_floor_i > 0:
+                runner_atr_i: float | None = max(exec_atr_i, d_floor_i)
+            else:
+                runner_atr_i = exec_atr_i if exec_atr_i is not None else d_floor_i
 
             # 1. Manage existing open position (conservative SL-before-Target, gap-through SL)
             if position is not None:
@@ -490,13 +552,51 @@ class BacktestEngine:
                     bar_close=b_close,
                     bar_close_t=bar_close_t,
                     exec_closed=exec_closed,
-                    atr_val=exec_atr_i,
+                    atr_val=runner_atr_i,
                     exchange=exchange,
                     tick_size=tick_size,
                     overrides=cost_overrides,
                     force_close=(i == sim_end_idx),
                     single_lot_exit_mode=single_lot_exit_mode,
+                    min_base_bars=runner_min_base_bars,
+                    pivot_lookback=runner_pivot_lookback,
                 )
+                if closed_trade is None and simulate_fno_rollover and position.segment == "FNO":
+                    exp_dt = nse_monthly_expiry_date(trade_dt.year, trade_dt.month)
+                    roll_dt = nse_rollover_target_date(exp_dt)
+                    next_dt = bar_dates_arr[i + 1] if i < sim_end_idx else None
+                    crossed_roll = (
+                        exp_dt not in position.rolled_expiries
+                        and position.entry_time_utc.date() <= roll_dt
+                        and (
+                            (next_dt is not None and trade_dt <= roll_dt < next_dt)
+                            or (trade_dt > roll_dt and position.entry_time_utc.date() < exp_dt)
+                        )
+                    )
+                    if crossed_roll:
+                        open_qty = (
+                            position.lot2_qty
+                            if position.lot1_exited and position.lot1_qty > 0
+                            else position.total_qty
+                        )
+                        roll_chg, roll_slip = self._cost_engine.compute_rollover_cost(
+                            direction=position.direction,
+                            price=b_close,
+                            quantity=open_qty,
+                            trade_date=trade_dt,
+                            lot_size=lot_size,
+                            tick_size=tick_size,
+                            exchange=exchange,
+                            basis_pct=rollover_basis_pct,
+                            flat_inr_per_lot=rollover_flat_inr_per_lot,
+                            overrides=cost_overrides,
+                        )
+                        position.rollover_count += 1
+                        position.rollover_charges = round(position.rollover_charges + roll_chg, 2)
+                        position.rollover_slippage = round(
+                            position.rollover_slippage + roll_slip, 2
+                        )
+                        position.rolled_expiries.add(exp_dt)
                 if closed_trade is not None:
                     if closed_trade.is_open_mtm:
                         open_position_mtm = closed_trade
@@ -660,13 +760,15 @@ class BacktestEngine:
                                 bar_close=b_close,
                                 bar_close_t=bar_close_t,
                                 exec_closed=exec_closed,
-                                atr_val=exec_atr_i,
+                                atr_val=runner_atr_i,
                                 exchange=exchange,
                                 tick_size=tick_size,
                                 overrides=cost_overrides,
                                 force_close=(i == sim_end_idx),
                                 allow_gap_open_check=False,
                                 single_lot_exit_mode=single_lot_exit_mode,
+                                min_base_bars=runner_min_base_bars,
+                                pivot_lookback=runner_pivot_lookback,
                             )
                             if closed_same is not None:
                                 if closed_same.is_open_mtm:
@@ -876,6 +978,7 @@ class BacktestEngine:
             "symbol": symbol,
             "segment": segment,
             "style_profile": style.value,
+            "exec_tf": exec_tf,
             "initial_capital": round(initial_capital, 2),
             "final_equity": round(equity, 2),
             "net_profit": round(equity - initial_capital, 2),
@@ -907,6 +1010,12 @@ class BacktestEngine:
             "simulate_circuit_breaker": simulate_circuit_breaker,
             "max_pending_bars": eff_max_pending_bars,
             "max_entry_gap_r": max_entry_gap_r,
+            "exec_tf": exec_tf,
+            "simulate_fno_rollover": simulate_fno_rollover,
+            "rollover_basis_pct": rollover_basis_pct,
+            "rollover_flat_inr_per_lot": rollover_flat_inr_per_lot,
+            "runner_min_base_bars": runner_min_base_bars,
+            "runner_pivot_lookback": runner_pivot_lookback,
             "data_hash": data_hash,
             "random_seed": random_seed,
             "mc_runs": mc_runs,
@@ -998,6 +1107,8 @@ class BacktestEngine:
         force_close: bool,
         allow_gap_open_check: bool = True,
         single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
+        min_base_bars: int = 5,
+        pivot_lookback: int = 5,
     ) -> SimulatedBacktestTrade | None:
         trade_dt = bar_close_t.date()
         slip = self._cost_engine.compute_slippage_per_unit(
@@ -1101,7 +1212,7 @@ class BacktestEngine:
                     pos.lot1_exit_idx = bar_idx
                     pos.lot1_exit_time_utc = bar_close_t.isoformat()
 
-        # After Lot 1 exits/milestone, evaluate 5-20 bar base -> Breakeven-Trailed Stop & ATR(5)
+        # After Lot 1 exits/milestone, evaluate TF-aware base -> Breakeven-Trailed Stop & ATR(5)
         if pos.lot1_exited and pos.lot1_exit_idx is not None:
             bars_since_l1 = exec_closed.iloc[pos.lot1_exit_idx : bar_idx + 1]
             be_res = evaluate_breakeven_trailed_stop(
@@ -1110,6 +1221,8 @@ class BacktestEngine:
                 current_sl=pos.current_sl,
                 lot1_exited=True,
                 recent_closed_bars=bars_since_l1,
+                min_base_bars=min_base_bars,
+                max_base_bars=max(20, min_base_bars),
                 atr5_value=atr_val,
             )
             if be_res.should_ratchet:
@@ -1120,12 +1233,14 @@ class BacktestEngine:
             if pos.breakeven_trailed and atr_val is not None and atr_val > 0:
                 if pos.direction == "LONG":
                     pivotal = round_to_tick(
-                        float(bars_since_l1["low"].tail(5).min()) - atr_val, tick_size
+                        float(bars_since_l1["low"].tail(pivot_lookback).min()) - atr_val,
+                        tick_size,
                     )
                     pos.current_sl = max(pos.current_sl, pivotal)
                 else:
                     pivotal = round_to_tick(
-                        float(bars_since_l1["high"].tail(5).max()) + atr_val, tick_size
+                        float(bars_since_l1["high"].tail(pivot_lookback).max()) + atr_val,
+                        tick_size,
                     )
                     pos.current_sl = min(pos.current_sl, pivotal)
 
@@ -1199,7 +1314,9 @@ class BacktestEngine:
             exchange=exchange,
             overrides=overrides,
         )
-        net_pnl = gross_pnl - costs.total_charges
+        total_charges = round(costs.total_charges + pos.rollover_charges, 2)
+        total_slippage = round(costs.slippage_rupees + pos.rollover_slippage, 2)
+        net_pnl = gross_pnl - total_charges
         realized_r = (net_pnl / pos.planned_r_rupees) if pos.planned_r_rupees > 0 else 0.0
 
         return SimulatedBacktestTrade(
@@ -1221,8 +1338,8 @@ class BacktestEngine:
             exit_reason=exit_reason,
             breakeven_trailed=pos.breakeven_trailed,
             gross_pnl=round(gross_pnl, 2),
-            total_charges=costs.total_charges,
-            slippage_rupees=costs.slippage_rupees,
+            total_charges=total_charges,
+            slippage_rupees=total_slippage,
             net_pnl=round(net_pnl, 2),
             planned_r_rupees=round(pos.planned_r_rupees, 2),
             realized_r=round(realized_r, 4),
@@ -1230,6 +1347,8 @@ class BacktestEngine:
             r2_trigger_tag=pos.r2_trigger_tag,
             r5_confluence_grade=pos.r5_confluence_grade,
             is_open_mtm=is_open_mtm,
+            rollover_count=pos.rollover_count,
+            rollover_charges=round(pos.rollover_charges, 2),
         )
 
     @staticmethod

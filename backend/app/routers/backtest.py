@@ -80,6 +80,9 @@ class BacktestRunRequest(BaseModel):
     sahil_params: SahilParamsSchema | None = None
     single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1"
     simulate_circuit_breaker: bool = True
+    simulate_fno_rollover: bool = True
+    rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
+    rollover_flat_inr_per_lot: float | None = Field(default=None, ge=0.0, le=50_000.0)
 
 
 class BatchBacktestRequest(BaseModel):
@@ -96,6 +99,9 @@ class BatchBacktestRequest(BaseModel):
     sahil_params: SahilParamsSchema | None = None
     single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1"
     simulate_circuit_breaker: bool = True
+    simulate_fno_rollover: bool = True
+    rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
+    rollover_flat_inr_per_lot: float | None = Field(default=None, ge=0.0, le=50_000.0)
 
 
 def _load_mtf_frames(
@@ -208,6 +214,9 @@ def _run_backtest_subprocess(
     monthly_df: pd.DataFrame | None = None,
     single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
     simulate_circuit_breaker: bool = True,
+    simulate_fno_rollover: bool = True,
+    rollover_basis_pct: float = 0.0055,
+    rollover_flat_inr_per_lot: float | None = None,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
     engine = BacktestEngine()
@@ -238,6 +247,9 @@ def _run_backtest_subprocess(
         monthly_df=monthly_df,
         single_lot_exit_mode=single_lot_exit_mode,
         simulate_circuit_breaker=simulate_circuit_breaker,
+        simulate_fno_rollover=simulate_fno_rollover,
+        rollover_basis_pct=rollover_basis_pct,
+        rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
     )
 
 
@@ -328,6 +340,9 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 monthly_df=monthly_df,
                 single_lot_exit_mode=payload.single_lot_exit_mode,
                 simulate_circuit_breaker=payload.simulate_circuit_breaker,
+                simulate_fno_rollover=payload.simulate_fno_rollover,
+                rollover_basis_pct=payload.rollover_basis_pct,
+                rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
             )
             report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
@@ -373,6 +388,9 @@ def _run_batch_backtest_sync(
     sahil_params: SahilParams | None,
     single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
     simulate_circuit_breaker: bool = True,
+    simulate_fno_rollover: bool = True,
+    rollover_basis_pct: float = 0.0055,
+    rollover_flat_inr_per_lot: float | None = None,
 ) -> dict[str, Any]:
     engine = BacktestEngine()
     rows: list[dict[str, Any]] = []
@@ -409,6 +427,9 @@ def _run_batch_backtest_sync(
                 monthly_df=mo_df,
                 single_lot_exit_mode=single_lot_exit_mode,
                 simulate_circuit_breaker=simulate_circuit_breaker,
+                simulate_fno_rollover=simulate_fno_rollover,
+                rollover_basis_pct=rollover_basis_pct,
+                rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
             )
             ov = rep.overview
             all_m = rep.performance_summary.get("all")
@@ -487,6 +508,9 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             sahil_params=s_params,
             single_lot_exit_mode=payload.single_lot_exit_mode,
             simulate_circuit_breaker=payload.simulate_circuit_breaker,
+            simulate_fno_rollover=payload.simulate_fno_rollover,
+            rollover_basis_pct=payload.rollover_basis_pct,
+            rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
         )
         return await loop.run_in_executor(pool, fn)
 

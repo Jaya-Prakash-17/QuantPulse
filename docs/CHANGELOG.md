@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.26] - 2026-12-24
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged Daily-ATR runner trailing floor (`max(exec_atr5, daily_atr5_floor)` + TF-aware `5` vs `15`-bar base/pivot), NSE monthly F&O expiry rollover engine (Thu pre-`2025-09-01` / Tue on/after `2025-09-01`, `0.55%` LONG basis / `0%` SHORT, optional flat `₹/lot`), and `BacktestLab` `STYLE • exec_tf` / `L1/L2` / `Rolls` UI transparency.
+
 ## [2.0.25] - 2026-12-24
 ### Added
 - **[Antigravity]** `AGENTS.md`: Added `AGENT-016` (**Feature-Branch Push Policy**) requiring agents to create and push a separate `feat/*` / `fix/*` branch and never push directly to `main` / `master` unless explicitly instructed.

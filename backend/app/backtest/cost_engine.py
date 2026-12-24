@@ -411,3 +411,64 @@ class IndianCostEngine:
             exit=exit_sum,
             slippage_rupees=round(slip_total, 2),
         )
+
+    def compute_rollover_cost(
+        self,
+        *,
+        direction: str,
+        price: float,
+        quantity: int,
+        trade_date: date,
+        lot_size: int = 1,
+        tick_size: float = 0.05,
+        exchange: str = "NSE",
+        basis_pct: float = 0.0055,
+        flat_inr_per_lot: float | None = None,
+        overrides: CostOverrides | None = None,
+    ) -> tuple[float, float]:
+        """Compute one NSE monthly F&O expiry rollover cost (total_charge, slippage_rupees).
+
+        - If ``flat_inr_per_lot`` is set, charges ``flat_inr_per_lot * lots`` directly.
+        - Otherwise charges 1 SELL leg + 1 BUY leg (statutory + brokerage) plus
+          ``basis_pct`` carry on LONG positions (0.0% conservative on SHORT).
+        """
+        if quantity <= 0 or price <= 0:
+            return 0.0, 0.0
+        if flat_inr_per_lot is not None:
+            lots = max(1, quantity // max(1, lot_size))
+            return round(float(flat_inr_per_lot) * lots, 2), 0.0
+
+        sell_leg = self.compute_leg_cost(
+            side="SELL",
+            price=price,
+            quantity=quantity,
+            segment="FNO",
+            trade_date=trade_date,
+            exchange=exchange,
+            overrides=overrides,
+        )
+        buy_leg = self.compute_leg_cost(
+            side="BUY",
+            price=price,
+            quantity=quantity,
+            segment="FNO",
+            trade_date=trade_date,
+            exchange=exchange,
+            overrides=overrides,
+        )
+        one_way_slip = self.compute_slippage_per_unit(
+            price=price,
+            tick_size=tick_size,
+            segment="FNO",
+            trade_date=trade_date,
+            exchange=exchange,
+            overrides=overrides,
+        )
+        slip_total = round(one_way_slip * 2.0 * quantity, 2)
+        basis_cost = (
+            abs(price * quantity) * max(0.0, float(basis_pct))
+            if direction == "LONG"
+            else 0.0
+        )
+        total = round(sell_leg.total + buy_leg.total + basis_cost, 2)
+        return total, slip_total

@@ -618,6 +618,9 @@ export interface SimulatedBacktestTrade {
   lot1_exit_time_utc?: string | null;
   r2_trigger_tag?: string;
   r5_confluence_grade?: string;
+  is_open_mtm?: boolean;
+  rollover_count?: number;
+  rollover_charges?: number;
 }
 
 export interface SahilParamsPayload {
@@ -746,6 +749,7 @@ export interface BacktestReportResponse {
     symbol: string;
     segment: Segment;
     style_profile: string;
+    exec_tf?: string;
     initial_capital: number;
     final_equity: number;
     net_profit: number;
