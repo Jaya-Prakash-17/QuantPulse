@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added & Fixed
+- **[Antigravity]** **Backtest In-Flight Loading Overlay & Stale-Results Guard (`frontend/src/components/BacktestLab.tsx`, `frontend/src/App.test.tsx`, `AGENT-014`):**
+  - Dimmed and disabled previous results (`pointer-events-none select-none opacity-35`, `aria-busy="true"`) with centered `role="status"` loading overlays (`backtest-loading-overlay` and `batch-loading-overlay`, spinning `Loader2`, animated progress bar, strategy/symbol/style context) during active single-symbol and F&O batch runs.
+  - Disabled `Single Symbol` / `F&O Batch` mode toggle and non-Properties report tabs while running, guarded batch row clicks when `isBatchRunning`, and swapped `Play`/`Layers` button icons for `Loader2` spinners.
+  - Added regression test in `frontend/src/App.test.tsx` verifying overlay appearance, `aria-busy`, disabled tabs/mode toggle, dimming classes, and clean recovery once the pending run resolves.
+  - **Verified:** `npm --prefix frontend run typecheck` (`0` errors), `npm --prefix frontend test -- --run` (`11 passed` across 2 files), and `npm --prefix frontend run build` (`1.33s`).
 - **[Antigravity]** **Backtest Slippage Scaling, P&L Math Transparency, Stale-Style Badge & Comprehensive README (`main`, `AGENT-013`, `AGENT-014`):**
   - `frontend/src/components/BacktestLab.tsx`:
     - Fixed `percent` slippage 100× scaling bug in both `executeSingleBacktest()` and `executeBatchBacktest()` via shared `computeSlippageOverride()` (divides `%` input by `100` to match `cost_engine.py`'s decimal fraction and clamps `[0, 5]`).

@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.37] - 2026-12-24
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged in-flight backtest loading/dimming overlays for both single-symbol and F&O batch modes (`pointer-events-none`, `opacity-35`, `aria-busy`, disabled report tabs & mode toggle, spinning `Loader2` indicators) + regression test in `App.test.tsx` (`11/11` vitest, `tsc` clean, `vite build` `1.33s`).
+
 ## [2.0.36] - 2026-12-24
 ### Fixed & Changed
 - **[Antigravity]** `README.md` & `docs/SESSION_STATE.md`: Logged `BacktestLab.tsx` `percent` slippage ÷100 fix (`0.05%` -> `0.0005`), safe mode-switch defaults, `Slip:` toolbar pill, `Gross` + reconciliation tooltip in `List of Trades`, stale-style warning badge, regression test in `App.test.tsx`, and comprehensive end-to-end user guide rewrite in `README.md` (`223/223` pytest, `10/10` vitest, `vite build` `1.34s`).

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { Layers, Play, SlidersHorizontal } from "lucide-react";
+import { Layers, Loader2, Play, SlidersHorizontal } from "lucide-react";
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
@@ -706,11 +706,12 @@ export function BacktestLab({
             <button
               type="button"
               data-testid="bt-mode-single"
+              disabled={isRunning || isBatchRunning}
               onClick={() => {
                 setError(null);
                 setMode("single");
               }}
-              className={`rounded px-2.5 py-1 font-semibold ${
+              className={`rounded px-2.5 py-1 font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
                 mode === "single" ? "bg-[#06B6D4] text-slate-950" : "text-slate-400 hover:text-white"
               }`}
             >
@@ -719,11 +720,12 @@ export function BacktestLab({
             <button
               type="button"
               data-testid="bt-mode-batch"
+              disabled={isRunning || isBatchRunning}
               onClick={() => {
                 setError(null);
                 setMode("batch");
               }}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
                 mode === "batch" ? "bg-[#06B6D4] text-slate-950" : "text-slate-400 hover:text-white"
               }`}
             >
@@ -891,7 +893,11 @@ export function BacktestLab({
               data-testid="run-backtest-btn"
               className="inline-flex items-center gap-1.5 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
             >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              {isRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
               {isRunning ? "Running 10k Sim…" : lotSizeLoading ? "Loading Lot…" : "Run Backtest"}
             </button>
           ) : (
@@ -902,7 +908,11 @@ export function BacktestLab({
               data-testid="run-batch-backtest-btn"
               className="inline-flex items-center gap-1.5 rounded-md bg-[#06B6D4] px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-60"
             >
-              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              {isBatchRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
               {isBatchRunning ? "Testing ~223 F&O…" : "Run F&O Portfolio Batch"}
             </button>
           )}
@@ -969,70 +979,104 @@ export function BacktestLab({
               </div>
             )}
           </div>
-          {!batchReport ? (
-            <p className="text-xs text-slate-400 py-8 text-center">
-              Click <strong>Run F&amp;O Portfolio Batch</strong> to rank all active NSE F&amp;O stocks by expectancy.
-            </p>
-          ) : (
-            <div className="overflow-x-auto max-h-[520px]">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-[#0B0F17] border-b border-[#1E2430] text-[11px] uppercase text-slate-400">
-                  <tr>
-                    <th className="py-2 px-2">Symbol</th>
-                    <th className="py-2 px-2">Trades</th>
-                    <th className="py-2 px-2">Signals</th>
-                    <th className="py-2 px-2">Win %</th>
-                    <th className="py-2 px-2">PF</th>
-                    <th className="py-2 px-2">Net P&amp;L %</th>
-                    <th className="py-2 px-2">Max DD %</th>
-                    <th className="py-2 px-2">Expectancy R</th>
-                    <th className="py-2 px-2">Skew</th>
-                    <th className="py-2 px-2">Mode</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1E2430]/60 tabular-mono">
-                  {batchReport.results.map((r) => (
-                    <tr
-                      key={r.symbol}
-                      onClick={() => void executeSingleBacktest(r.symbol, "FNO")}
-                      className="cursor-pointer hover:bg-[#161F30]/70"
-                    >
-                      <td className="py-1.5 px-2 font-sans font-bold text-cyan-300">
-                        {r.symbol}
-                        {r.has_open_mtm && (
-                          <span className="ml-1 rounded bg-amber-500/20 px-1 text-[9px] font-semibold text-amber-300">
-                            MTM
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-1.5 px-2">{r.total_trades}</td>
-                      <td className="py-1.5 px-2 text-slate-400">{r.signals_fired ?? "—"}</td>
-                      <td className="py-1.5 px-2">{formatNum(r.win_rate_pct, 1)}%</td>
-                      <td className="py-1.5 px-2">{formatNum(r.profit_factor, 2)}</td>
-                      <td
-                        className={`py-1.5 px-2 font-semibold ${
-                          r.net_profit_pct >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
-                        }`}
-                      >
-                        {r.net_profit_pct >= 0 ? "+" : ""}
-                        {formatNum(r.net_profit_pct, 2)}%
-                      </td>
-                      <td className="py-1.5 px-2 text-[#EF4444]">-{formatNum(r.max_drawdown_pct, 2)}%</td>
-                      <td
-                        className={`py-1.5 px-2 font-bold ${
-                          r.expectancy_r >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
-                        }`}
-                      >
-                        {formatNum(r.expectancy_r, 3)}R
-                      </td>
-                      <td className="py-1.5 px-2">{formatNum(r.skewness, 2)}</td>
-                      <td className="py-1.5 px-2 font-sans text-[10px] text-slate-400">{r.data_mode}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="relative" aria-busy={isBatchRunning}>
+            <div
+              className={
+                isBatchRunning
+                  ? "pointer-events-none select-none opacity-35 transition-opacity"
+                  : "transition-opacity"
+              }
+            >
+              {!batchReport ? (
+                <p className="text-xs text-slate-400 py-8 text-center">
+                  Click <strong>Run F&amp;O Portfolio Batch</strong> to rank all active NSE F&amp;O stocks by expectancy.
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-[520px]">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-[#0B0F17] border-b border-[#1E2430] text-[11px] uppercase text-slate-400">
+                      <tr>
+                        <th className="py-2 px-2">Symbol</th>
+                        <th className="py-2 px-2">Trades</th>
+                        <th className="py-2 px-2">Signals</th>
+                        <th className="py-2 px-2">Win %</th>
+                        <th className="py-2 px-2">PF</th>
+                        <th className="py-2 px-2">Net P&amp;L %</th>
+                        <th className="py-2 px-2">Max DD %</th>
+                        <th className="py-2 px-2">Expectancy R</th>
+                        <th className="py-2 px-2">Skew</th>
+                        <th className="py-2 px-2">Mode</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E2430]/60 tabular-mono">
+                      {batchReport.results.map((r) => (
+                        <tr
+                          key={r.symbol}
+                          onClick={() => {
+                            if (!isBatchRunning) void executeSingleBacktest(r.symbol, "FNO");
+                          }}
+                          className="cursor-pointer hover:bg-[#161F30]/70"
+                        >
+                          <td className="py-1.5 px-2 font-sans font-bold text-cyan-300">
+                            {r.symbol}
+                            {r.has_open_mtm && (
+                              <span className="ml-1 rounded bg-amber-500/20 px-1 text-[9px] font-semibold text-amber-300">
+                                MTM
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2">{r.total_trades}</td>
+                          <td className="py-1.5 px-2 text-slate-400">{r.signals_fired ?? "—"}</td>
+                          <td className="py-1.5 px-2">{formatNum(r.win_rate_pct, 1)}%</td>
+                          <td className="py-1.5 px-2">{formatNum(r.profit_factor, 2)}</td>
+                          <td
+                            className={`py-1.5 px-2 font-semibold ${
+                              r.net_profit_pct >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+                            }`}
+                          >
+                            {r.net_profit_pct >= 0 ? "+" : ""}
+                            {formatNum(r.net_profit_pct, 2)}%
+                          </td>
+                          <td className="py-1.5 px-2 text-[#EF4444]">-{formatNum(r.max_drawdown_pct, 2)}%</td>
+                          <td
+                            className={`py-1.5 px-2 font-bold ${
+                              r.expectancy_r >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+                            }`}
+                          >
+                            {formatNum(r.expectancy_r, 3)}R
+                          </td>
+                          <td className="py-1.5 px-2">{formatNum(r.skewness, 2)}</td>
+                          <td className="py-1.5 px-2 font-sans text-[10px] text-slate-400">{r.data_mode}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
+            {isBatchRunning && (
+              <div
+                data-testid="batch-loading-overlay"
+                role="status"
+                aria-live="polite"
+                className="absolute inset-0 z-20 flex items-center justify-center rounded-lg bg-[#0B0F17]/65 backdrop-blur-[1px]"
+              >
+                <div className="mx-4 w-full max-w-md rounded-xl border border-cyan-500/35 bg-[#111827]/95 p-4 text-center shadow-xl">
+                  <Loader2 className="mx-auto h-5 w-5 animate-spin text-cyan-400" aria-hidden="true" />
+                  <div className="mt-2 text-xs font-semibold text-white">
+                    Running F&amp;O Portfolio Batch…
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    {strategyKey} • {expectedStyleProfile.toUpperCase()} — testing ~223 active NSE F&amp;O stocks.
+                    Previous results are disabled until complete.
+                  </div>
+                  <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[#1E2430]">
+                    <div className="h-full w-2/3 animate-pulse rounded-full bg-gradient-to-r from-cyan-500/40 via-cyan-400 to-emerald-400/60" />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         /* Resizable Split Workspace: Top Interactive Trade Chart / Bottom 5-Tab Strategy Tester */
@@ -1073,9 +1117,10 @@ export function BacktestLab({
                     key={tab.id}
                     type="button"
                     role="tab"
+                    disabled={isRunning && tab.id !== "properties"}
                     aria-selected={activeTab === tab.id}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       activeTab === tab.id
                         ? "bg-[#06B6D4] text-slate-950"
                         : "text-slate-400 hover:text-white"
@@ -1118,7 +1163,18 @@ export function BacktestLab({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 text-xs">
+            <div
+              className="relative flex-1 overflow-y-auto p-3 text-xs"
+              data-testid="backtest-results-body"
+              aria-busy={isRunning && activeTab !== "properties"}
+            >
+              <div
+                className={
+                  isRunning && activeTab !== "properties"
+                    ? "pointer-events-none select-none opacity-35 transition-opacity"
+                    : "transition-opacity"
+                }
+              >
               {activeTab === "overview" && (
                 report ? (
                   <div className="space-y-3">
@@ -1366,6 +1422,29 @@ export function BacktestLab({
               )}
 
               {activeTab === "properties" && renderPropertiesPanel()}
+              </div>
+              {isRunning && activeTab !== "properties" && (
+                <div
+                  data-testid="backtest-loading-overlay"
+                  role="status"
+                  aria-live="polite"
+                  className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0F17]/65 backdrop-blur-[1px]"
+                >
+                  <div className="mx-4 w-full max-w-md rounded-xl border border-cyan-500/35 bg-[#111827]/95 p-4 text-center shadow-xl">
+                    <Loader2 className="mx-auto h-5 w-5 animate-spin text-cyan-400" aria-hidden="true" />
+                    <div className="mt-2 text-xs font-semibold text-white">
+                      Running {strategyKey} on {symbol.trim().toUpperCase()}…
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-400">
+                      {expectedStyleProfile.toUpperCase()} • {mcRunsStr} Monte Carlo runs • April 1, 2026 Indian costs.
+                      Previous results are disabled until this run completes.
+                    </div>
+                    <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[#1E2430]">
+                      <div className="h-full w-2/3 animate-pulse rounded-full bg-gradient-to-r from-cyan-500/40 via-emerald-400 to-cyan-400/60" />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </Panel>
         </Group>

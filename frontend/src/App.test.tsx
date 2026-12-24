@@ -1041,4 +1041,50 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     await waitFor(() => expect(screen.getByTestId("stale-style-badge")).toBeTruthy());
     expect(screen.getByTestId("stale-style-badge").textContent).toContain("swing_core");
   });
+
+  it("dims and disables previous backtest results with loading overlay while a new run is in flight", async () => {
+    const { fetchMock } = createMockFetch({ withSignals: true });
+    let resolveSecondRun: (() => void) | null = null;
+    let runCount = 0;
+
+    const gatedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/backtest/run")) {
+        runCount += 1;
+        if (runCount === 2) {
+          await new Promise<void>((resolve) => {
+            resolveSecondRun = resolve;
+          });
+        }
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", gatedFetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    await waitFor(() => expect(screen.getByLabelText("Backtest")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    await waitFor(() => expect(screen.getByTestId("run-backtest-btn")).toBeTruthy());
+
+    // First run finishes and populates Overview
+    fireEvent.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(screen.getByTestId("mc-quit-streak-callout")).toBeTruthy());
+    expect(screen.queryByTestId("backtest-loading-overlay")).toBeNull();
+
+    // Second run stays in flight -> stale results are disabled & loading overlay is shown
+    fireEvent.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(screen.getByTestId("backtest-loading-overlay")).toBeTruthy());
+    expect(screen.getByTestId("backtest-results-body").getAttribute("aria-busy")).toBe("true");
+    expect((screen.getByRole("tab", { name: "List of Trades" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("bt-mode-batch") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("backtest-results-body").firstElementChild?.className).toContain("pointer-events-none");
+    expect(screen.getByTestId("backtest-results-body").firstElementChild?.className).toContain("opacity-35");
+
+    // Resolve second run -> overlay clears and results become interactive again
+    resolveSecondRun!();
+    await waitFor(() => expect(screen.queryByTestId("backtest-loading-overlay")).toBeNull());
+    expect(screen.getByTestId("backtest-results-body").getAttribute("aria-busy")).toBe("false");
+    expect((screen.getByRole("tab", { name: "List of Trades" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
