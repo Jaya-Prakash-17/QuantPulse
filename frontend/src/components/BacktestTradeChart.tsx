@@ -18,16 +18,19 @@ import type {
 } from "lightweight-charts";
 
 import { formatInr, formatNum } from "../constants/styles";
-import type { ChartCandlePoint, SimulatedBacktestTrade } from "../types/api";
+import type { ChartCandlePoint, ChartInterval, SimulatedBacktestTrade } from "../types/api";
+
+const BACKTEST_CHART_INTERVALS: ReadonlyArray<ChartInterval> = ["1H", "1D", "1W", "1M"];
 
 interface BacktestTradeChartProps {
   symbol: string;
-  interval: string;
+  interval: ChartInterval;
   candles: ChartCandlePoint[];
   trades: SimulatedBacktestTrade[];
   selectedTrade: SimulatedBacktestTrade | null;
   height?: number;
   isLoading?: boolean;
+  onIntervalChange?: (next: ChartInterval) => void;
 }
 
 function canCreate2dCanvas(): boolean {
@@ -39,11 +42,22 @@ function canCreate2dCanvas(): boolean {
   }
 }
 
-function nearestBarTime(candles: ChartCandlePoint[], isoUtc: string | null | undefined): number | null {
+function maxBarGapSeconds(interval: ChartInterval): number {
+  if (interval === "1M") return 32 * 86_400;
+  if (interval === "1W") return 8 * 86_400;
+  if (interval === "1D") return 5 * 86_400;
+  return 4 * 86_400;
+}
+
+function nearestBarTime(
+  candles: ChartCandlePoint[],
+  isoUtc: string | null | undefined,
+  interval: ChartInterval,
+): number | null {
   if (!isoUtc || candles.length === 0) return null;
   const targetSec = Math.floor(Date.parse(isoUtc) / 1000);
   if (!Number.isFinite(targetSec)) return null;
-  const maxGapSec = 3 * 86_400;
+  const maxGapSec = maxBarGapSeconds(interval);
   if (targetSec < candles[0].time - maxGapSec || targetSec > candles[candles.length - 1].time + maxGapSec) {
     return null;
   }
@@ -72,6 +86,7 @@ export function BacktestTradeChart({
   selectedTrade,
   height = 380,
   isLoading = false,
+  onIntervalChange,
 }: BacktestTradeChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -168,9 +183,9 @@ export function BacktestTradeChart({
     if (candles.length === 0 || trades.length === 0) return [];
     const list: SeriesMarker<Time>[] = [];
     for (const tr of trades) {
-      const entryT = nearestBarTime(candles, tr.entry_time_utc);
-      const exitT = nearestBarTime(candles, tr.exit_time_utc);
-      const l1T = tr.lot1_exit_time_utc ? nearestBarTime(candles, tr.lot1_exit_time_utc) : null;
+      const entryT = nearestBarTime(candles, tr.entry_time_utc, interval);
+      const exitT = nearestBarTime(candles, tr.exit_time_utc, interval);
+      const l1T = tr.lot1_exit_time_utc ? nearestBarTime(candles, tr.lot1_exit_time_utc, interval) : null;
       const isSelected = selectedTrade?.trade_id === tr.trade_id;
       if (entryT !== null) {
         list.push({
@@ -202,7 +217,7 @@ export function BacktestTradeChart({
     }
     list.sort((a, b) => Number(a.time) - Number(b.time));
     return list;
-  }, [candles, trades, selectedTrade?.trade_id]);
+  }, [candles, trades, selectedTrade?.trade_id, interval]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -231,8 +246,8 @@ export function BacktestTradeChart({
     const nextLines: IPriceLine[] = [];
 
     if (selectedTrade) {
-      const eT = nearestBarTime(candles, selectedTrade.entry_time_utc);
-      const xT = nearestBarTime(candles, selectedTrade.exit_time_utc);
+      const eT = nearestBarTime(candles, selectedTrade.entry_time_utc, interval);
+      const xT = nearestBarTime(candles, selectedTrade.exit_time_utc, interval);
       const isWin = selectedTrade.net_pnl >= 0;
       connSeries.applyOptions({ color: isWin ? "#10B981" : "#EF4444" });
       if (eT !== null && xT !== null && xT >= eT) {
@@ -293,27 +308,7 @@ export function BacktestTradeChart({
       chart.timeScale().fitContent();
     }
     priceLinesRef.current = nextLines;
-  }, [candles, markers, selectedTrade]);
-
-  if (isLoading && candles.length === 0) {
-    return (
-      <div
-        className="animate-pulse rounded-lg border border-[#1E2430] bg-[#0B0F17]"
-        style={{ height }}
-      />
-    );
-  }
-
-  if (candles.length === 0) {
-    return (
-      <div
-        className="flex items-center justify-center rounded-lg border border-dashed border-[#1E2430] bg-[#0B0F17] p-6 text-xs text-slate-400"
-        style={{ height }}
-      >
-        Run a backtest to inspect interactive trade markers, PnL connectors &amp; R:R brackets.
-      </div>
-    );
-  }
+  }, [candles, markers, selectedTrade, interval]);
 
   const riskPts = selectedTrade
     ? Math.abs(selectedTrade.entry_price - selectedTrade.initial_sl)
@@ -333,6 +328,37 @@ export function BacktestTradeChart({
           <span className="font-sans font-semibold text-white">
             {symbol} • {interval} Strategy Tester Chart
           </span>
+
+          {onIntervalChange && (
+            <div
+              role="group"
+              aria-label="Backtest Chart Timeframe"
+              data-testid="backtest-chart-tf-switcher"
+              className="inline-flex items-center rounded-md border border-[#2A3142] bg-[#111827] p-0.5 text-[10px]"
+            >
+              {BACKTEST_CHART_INTERVALS.map((iv) => {
+                const active = iv === interval;
+                return (
+                  <button
+                    key={iv}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`bt-tf-${iv}`}
+                    disabled={isLoading && active}
+                    onClick={() => onIntervalChange(iv)}
+                    className={`rounded px-2 py-0.5 font-semibold transition ${
+                      active
+                        ? "bg-[#06B6D4] text-slate-950"
+                        : "text-slate-300 hover:bg-[#161F30] hover:text-white"
+                    }`}
+                  >
+                    {iv}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <span className="rounded bg-[#161F30] px-1.5 py-0.5 text-[10px] text-slate-300">
             {trades.length} trade(s)
           </span>
@@ -383,7 +409,19 @@ export function BacktestTradeChart({
         )}
       </div>
 
-      {canvasUnavailable ? (
+      {isLoading && candles.length === 0 ? (
+        <div
+          className="animate-pulse bg-[#0B0F17]"
+          style={{ height }}
+        />
+      ) : candles.length === 0 ? (
+        <div
+          className="flex items-center justify-center p-6 text-xs text-slate-400"
+          style={{ height }}
+        >
+          No {interval} candles available for {symbol}. Run a backtest or choose another timeframe ({BACKTEST_CHART_INTERVALS.join(" / ")}).
+        </div>
+      ) : canvasUnavailable ? (
         <div
           className="flex flex-col justify-center gap-1 px-4 py-3 text-xs text-slate-300 tabular-mono"
           style={{ height }}

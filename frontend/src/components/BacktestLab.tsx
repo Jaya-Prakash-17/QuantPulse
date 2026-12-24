@@ -11,6 +11,7 @@ import type {
   BacktestRunHistoryItem,
   BatchBacktestResponse,
   ChartCandlePoint,
+  ChartInterval,
   Direction,
   Exchange,
   FnoLotSizeResponse,
@@ -110,7 +111,16 @@ export function BacktestLab({
   const [mcMode, setMcMode] = useState<"bootstrap" | "permutation">("bootstrap");
   const [mcRunsStr, setMcRunsStr] = useState<string>("10000");
   const [randomSeedStr, setRandomSeedStr] = useState<string>("42");
-  const [directions] = useState<Direction[]>(["LONG", "SHORT"]);
+  const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
+
+  function toggleDirection(dir: Direction) {
+    setDirections((prev) => {
+      if (prev.includes(dir)) {
+        return prev.length > 1 ? prev.filter((d) => d !== dir) : prev;
+      }
+      return [...prev, dir];
+    });
+  }
 
   const [strategyKey, setStrategyKey] = useState<string>("sahil_5param");
   const [startDate, setStartDate] = useState<string>("2020-01-01");
@@ -120,12 +130,16 @@ export function BacktestLab({
 
   const [report, setReport] = useState<BacktestReportResponse | null>(null);
   const [batchReport, setBatchReport] = useState<BatchBacktestResponse | null>(null);
+  const [chartInterval, setChartInterval] = useState<ChartInterval>(
+    styleMeta.execTf === "1H" ? "1H" : "1D",
+  );
   const [chartCandles, setChartCandles] = useState<ChartCandlePoint[]>([]);
   const [selectedTradeId, setSelectedTradeId] = useState<number | null>(null);
   const [history, setHistory] = useState<BacktestRunHistoryItem[]>([]);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isBatchRunning, setIsBatchRunning] = useState<boolean>(false);
   const [isChartLoading, setIsChartLoading] = useState<boolean>(false);
+  const [showGlobalProps, setShowGlobalProps] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -138,6 +152,10 @@ export function BacktestLab({
   }, [segment]);
 
   useEffect(() => {
+    setChartInterval(styleMeta.execTf === "1H" ? "1H" : "1D");
+  }, [styleMeta.execTf]);
+
+  useEffect(() => {
     let cancelled = false;
     api
       .fetchBacktestRuns(25)
@@ -145,7 +163,7 @@ export function BacktestLab({
         if (!cancelled) setHistory(runs);
       })
       .catch(() => {});
-    return () => {
+  return () => {
       cancelled = true;
     };
   }, [api]);
@@ -167,13 +185,13 @@ export function BacktestLab({
         }
       })
       .catch(() => {});
-    return () => {
+  return () => {
       cancelled = true;
     };
   }, [api, symbol, segment]);
 
-  async function loadChartForSymbol(sym: string, intervalOverride?: string) {
-    const iv = (intervalOverride || (styleMeta.execTf === "1H" ? "1H" : "1D")) as "1D" | "1H";
+  async function loadChartForSymbol(sym: string, intervalOverride?: ChartInterval) {
+    const iv: ChartInterval = intervalOverride ?? chartInterval;
     setIsChartLoading(true);
     try {
       const series = await api.fetchChartSeries({
@@ -190,6 +208,14 @@ export function BacktestLab({
       setChartCandles([]);
     } finally {
       setIsChartLoading(false);
+    }
+  }
+
+  function handleChartIntervalChange(nextInterval: ChartInterval) {
+    setChartInterval(nextInterval);
+    const activeSym = (report?.overview.symbol ?? symbol).trim().toUpperCase();
+    if (activeSym) {
+      void loadChartForSymbol(activeSym, nextInterval);
     }
   }
 
@@ -236,8 +262,9 @@ export function BacktestLab({
             include_dp_charges: includeDp,
           },
         }),
-        loadChartForSymbol(cleanSym),
+        loadChartForSymbol(cleanSym, styleMeta.execTf === "1H" ? "1H" : "1D"),
       ]);
+      setChartInterval(styleMeta.execTf === "1H" ? "1H" : "1D");
       setReport(res);
       setSelectedTradeId(res.list_of_trades[0]?.trade_id ?? null);
       api
@@ -292,6 +319,139 @@ export function BacktestLab({
         : Math.max(0, (idx < 0 ? 1 : idx) - 1);
     setSelectedTradeId(list[nextIdx].trade_id);
   }
+
+  const renderPropertiesPanel = () => (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      {/* Live Strategy Parameter Tuning */}
+      <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-3 space-y-2">
+        <div className="flex items-center gap-1.5 font-semibold text-cyan-300">
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <span>
+            {strategyKey === "sahil_5param"
+              ? "Sahil Strategy Properties"
+              : `${strategyKey} Properties`}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 tabular-mono">
+          <label className="space-y-0.5">
+            <span className="text-[10px] text-slate-400">ADX Min / Max</span>
+            <div className="flex gap-1">
+              <input type="number" value={sahilParams.adx_min} onChange={(e) => setSahilParams((p) => ({ ...p, adx_min: Number(e.target.value) || 25 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.adx_max} onChange={(e) => setSahilParams((p) => ({ ...p, adx_max: Number(e.target.value) || 75 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+            </div>
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-[10px] text-slate-400">+DI &gt; / -DI &lt;</span>
+            <div className="flex gap-1">
+              <input type="number" value={sahilParams.di_dom_min} onChange={(e) => setSahilParams((p) => ({ ...p, di_dom_min: Number(e.target.value) || 25 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.di_opp_max} onChange={(e) => setSahilParams((p) => ({ ...p, di_opp_max: Number(e.target.value) || 20 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+            </div>
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-[10px] text-slate-400">Momentum Osc</span>
+            <select value={sahilParams.momentum_oscillator} onChange={(e) => setSahilParams((p) => ({ ...p, momentum_oscillator: e.target.value as SahilParamsPayload["momentum_oscillator"] }))} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white">
+              <option value="RSI5">RSI (5)</option>
+              <option value="STOCH5">Stoch (5)</option>
+              <option value="STOCH_RSI">StochRSI (5,5)</option>
+            </select>
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-[10px] text-slate-400">ATR / Reclaim Bars</span>
+            <div className="flex gap-1">
+              <input type="number" value={sahilParams.atr_period} onChange={(e) => setSahilParams((p) => ({ ...p, atr_period: Number(e.target.value) || 5 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.reclaim_lookback} onChange={(e) => setSahilParams((p) => ({ ...p, reclaim_lookback: Number(e.target.value) || 3 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+            </div>
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-slate-300">
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" checked={sahilParams.reclaim_enabled} onChange={(e) => setSahilParams((p) => ({ ...p, reclaim_enabled: e.target.checked }))} />
+            Oversold Reclaim Hook
+          </label>
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" checked={sahilParams.require_r5_candle} onChange={(e) => setSahilParams((p) => ({ ...p, require_r5_candle: e.target.checked }))} />
+            Require R5 Candle Gate
+          </label>
+        </div>
+      </div>
+
+      {/* April 2026 Cost & Capital */}
+      <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-3 space-y-2 tabular-mono">
+        <div className="font-sans font-semibold text-amber-300">
+          April 1, 2026 Cost &amp; Capital
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Capital (INR)</span>
+            <input type="number" value={initialCapitalStr} onChange={(e) => setInitialCapitalStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">
+              Lot ({mode === "batch" ? "Auto NSE" : (lotMeta?.effective_month ?? "NSE")})
+            </span>
+            <input type="number" disabled={mode === "batch"} value={mode === "batch" ? "" : lotSizeStr} placeholder={mode === "batch" ? "Auto" : undefined} onChange={(e) => setLotSizeStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white disabled:opacity-50" />
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Sell STT %</span>
+            <input type="number" step="0.005" value={sttSellPctStr} onChange={(e) => setSttSellPctStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Brokerage / Ord</span>
+            <input type="number" value={brokerageStr} onChange={(e) => setBrokerageStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Slippage Mode</span>
+            <select value={slippageMode} onChange={(e) => setSlippageMode(e.target.value as "ticks" | "rupees" | "percent")} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white">
+              <option value="ticks">Ticks</option>
+              <option value="rupees">INR</option>
+              <option value="percent">%</option>
+            </select>
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Slippage Val</span>
+            <input type="number" step="0.5" value={slippageValStr} onChange={(e) => setSlippageValStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">MC Mode / Runs</span>
+            <select value={mcMode} onChange={(e) => setMcMode(e.target.value as "bootstrap" | "permutation")} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white">
+              <option value="bootstrap">Bootstrap</option>
+              <option value="permutation">Permutation</option>
+            </select>
+          </label>
+          <label className="space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Runs / Seed</span>
+            <div className="flex gap-1">
+              <input type="number" value={mcRunsStr} onChange={(e) => setMcRunsStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={randomSeedStr} onChange={(e) => setRandomSeedStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+            </div>
+          </label>
+        </div>
+      </div>
+
+      {/* Frozen Reproducibility Hash */}
+      <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-3 space-y-2 tabular-mono">
+        <div className="font-sans font-semibold text-slate-200">
+          Reproducibility Hash (BT-002)
+        </div>
+        {report ? (
+          <>
+            <div>
+              <div className="font-sans text-[10px] text-slate-400">Parquet SHA-256</div>
+              <div className="break-all text-[11px] text-cyan-200">{report.data_hash}</div>
+            </div>
+            <div className="text-[11px] text-slate-300">
+              Engine v{report.engine_version} • Cost {report.cost_schedule_version} • Seed {report.random_seed}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {String(report.properties.start_date ?? "—")} → {String(report.properties.end_date ?? "—")} • Lot {String(report.properties.lot_size ?? 1)}
+            </div>
+          </>
+        ) : (
+          <p className="font-sans text-[11px] text-slate-400">Run backtest to generate SHA-256 hash.</p>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-3" data-testid="screen-backtest-lab">
@@ -371,6 +531,46 @@ export function BacktestLab({
             Cash-Equiv Fallback
           </label>
 
+          <div
+            role="group"
+            aria-label="Backtest Directions"
+            className="inline-flex items-center gap-2 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1.5 text-[11px]"
+          >
+            <label className="inline-flex cursor-pointer items-center gap-1 font-semibold text-[#10B981]">
+              <input
+                type="checkbox"
+                data-testid="toggle-dir-long"
+                checked={directions.includes("LONG")}
+                onChange={() => toggleDirection("LONG")}
+              />
+              LONG
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1 font-semibold text-[#EF4444]">
+              <input
+                type="checkbox"
+                data-testid="toggle-dir-short"
+                checked={directions.includes("SHORT")}
+                onChange={() => toggleDirection("SHORT")}
+              />
+              SHORT
+            </label>
+          </div>
+
+          <label className="inline-flex items-center gap-1 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-400">
+            <span>Capital ₹</span>
+            <input
+              id="toolbar-initial-capital"
+              aria-label="Initial Capital (INR)"
+              data-testid="toolbar-initial-capital"
+              type="number"
+              min={10000}
+              step={50000}
+              value={initialCapitalStr}
+              onChange={(e) => setInitialCapitalStr(e.target.value)}
+              className="tabular-mono w-24 bg-transparent text-xs font-semibold text-white outline-none"
+            />
+          </label>
+
           <label
             data-testid="cost-drawer"
             className="inline-flex items-center gap-1 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-400"
@@ -392,6 +592,21 @@ export function BacktestLab({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowGlobalProps((prev) => !prev)}
+            data-testid="toggle-global-properties-btn"
+            aria-expanded={showGlobalProps}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition ${
+              showGlobalProps
+                ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
+                : "border-[#2A3142] bg-[#0B0F17] text-slate-200 hover:border-cyan-500/40"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            Properties
+          </button>
+
           {mode === "single" ? (
             <button
               type="button"
@@ -421,6 +636,15 @@ export function BacktestLab({
       {error && (
         <div role="alert" className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
           {error}
+        </div>
+      )}
+
+      {showGlobalProps && (
+        <div
+          data-testid="global-properties-panel"
+          className="bento-card border-cyan-500/30 p-3 text-xs"
+        >
+          {renderPropertiesPanel()}
         </div>
       )}
 
@@ -504,12 +728,13 @@ export function BacktestLab({
           <Panel defaultSize="54%" minSize="32%" className="p-2">
             <BacktestTradeChart
               symbol={report?.overview.symbol ?? symbol}
-              interval={styleMeta.execTf === "1H" ? "1H" : "1D"}
+              interval={chartInterval}
               candles={chartCandles}
               trades={report?.list_of_trades ?? []}
               selectedTrade={selectedTrade}
               height={370}
               isLoading={isChartLoading || isRunning}
+              onIntervalChange={handleChartIntervalChange}
             />
           </Panel>
 
@@ -694,7 +919,7 @@ export function BacktestLab({
                       >
                         {report.list_of_trades.map((tr) => {
                           const active = tr.trade_id === selectedTradeId;
-                          return (
+  return (
                             <tr
                               key={tr.trade_id}
                               data-testid={`bt-trade-row-${tr.trade_id}`}
@@ -773,134 +998,7 @@ export function BacktestLab({
                 </div>
               )}
 
-              {activeTab === "properties" && (
-                <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-                  {/* Live Sahil Parameter Tuning */}
-                  <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-3 space-y-2">
-                    <div className="flex items-center gap-1.5 font-semibold text-cyan-300">
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
-                      Sahil Strategy Properties
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 tabular-mono">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">ADX Min / Max</span>
-                        <div className="flex gap-1">
-                          <input type="number" value={sahilParams.adx_min} onChange={(e) => setSahilParams((p) => ({ ...p, adx_min: Number(e.target.value) || 25 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                          <input type="number" value={sahilParams.adx_max} onChange={(e) => setSahilParams((p) => ({ ...p, adx_max: Number(e.target.value) || 75 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                        </div>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">+DI &gt; / -DI &lt;</span>
-                        <div className="flex gap-1">
-                          <input type="number" value={sahilParams.di_dom_min} onChange={(e) => setSahilParams((p) => ({ ...p, di_dom_min: Number(e.target.value) || 25 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                          <input type="number" value={sahilParams.di_opp_max} onChange={(e) => setSahilParams((p) => ({ ...p, di_opp_max: Number(e.target.value) || 20 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                        </div>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Momentum Osc</span>
-                        <select value={sahilParams.momentum_oscillator} onChange={(e) => setSahilParams((p) => ({ ...p, momentum_oscillator: e.target.value as SahilParamsPayload["momentum_oscillator"] }))} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white">
-                          <option value="RSI5">RSI (5)</option>
-                          <option value="STOCH5">Stoch (5)</option>
-                          <option value="STOCH_RSI">StochRSI (5,5)</option>
-                        </select>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">ATR / Reclaim Bars</span>
-                        <div className="flex gap-1">
-                          <input type="number" value={sahilParams.atr_period} onChange={(e) => setSahilParams((p) => ({ ...p, atr_period: Number(e.target.value) || 5 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                          <input type="number" value={sahilParams.reclaim_lookback} onChange={(e) => setSahilParams((p) => ({ ...p, reclaim_lookback: Number(e.target.value) || 3 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                        </div>
-                      </label>
-                    </div>
-                    <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-slate-300">
-                      <label className="inline-flex items-center gap-1.5">
-                        <input type="checkbox" checked={sahilParams.reclaim_enabled} onChange={(e) => setSahilParams((p) => ({ ...p, reclaim_enabled: e.target.checked }))} />
-                        Oversold Reclaim Hook
-                      </label>
-                      <label className="inline-flex items-center gap-1.5">
-                        <input type="checkbox" checked={sahilParams.require_r5_candle} onChange={(e) => setSahilParams((p) => ({ ...p, require_r5_candle: e.target.checked }))} />
-                        Require R5 Candle Gate
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* April 2026 Cost & Capital */}
-                  <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-3 space-y-2 tabular-mono">
-                    <div className="font-sans font-semibold text-amber-300">
-                      April 1, 2026 Cost &amp; Capital
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">Capital (INR)</span>
-                        <input id="bt-capital" type="number" value={initialCapitalStr} onChange={(e) => setInitialCapitalStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">
-                          Lot ({lotMeta?.effective_month ?? "NSE"})
-                        </span>
-                        <input id="bt-lot-size" type="number" value={lotSizeStr} onChange={(e) => setLotSizeStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">Sell STT %</span>
-                        <input id="cost-stt-sell" type="number" step="0.005" value={sttSellPctStr} onChange={(e) => setSttSellPctStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">Brokerage / Ord</span>
-                        <input id="cost-brokerage" type="number" value={brokerageStr} onChange={(e) => setBrokerageStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">Slippage Mode</span>
-                        <select id="cost-slippage-mode" value={slippageMode} onChange={(e) => setSlippageMode(e.target.value as "ticks" | "rupees" | "percent")} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white">
-                          <option value="ticks">Ticks</option>
-                          <option value="rupees">INR</option>
-                          <option value="percent">%</option>
-                        </select>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">Slippage Val</span>
-                        <input id="cost-slippage-val" type="number" step="0.5" value={slippageValStr} onChange={(e) => setSlippageValStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">MC Mode / Runs</span>
-                        <select value={mcMode} onChange={(e) => setMcMode(e.target.value as "bootstrap" | "permutation")} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white">
-                          <option value="bootstrap">Bootstrap</option>
-                          <option value="permutation">Permutation</option>
-                        </select>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="font-sans text-[10px] text-slate-400">Runs / Seed</span>
-                        <div className="flex gap-1">
-                          <input type="number" value={mcRunsStr} onChange={(e) => setMcRunsStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                          <input type="number" value={randomSeedStr} onChange={(e) => setRandomSeedStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-                        </div>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Frozen Reproducibility Hash */}
-                  <div className="rounded border border-[#1E2430] bg-[#0B0F17] p-3 space-y-2 tabular-mono">
-                    <div className="font-sans font-semibold text-slate-200">
-                      Reproducibility Hash (BT-002)
-                    </div>
-                    {report ? (
-                      <>
-                        <div>
-                          <div className="font-sans text-[10px] text-slate-400">Parquet SHA-256</div>
-                          <div className="break-all text-[11px] text-cyan-200">{report.data_hash}</div>
-                        </div>
-                        <div className="text-[11px] text-slate-300">
-                          Engine v{report.engine_version} • Cost {report.cost_schedule_version} • Seed {report.random_seed}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {String(report.properties.start_date ?? "—")} → {String(report.properties.end_date ?? "—")} • Lot {String(report.properties.lot_size ?? 1)}
-                        </div>
-                      </>
-                    ) : (
-                      <p className="font-sans text-[11px] text-slate-400">Run backtest to generate SHA-256 hash.</p>
-                    )}
-                  </div>
-                </div>
-              )}
+              {activeTab === "properties" && renderPropertiesPanel()}
             </div>
           </Panel>
         </Group>
