@@ -96,6 +96,8 @@ def detect_bullish_candlestick(df: pd.DataFrame) -> str | None:
     # 2. Bullish Piercing: prior red bar, current opens <= prior close and closes > 50% midpoint
     if p_close < p_open:
         midpoint = (p_open + p_close) / 2.0
+        if c_open <= p_close and c_close > p_open and c_close > c_open:
+            return "BULLISH_ENGULFING"
         if c_open <= p_close and c_close > midpoint and c_close <= p_open:
             return "PIERCING"
 
@@ -148,6 +150,8 @@ def detect_bearish_candlestick(df: pd.DataFrame) -> str | None:
     # 2. Dark Cloud Cover: prior green bar, current opens >= prior close and closes < 50% midpoint
     if p_close > p_open:
         midpoint = (p_open + p_close) / 2.0
+        if c_open >= p_close and c_close < p_open and c_close < c_open:
+            return "BEARISH_ENGULFING"
         if c_open >= p_close and c_close < midpoint and c_close >= p_open:
             return "DARK_CLOUD"
 

@@ -457,6 +457,72 @@ def _repair_yahoo_calendar_cutoff_glitches(
     return work
 
 
+def apply_demerger_spos_back_adjustment(
+    df: pd.DataFrame,
+    actions: Sequence[CorporateActionRecord],
+    *,
+    symbol: str,
+    gap_threshold: float = 0.04,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """Back-adjust pre-demerger OHLC using exact SPOS ratio close[t-1]/open[t].
+
+    Never double-adjusts: only triggers if the overnight gap on/after ex_date
+    exceeds ``gap_threshold`` (4%). Volume is preserved because parent share
+    counts do not split during a spin-off.
+    """
+    demergers = sorted(
+        (a for a in actions if a.action_type == "DEMERGER"),
+        key=lambda r: r.ex_date,
+    )
+    if df.empty or len(df) < 2 or not demergers:
+        return df, []
+
+    work = df.sort_values("bar_open_time").reset_index(drop=True).copy()
+    dates = pd.to_datetime(work["bar_open_time"], utc=True).dt.date
+    applied: list[dict[str, Any]] = []
+
+    for ca in demergers:
+        # First bar on or after ex_date (handles weekend/holiday shifts cleanly)
+        candidates = [
+            i for i in range(1, len(work))
+            if ca.ex_date <= dates.iloc[i] <= ca.ex_date + timedelta(days=5)
+        ]
+        if not candidates:
+            continue
+        ex_idx = candidates[0]
+        prev_c = float(work["close"].iloc[ex_idx - 1])
+        curr_o = float(work["open"].iloc[ex_idx])
+        if prev_c <= 0 or curr_o <= 0:
+            continue
+        gap_ratio = abs(curr_o - prev_c) / prev_c
+        if gap_ratio <= gap_threshold:
+            continue
+        spos_factor = prev_c / curr_o
+        for col in ("open", "high", "low", "close"):
+            work.loc[: ex_idx - 1, col] = (
+                work.loc[: ex_idx - 1, col].astype(float) / spos_factor
+            ).round(4)
+        applied.append(
+            {
+                "symbol": symbol,
+                "ex_date": ca.ex_date.isoformat(),
+                "bar_date": dates.iloc[ex_idx].isoformat(),
+                "prev_close": round(prev_c, 2),
+                "ex_open": round(curr_o, 2),
+                "spos_factor": round(spos_factor, 6),
+                "gap_pct_before": round(gap_ratio * 100.0, 2),
+            }
+        )
+        logger.info(
+            "Applied DEMERGER SPOS back-adjustment for %s on %s (factor=%.6f, gap=%.2f%%)",
+            symbol,
+            dates.iloc[ex_idx].isoformat(),
+            spos_factor,
+            gap_ratio * 100.0,
+        )
+    return work, applied
+
+
 def heal_single_symbol(
     symbol: str,
     *,
@@ -501,6 +567,7 @@ def heal_single_symbol(
     if provider_used == "YFINANCE_HIST":
         known_splits = get_corporate_actions(symbol=clean, db_path=db_path)
         df_1d = _repair_yahoo_calendar_cutoff_glitches(df_1d, known_splits, symbol=clean)
+        df_1d, _ = apply_demerger_spos_back_adjustment(df_1d, known_splits, symbol=clean)
 
     df_1w = resample_1d_to_htf(df_1d, "1W")
     df_1m = resample_1d_to_htf(df_1d, "1M")
@@ -508,6 +575,9 @@ def heal_single_symbol(
     df_1h = pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
     if include_1h:
         df_1h, _ = _pull("1H")
+        if provider_used == "YFINANCE_HIST" and not df_1h.empty:
+            known_splits = get_corporate_actions(symbol=clean, db_path=db_path)
+            df_1h, _ = apply_demerger_spos_back_adjustment(df_1h, known_splits, symbol=clean)
 
     # Preserve existing high-resolution multi-year 1H index history if longer than fallback 1H
     is_index = clean in INDEX_YFINANCE_MAP

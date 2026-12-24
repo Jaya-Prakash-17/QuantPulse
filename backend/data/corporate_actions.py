@@ -39,7 +39,18 @@ INDEX_YFINANCE_MAP: dict[str, str] = {
     "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
 }
 
-_VALID_ACTION_TYPES = frozenset({"SPLIT", "BONUS", "COMBINED", "MANUAL_OVERRIDE"})
+_VALID_ACTION_TYPES = frozenset(
+    {
+        "SPLIT",
+        "BONUS",
+        "SPLIT_BONUS",
+        "COMBINED",
+        "DEMERGER",
+        "SPECIAL_DIVIDEND",
+        "RIGHTS",
+        "MANUAL_OVERRIDE",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,11 +59,17 @@ class CorporateActionRecord:
 
     symbol: str
     ex_date: date
-    action_type: str  # SPLIT | BONUS | COMBINED | MANUAL_OVERRIDE
+    action_type: str  # SPLIT | BONUS | SPLIT_BONUS | DEMERGER | SPECIAL_DIVIDEND | RIGHTS | MANUAL
     factor: float
     source: str
     detected_at: datetime
     applied_to_db: bool = False
+    ratio_label: str | None = None
+    notes: str | None = None
+
+    @property
+    def adj_factor(self) -> float:
+        return self.factor
 
 
 def resolve_db_path(db_path: Path | None = None) -> Path:
@@ -82,8 +99,11 @@ def ensure_ledger_schema(db_path: Path | None = None) -> None:
                 symbol TEXT NOT NULL,
                 ex_date DATE NOT NULL,
                 action_type TEXT NOT NULL,
+                ratio_label TEXT NULL,
                 factor REAL NOT NULL,
+                adj_factor REAL NULL,
                 source TEXT NOT NULL,
+                notes TEXT NULL,
                 detected_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
                 applied_to_db BOOLEAN NOT NULL DEFAULT 0,
                 PRIMARY KEY (symbol, ex_date)
@@ -123,6 +143,21 @@ def ensure_ledger_schema(db_path: Path | None = None) -> None:
             );
             """
         )
+        # Idempotent schema upgrade for pre-existing corporate_actions tables
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(corporate_actions)").fetchall()
+        }
+        if "ratio_label" not in cols:
+            conn.execute("ALTER TABLE corporate_actions ADD COLUMN ratio_label TEXT NULL;")
+        if "adj_factor" not in cols:
+            conn.execute("ALTER TABLE corporate_actions ADD COLUMN adj_factor REAL NULL;")
+            conn.execute(
+                "UPDATE corporate_actions SET adj_factor = factor WHERE adj_factor IS NULL;"
+            )
+        if "notes" not in cols:
+            conn.execute("ALTER TABLE corporate_actions ADD COLUMN notes TEXT NULL;")
+        conn.commit()
 
 
 def to_yfinance_ticker(symbol: str) -> str:
@@ -145,9 +180,88 @@ def classify_action_type(factor: float, *, action_hint: str | None = None) -> st
     if factor >= 12.0 or abs(factor - 1.5) < 0.05:
         return "BONUS" if abs(factor - 1.5) < 0.05 else "COMBINED"
     if abs(factor - 2.0) < 0.01:
-        # 1:1 bonus and 2:1 split both produce a 2.0x Yahoo factor; label SPLIT unless bonus hint
+        # 1:1 bonus and 2:1 split both produce 2.0x factor; preserve explicit hints
         return "SPLIT"
     return "SPLIT"
+
+
+def fetch_yfinance_special_dividends(
+    symbol: str,
+    *,
+    close_lookup: dict[date, float] | None = None,
+    start_date: date = date(2020, 1, 1),
+    end_date: date | None = None,
+    pct_threshold: float = 5.0,
+    ticker_factory: Callable[[str], Any] | None = None,
+) -> list[CorporateActionRecord]:
+    """Flag single cash dividends >= pct_threshold% of prior close as SPECIAL_DIVIDEND."""
+    clean = symbol.strip().upper()
+    if clean in INDEX_YFINANCE_MAP:
+        return []
+
+    yf_sym = to_yfinance_ticker(clean)
+    factory = ticker_factory or yf.Ticker
+    cutoff_end = end_date or date.today()
+    try:
+        ticker_obj = factory(yf_sym)
+        divs = getattr(ticker_obj, "dividends", None)
+        if divs is None or len(divs) == 0:
+            return []
+        price_map = close_lookup or {}
+        if not price_map:
+            pq = (
+                REPO_ROOT
+                / settings.storage.data_dir
+                / "parquet"
+                / "NSE"
+                / "FNO"
+                / "1D"
+                / f"{clean}.parquet"
+            )
+            if pq.is_file():
+                df = pd.read_parquet(pq, columns=["bar_open_time", "close"])
+                if not df.empty:
+                    dts = pd.to_datetime(df["bar_open_time"], utc=True).dt.date
+                    for d_v, c_v in zip(dts, df["close"], strict=False):
+                        if pd.notna(c_v) and float(c_v) > 0:
+                            price_map[d_v] = float(c_v)
+        sorted_dates = sorted(price_map.keys())
+        now_utc = datetime.now(UTC)
+        out: list[CorporateActionRecord] = []
+        for raw_idx, raw_div in divs.items():
+            ex_dt = pd.Timestamp(raw_idx).date()
+            div_amt = float(raw_div)
+            if ex_dt < start_date or ex_dt > cutoff_end or div_amt <= 0:
+                continue
+            prev_close = None
+            for d_cand in reversed(sorted_dates):
+                if d_cand < ex_dt:
+                    prev_close = price_map[d_cand]
+                    break
+            if prev_close is None or prev_close <= 0:
+                continue
+            div_pct = (div_amt / prev_close) * 100.0
+            if div_pct >= pct_threshold:
+                out.append(
+                    CorporateActionRecord(
+                        symbol=clean,
+                        ex_date=ex_dt,
+                        action_type="SPECIAL_DIVIDEND",
+                        factor=1.0,
+                        ratio_label=f"Rs {div_amt:.2f} ({div_pct:.1f}%)",
+                        notes=(
+                            f"Special dividend audit candidate "
+                            f"({div_pct:.2f}% >= {pct_threshold:.1f}%)."
+                        ),
+                        source="YFINANCE_DIVIDENDS",
+                        detected_at=now_utc,
+                        applied_to_db=False,
+                    )
+                )
+        return out
+    except Exception as exc:  # pragma: no cover - network jitter tolerance
+        logger.debug("Special dividend check skipped for %s: %s", clean, exc)
+        return []
 
 
 def fetch_yfinance_splits(
@@ -237,6 +351,8 @@ def load_overrides_csv(csv_path: Path | None = None) -> list[CorporateActionReco
                     source="MANUAL_OVERRIDE_CSV",
                     detected_at=now_utc,
                     applied_to_db=False,
+                    ratio_label=str(row.get("ratio_label", "")).strip() or None,
+                    notes=str(row.get("notes", "")).strip() or None,
                 )
             )
     return out
@@ -257,27 +373,40 @@ def upsert_corporate_actions(
             conn.execute(
                 """
                 INSERT INTO corporate_actions (
-                    symbol, ex_date, action_type, factor, source, detected_at, applied_to_db
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    symbol, ex_date, action_type, ratio_label, factor, adj_factor,
+                    source, notes, detected_at, applied_to_db
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(symbol, ex_date) DO UPDATE SET
                     action_type = CASE
-                        WHEN corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                        WHEN (corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                              OR corporate_actions.source = 'MANUAL_OVERRIDE_CSV')
                              AND excluded.source != 'MANUAL_OVERRIDE_CSV'
                         THEN corporate_actions.action_type
                         ELSE excluded.action_type
                     END,
+                    ratio_label = COALESCE(excluded.ratio_label, corporate_actions.ratio_label),
                     factor = CASE
-                        WHEN corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                        WHEN (corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                              OR corporate_actions.source = 'MANUAL_OVERRIDE_CSV')
                              AND excluded.source != 'MANUAL_OVERRIDE_CSV'
                         THEN corporate_actions.factor
                         ELSE excluded.factor
                     END,
+                    adj_factor = CASE
+                        WHEN (corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                              OR corporate_actions.source = 'MANUAL_OVERRIDE_CSV')
+                             AND excluded.source != 'MANUAL_OVERRIDE_CSV'
+                        THEN COALESCE(corporate_actions.adj_factor, corporate_actions.factor)
+                        ELSE excluded.adj_factor
+                    END,
                     source = CASE
-                        WHEN corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                        WHEN (corporate_actions.action_type = 'MANUAL_OVERRIDE'
+                              OR corporate_actions.source = 'MANUAL_OVERRIDE_CSV')
                              AND excluded.source != 'MANUAL_OVERRIDE_CSV'
                         THEN corporate_actions.source
                         ELSE excluded.source
                     END,
+                    notes = COALESCE(excluded.notes, corporate_actions.notes),
                     detected_at = excluded.detected_at,
                     applied_to_db = MAX(corporate_actions.applied_to_db, excluded.applied_to_db)
                 """,
@@ -285,8 +414,11 @@ def upsert_corporate_actions(
                     rec.symbol.strip().upper(),
                     rec.ex_date.isoformat(),
                     rec.action_type,
+                    rec.ratio_label,
+                    float(rec.factor),
                     float(rec.factor),
                     rec.source,
+                    rec.notes,
                     rec.detected_at.astimezone(UTC).isoformat(),
                     1 if rec.applied_to_db else 0,
                 ),
@@ -333,8 +465,9 @@ def get_corporate_actions(
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     limit_sql = f"LIMIT {int(limit)}" if limit is not None else ""
     sql = (
-        "SELECT symbol, ex_date, action_type, factor, source, detected_at, applied_to_db "
-        f"FROM corporate_actions {where_sql} ORDER BY ex_date DESC, symbol ASC {limit_sql}"
+        "SELECT symbol, ex_date, action_type, ratio_label, factor, source, notes, "
+        f"detected_at, applied_to_db FROM corporate_actions {where_sql} "
+        f"ORDER BY ex_date DESC, symbol ASC {limit_sql}"
     )
 
     with open_sqlite_conn(db_path) as conn:
@@ -354,6 +487,8 @@ def get_corporate_actions(
                 source=str(row["source"]),
                 detected_at=det,
                 applied_to_db=bool(row["applied_to_db"]),
+                ratio_label=str(row["ratio_label"]) if row["ratio_label"] else None,
+                notes=str(row["notes"]) if row["notes"] else None,
             )
         )
     return results
@@ -437,7 +572,9 @@ def set_symbol_health(
     """Upsert screening eligibility and sync health for a symbol into `symbol_health`."""
     ensure_ledger_schema(db_path)
     now_iso = datetime.now(UTC).isoformat()
-    flagged_iso = now_iso if status == "SPLIT_SUSPECT" else None
+    flagged_iso = (
+        now_iso if status in ("SPLIT_SUSPECT", "CORP_ACTION_PENDING") else None
+    )
     with open_sqlite_conn(db_path) as conn:
         conn.execute(
             """
@@ -467,13 +604,14 @@ def set_symbol_health(
 
 
 def get_split_suspect_symbols(*, db_path: Path | None = None) -> set[str]:
-    """Return symbols currently quarantined under `SPLIT_SUSPECT` status."""
+    """Return symbols quarantined under CORP_ACTION_PENDING or legacy SPLIT_SUSPECT."""
     path = resolve_db_path(db_path)
     if not path.is_file():
         return set()
     ensure_ledger_schema(path)
     with open_sqlite_conn(path) as conn:
         rows = conn.execute(
-            "SELECT symbol FROM symbol_health WHERE status = 'SPLIT_SUSPECT'"
+            "SELECT symbol FROM symbol_health "
+            "WHERE status IN ('SPLIT_SUSPECT', 'CORP_ACTION_PENDING')"
         ).fetchall()
     return {str(r["symbol"]).upper() for r in rows}

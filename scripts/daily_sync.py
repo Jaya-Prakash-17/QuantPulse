@@ -32,6 +32,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from backend.app.risk.nse_margin import sync_official_nse_margins  # noqa: E402
 from backend.app.storage.csv_importer import resample_1d_to_htf  # noqa: E402
 from backend.app.storage.parquet_store import (  # noqa: E402
     append_candles,
@@ -229,10 +230,10 @@ def sync_single_symbol(
                 }
                 set_symbol_health(
                     symbol=clean,
-                    status="SPLIT_SUSPECT",
+                    status="CORP_ACTION_PENDING",
                     reason=(
                         f"Overnight cliff {details['open_gap_pct']}% on {bar_dt.isoformat()} "
-                        "(excluded from MTF signals pending split adjustment)"
+                        "(excluded from MTF signals pending corporate-action adjustment)"
                     ),
                     provider_source=provider_used,
                     last_bar_date=last_db_date.isoformat(),
@@ -240,12 +241,12 @@ def sync_single_symbol(
                 )
                 record_sync_event(
                     symbol=clean,
-                    event_type="SPLIT_SUSPECT",
+                    event_type="CORP_ACTION_PENDING",
                     details=details,
                     db_path=db_path,
                 )
-                logger.error("SPLIT_SUSPECT quarantined %s: %s", clean, details)
-                return {"symbol": clean, "outcome": "SPLIT_SUSPECT", **details}
+                logger.error("CORP_ACTION_PENDING quarantined %s: %s", clean, details)
+                return {"symbol": clean, "outcome": "CORP_ACTION_PENDING", **details}
         rolling_prev_close = bar_close
 
     # Normal incremental update (append + deterministic 1W/1M rebuild on both FNO & CASH)
@@ -304,6 +305,15 @@ def run_daily_sync_batch(
         logger.info("Synced official NSE F&O lot sizes: %s", lot_sync["symbols_synced"])
     except Exception as exc:
         logger.warning("Skipping NSE fo_mktlots.csv sync (offline/transient): %s", exc)
+    try:
+        margin_sync = sync_official_nse_margins(db_path=db_path)
+        logger.info(
+            "Synced official NSE Clearing margins: %s (%s)",
+            margin_sync["symbols_synced"],
+            margin_sync["fovolt_date"],
+        )
+    except Exception as exc:
+        logger.warning("Skipping NSE Clearing margin sync (offline/transient): %s", exc)
     targets = symbols or resolve_active_fno_universe(db_path=db_path)
     workers = max(1, min(max_workers, 4))
     counts: dict[str, int] = {
@@ -311,6 +321,7 @@ def run_daily_sync_batch(
         "UP_TO_DATE": 0,
         "BACKFILLED": 0,
         "AUTO_HEALED_SPLIT": 0,
+        "CORP_ACTION_PENDING": 0,
         "SPLIT_SUSPECT": 0,
         "NO_NEW_DATA": 0,
         "ERRORS": 0,

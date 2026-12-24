@@ -3,10 +3,12 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react
 import { ApiError, QuantPulseApiClient } from "./api/client";
 import { AppShell } from "./components/AppShell";
 import { ChartInspector } from "./components/ChartInspector";
+import { CommandPalette } from "./components/CommandPalette";
+import { FxCatalogDrawer } from "./components/FxCatalogDrawer";
 import { OperationalBanners } from "./components/OperationalBanners";
 import { ScreenerDashboard } from "./components/ScreenerDashboard";
-import { DEFAULT_SCAN_SYMBOLS } from "./constants/styles";
 import { useQuantPulseWs } from "./hooks/useQuantPulseWs";
+import { useQuantStore } from "./store/useQuantStore";
 
 const BacktestLab = lazy(async () => {
   const mod = await import("./components/BacktestLab");
@@ -20,15 +22,23 @@ const DataLakeHealthScreen = lazy(async () => {
   const mod = await import("./components/DataLakeHealthScreen");
   return { default: mod.DataLakeHealthScreen };
 });
+const StrategiesCatalogPage = lazy(async () => {
+  const mod = await import("./components/StrategiesCatalogPage");
+  return { default: mod.StrategiesCatalogPage };
+});
 import type {
   CircuitState,
-  Exchange,
-  NavScreenId,
   ScreenerSignalRow,
-  Segment,
-  StyleProfile,
   SystemHealthResponse,
 } from "./types/api";
+
+const STRATEGY_DISPLAY_NAMES: Record<string, string> = {
+  sahil_5param: "Sahil 5-Param MTF",
+  adx_3atr_swing: "ADX + 3xATR Swing",
+  mod_bb_pullback: "Mod BB (20, 1.0 SD)",
+  range_retest: "Range Breakout Retest",
+  ema_score_leader: "3-TF EMA Score (0-3)",
+};
 
 interface AppProps {
   apiClient?: QuantPulseApiClient;
@@ -41,19 +51,46 @@ export function App({ apiClient }: AppProps) {
   const [executionMode, setExecutionMode] = useState<string>("PAPER_ONLY");
   const [sessionError, setSessionError] = useState<string | null>(null);
 
-  const [activeScreen, setActiveScreen] = useState<NavScreenId>("screener");
-  const [styleProfile, setStyleProfile] = useState<StyleProfile>("swing_core");
-  const [exchange, setExchange] = useState<Exchange>("NSE");
-  const [segment, setSegment] = useState<Segment>("CASH");
+  const {
+    activeScreen,
+    setActiveScreen,
+    strategyKey,
+    styleProfile,
+    setStyleProfile,
+    exchange,
+    setExchange,
+    segment,
+    setSegment,
+    inspectedSymbol,
+    setInspectedSymbol,
+    inspectedSignal,
+    screenerSignals,
+    openChartFromScreener,
+    backToScreener,
+    stepInspectedSignal,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    fxDrawerOpen,
+    setFxDrawerOpen,
+  } = useQuantStore();
 
-  const [inspectedSymbol, setInspectedSymbol] = useState<string>(DEFAULT_SCAN_SYMBOLS.CASH[0]);
-  const [inspectedSignal, setInspectedSignal] = useState<ScreenerSignalRow | null>(null);
   const [optionsRegimeAlert, setOptionsRegimeAlert] =
     useState<ScreenerSignalRow["options_regime_alert"]>(null);
 
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [circuitState, setCircuitState] = useState<CircuitState | null>(null);
   const [lossStreak, setLossStreak] = useState<number>(0);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen(!commandPaletteOpen);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [commandPaletteOpen, setCommandPaletteOpen]);
 
   const wsState = useQuantPulseWs(csrfToken);
 
@@ -110,11 +147,12 @@ export function App({ apiClient }: AppProps) {
     };
   }, [api, styleProfile]);
 
-  const handleInspectSymbol = useCallback((symbol: string, row?: ScreenerSignalRow) => {
-    setInspectedSymbol(symbol);
-    setInspectedSignal(row ?? null);
-    setActiveScreen("charts");
-  }, []);
+  const handleInspectSymbol = useCallback(
+    (symbol: string, row?: ScreenerSignalRow) => {
+      openChartFromScreener(symbol, row ?? null);
+    },
+    [openChartFromScreener],
+  );
 
   const handleRiskStateChange = useCallback((state: CircuitState, streak: number) => {
     setCircuitState(state);
@@ -130,16 +168,21 @@ export function App({ apiClient }: AppProps) {
       executionMode={executionMode}
       wsConnected={wsState.wsConnected}
       isFeedStale={wsState.isFeedStale}
+      brokerConnected={Boolean(health?.broker_connected)}
       circuitState={circuitState}
       health={health}
+      strategyLabel={STRATEGY_DISPLAY_NAMES[strategyKey] ?? strategyKey}
       onSelectScreen={setActiveScreen}
       onSelectStyle={setStyleProfile}
       onSelectExchange={setExchange}
       onSelectSegment={setSegment}
+      onOpenCommandPalette={() => setCommandPaletteOpen(true)}
       banners={
         <OperationalBanners
           wsConnected={wsState.wsConnected}
           isFeedStale={wsState.isFeedStale}
+          brokerConnected={Boolean(health?.broker_connected)}
+          lastSyncedDate={health?.last_synced_bar_date ?? null}
           circuitState={circuitState}
           lossStreak={lossStreak}
           sessionError={sessionError}
@@ -174,8 +217,10 @@ export function App({ apiClient }: AppProps) {
           isFeedStale={wsState.isFeedStale || !wsState.wsConnected}
           circuitState={circuitState}
           latestTick={wsState.latestTicks[inspectedSymbol]}
-          onBackToScreener={() => setActiveScreen("screener")}
-          onSymbolChange={setInspectedSymbol}
+          preservedCount={screenerSignals.length}
+          onBackToScreener={backToScreener}
+          onSymbolChange={(sym) => setInspectedSymbol(sym, null)}
+          onStepSymbol={stepInspectedSignal}
         />
       )}
 
@@ -201,6 +246,12 @@ export function App({ apiClient }: AppProps) {
         </Suspense>
       )}
 
+      {activeScreen === "strategies" && (
+        <Suspense fallback={<div className="bento-card h-64 animate-pulse p-4" aria-busy="true" />}>
+          <StrategiesCatalogPage api={api} />
+        </Suspense>
+      )}
+
       {activeScreen === "datalake" && (
         <Suspense fallback={<div className="bento-card h-64 animate-pulse p-4" aria-busy="true" />}>
           <DataLakeHealthScreen
@@ -211,6 +262,23 @@ export function App({ apiClient }: AppProps) {
           />
         </Suspense>
       )}
+
+      <FxCatalogDrawer
+        api={api}
+        open={fxDrawerOpen}
+        onClose={() => setFxDrawerOpen(false)}
+        onOpenStrategiesTab={() => setActiveScreen("strategies")}
+      />
+
+      <CommandPalette
+        api={api}
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        onRunBacktestSymbol={(sym) => {
+          setInspectedSymbol(sym, null);
+          setActiveScreen("backtest");
+        }}
+      />
     </AppShell>
   );
 }

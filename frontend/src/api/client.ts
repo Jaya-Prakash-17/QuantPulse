@@ -6,6 +6,8 @@ import type {
   BacktestRunPayload,
   BhavcopySyncResponse,
   CapaUnlockPayload,
+  CatalogIndicatorsResponse,
+  CatalogStrategiesResponse,
   ChartInterval,
   ChartSeriesResponse,
   CredentialsSavePayload,
@@ -32,6 +34,7 @@ import type {
   SystemHealthResponse,
   SystemSettingsResponse,
   SystemSettingsUpdatePayload,
+  UniversePreset,
   WatchlistRecord,
 } from "../types/api";
 
@@ -137,6 +140,7 @@ export class QuantPulseApiClient {
     exchange?: Exchange;
     segment?: Segment;
     interval?: "1D" | "1H" | "15m";
+    preset?: UniversePreset;
     limit?: number;
   }): Promise<ScreenerUniverseResponse> {
     const query = new URLSearchParams({
@@ -145,10 +149,21 @@ export class QuantPulseApiClient {
       interval: params.interval ?? "1D",
       limit: String(params.limit ?? 300),
     });
+    if (params.preset) {
+      query.set("preset", params.preset);
+    }
     return this.requestJson<ScreenerUniverseResponse>(
       "GET",
       `/api/v1/screener/universe?${query.toString()}`,
     );
+  }
+
+  async fetchCatalogStrategies(): Promise<CatalogStrategiesResponse> {
+    return this.requestJson<CatalogStrategiesResponse>("GET", "/api/catalog/strategies");
+  }
+
+  async fetchCatalogIndicators(): Promise<CatalogIndicatorsResponse> {
+    return this.requestJson<CatalogIndicatorsResponse>("GET", "/api/catalog/indicators");
   }
 
   async scanScreener(payload: {
@@ -187,24 +202,82 @@ export class QuantPulseApiClient {
     return this.requestJson<LotSizesSyncResponse>("POST", "/api/v1/screener/sync-lot-sizes");
   }
 
+  async fetchNseMarginRate(
+    symbol: string,
+    segment: Segment = "FNO",
+  ): Promise<import("../types/api").NseMarginRateResponse> {
+    return this.requestJson<import("../types/api").NseMarginRateResponse>(
+      "GET",
+      `/api/v1/screener/margins/${encodeURIComponent(symbol)}?segment=${encodeURIComponent(segment)}`,
+    );
+  }
+
+  async syncNseMargins(): Promise<import("../types/api").NseMarginsSyncResponse> {
+    return this.requestJson<import("../types/api").NseMarginsSyncResponse>(
+      "POST",
+      "/api/v1/screener/sync-margins",
+    );
+  }
+
   async fetchChartSeries(params: {
     exchange: Exchange;
     segment: Segment;
     interval: ChartInterval;
     symbol: string;
     limit?: number;
+    emaFast?: number;
+    emaSlow?: number;
+    smaPeriod?: number;
+    bbPeriod?: number;
+    bbStd?: number;
+    rsiPeriod?: number;
+    adxPeriod?: number;
+    atrPeriod?: number;
   }): Promise<ChartSeriesResponse> {
-    const { exchange, segment, interval, symbol, limit = 300 } = params;
+    const {
+      exchange,
+      segment,
+      interval,
+      symbol,
+      limit = 300,
+      emaFast,
+      emaSlow,
+      smaPeriod,
+      bbPeriod,
+      bbStd,
+      rsiPeriod,
+      adxPeriod,
+      atrPeriod,
+    } = params;
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (emaFast !== undefined) query.set("ema_fast", String(emaFast));
+    if (emaSlow !== undefined) query.set("ema_slow", String(emaSlow));
+    if (smaPeriod !== undefined) query.set("sma_period", String(smaPeriod));
+    if (bbPeriod !== undefined) query.set("bb_period", String(bbPeriod));
+    if (bbStd !== undefined) query.set("bb_std", String(bbStd));
+    if (rsiPeriod !== undefined) query.set("rsi_period", String(rsiPeriod));
+    if (adxPeriod !== undefined) query.set("adx_period", String(adxPeriod));
+    if (atrPeriod !== undefined) query.set("atr_period", String(atrPeriod));
     const path =
       `/api/v1/charts/${encodeURIComponent(exchange)}/` +
       `${encodeURIComponent(segment)}/` +
       `${encodeURIComponent(interval)}/` +
-      `${encodeURIComponent(symbol)}?limit=${encodeURIComponent(limit)}`;
+      `${encodeURIComponent(symbol)}?${query.toString()}`;
     return this.requestJson<ChartSeriesResponse>("GET", path);
   }
 
   async runBacktest(payload: BacktestRunPayload): Promise<BacktestReportResponse> {
     return this.requestJson<BacktestReportResponse>("POST", "/api/v1/backtest/run", payload);
+  }
+
+  async runBatchBacktest(
+    payload: import("../types/api").BatchBacktestPayload,
+  ): Promise<import("../types/api").BatchBacktestResponse> {
+    return this.requestJson<import("../types/api").BatchBacktestResponse>(
+      "POST",
+      "/api/v1/backtest/batch",
+      payload,
+    );
   }
 
   async fetchBacktestRuns(limit = 50): Promise<BacktestRunHistoryItem[]> {
@@ -218,12 +291,16 @@ export class QuantPulseApiClient {
     strategyKey?: string;
     styleProfile?: StyleProfile | string;
     totalCapital?: number;
+    riskCapitalMode?: "CONSERVATIVE" | "DEDICATED_RISK";
   }): Promise<RiskStateResponse> {
     const query = new URLSearchParams({
       strategy_key: params?.strategyKey ?? "sahil_5param",
       style_profile: params?.styleProfile ?? "swing_core",
       total_capital: String(params?.totalCapital ?? 1_000_000),
     });
+    if (params?.riskCapitalMode) {
+      query.set("risk_capital_mode", params.riskCapitalMode);
+    }
     return this.requestJson<RiskStateResponse>("GET", `/api/v1/risk/state?${query.toString()}`);
   }
 
@@ -237,6 +314,7 @@ export class QuantPulseApiClient {
     lot_size: number;
     total_capital: number;
     open_positions_count?: number;
+    risk_capital_mode?: "CONSERVATIVE" | "DEDICATED_RISK";
   }): Promise<PositionSizePreviewResponse> {
     return this.requestJson<PositionSizePreviewResponse>("POST", "/api/v1/risk/size-preview", payload);
   }

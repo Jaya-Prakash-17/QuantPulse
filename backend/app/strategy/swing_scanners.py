@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from backend.app.core.time_utils import build_trigger_date_meta
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -52,38 +53,44 @@ class ScannerMetadata:
     description: str
     default_style: str
     eod_compatible: bool = True
+    badge: str | None = None
 
 
 SCANNER_CATALOG: tuple[ScannerMetadata, ...] = (
     ScannerMetadata(
         key="sahil_5param",
         label="Sahil 5-Param MTF",
-        description="Full Trend → Momentum → ATR → OBV → Price Action checklist.",
+        description="Full Trend → Momentum → ATR(5) → OBV → Price Action Confluence.",
         default_style="swing_core",
+        badge="MTF Core",
     ),
     ScannerMetadata(
         key="adx_3atr_swing",
         label="ADX + 3xATR Swing",
         description="Single-TF fresh ADX(14) > 25 cross with 3xATR(14) hard stop.",
         default_style="positional",
+        badge="Single-TF: 1D / 1W",
     ),
     ScannerMetadata(
         key="mod_bb_pullback",
         label="Mod BB (20, 1.0 SD)",
-        description="ATH breakout pullback to 20 SMA; SL at -1.0 SD, T1 at +1.0 SD.",
+        description="ATH breakout pullback to 20 SMA (ddof=0); SL -1 SD, T1 +1 SD.",
         default_style="positional",
+        badge="ddof=0 TV Parity",
     ),
     ScannerMetadata(
         key="range_retest",
         label="Range Breakout Retest",
         description="Tight base breakout + Fib 38.2%/61.8% pullback & candle confirm.",
         default_style="positional",
+        badge="Custom / Price-Action",
     ),
     ScannerMetadata(
         key="ema_score_leader",
         label="3-TF EMA Score (0-3)",
-        description="Monthly + Weekly + Daily EMA(20/50) routing (Score 3 = F&O+Cash).",
+        description="M/W/D EMA(20/50) routing (Monthly=1 required for Cash Delivery).",
         default_style="trend_invest",
+        badge="Monthly Gate",
     ),
 )
 
@@ -166,9 +173,11 @@ def _base_row(
     bar_close_iso: str,
     is_confirmed: bool,
     ca_warning: dict[str, object] | None,
+    rank_audit: list[dict[str, Any]] | None = None,
     bar_state: str = "CONFIRMED",
     options_alert: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    trigger_meta = build_trigger_date_meta(bar_close_iso)
     return {
         "symbol": symbol,
         "segment": segment,
@@ -191,6 +200,11 @@ def _base_row(
         "stop_loss": sl_px,
         "lot1_target": target_px,
         "bar_close_time_utc": bar_close_iso,
+        "trigger_date_ist": trigger_meta["trigger_date_ist"],
+        "trigger_time_ist": trigger_meta["trigger_time_ist"],
+        "next_session_date_ist": trigger_meta["next_session_date_ist"],
+        "entry_window_label": trigger_meta["entry_window_label"],
+        "rank_audit": rank_audit or [],
         "corporate_action_warning": ca_warning,
         "options_regime_alert": options_alert,
     }
@@ -302,6 +316,33 @@ def _eval_adx_3atr(
         bar_close_iso=bar_close_ts.isoformat(),
         is_confirmed=confirmed,
         ca_warning=ca_warning,
+        rank_audit=[
+            {
+                "rank": "R1",
+                "label": "ADX > 25 Fresh Cross",
+                "passed": bool(fresh_cross and dir_ok and adx_curr <= 75.0),
+                "detail": f"ADX={adx_curr:.1f} (prev {adx_prev:.1f}), +DI={pdi:.1f}/-DI={mdi:.1f}",
+            },
+            {
+                "rank": "R2",
+                "label": "Momentum Context",
+                "passed": True,
+                "detail": f"RSI(5)={rsi_v:.1f}",
+            },
+            {
+                "rank": "R3",
+                "label": "3xATR Volatility SL",
+                "passed": bool(np.isfinite(atr_v) and atr_v > 0),
+                "detail": f"ATR(14)={atr_v:.2f}",
+            },
+            {"rank": "R4", "label": "OBV Filter", "passed": obv_ok, "detail": obv_status},
+            {
+                "rank": "R5",
+                "label": "Trigger",
+                "passed": fresh_cross,
+                "detail": "ADX_CROSS_25" if fresh_cross else "WAIT_CROSS",
+            },
+        ],
     )
 
 
@@ -363,26 +404,51 @@ def _eval_mod_bb_pullback(
     atr_v = float(atr(closed, 14).iloc[-1])
     obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
 
+    full_hi = float(closed["high"].max())
+    full_lo = float(closed["low"].min())
+    hi_52w = float(closed["high"].tail(252).max())
+    lo_52w = float(closed["low"].tail(252).min())
     lookback_hi = float(closed["high"].tail(120).max())
     lookback_lo = float(closed["low"].tail(120).min())
     recent_hi = float(closed["high"].tail(25).max())
     recent_lo = float(closed["low"].tail(25).min())
+    adx_ok = np.isfinite(adx_v) and adx_v >= 20.0
 
     if direction == "LONG":
+        is_full_ath = recent_hi >= full_hi * 0.995
+        is_52w_hi = recent_hi >= hi_52w * 0.995
         near_ath = recent_hi >= lookback_hi * 0.995
+        extreme_tag = (
+            "FULL_ATH" if is_full_ath else ("HIGH_52W" if is_52w_hi else "HIGH_120D")
+        )
+        pyramid_ready = bool(
+            adx_ok and is_full_ath and close_px >= upper
+        )
         touch_mid = low_px <= mid + 0.25 * sd and close_px >= lower
         entry = round_to_tick(mid, tick_size)
         sl = round_to_tick(lower, tick_size)
         tgt = round_to_tick(upper, tick_size)
     else:
+        is_full_ath = recent_lo <= full_lo * 1.005
+        is_52w_hi = recent_lo <= lo_52w * 1.005
         near_ath = recent_lo <= lookback_lo * 1.005
+        extreme_tag = (
+            "FULL_ATL" if is_full_ath else ("LOW_52W" if is_52w_hi else "LOW_120D")
+        )
+        pyramid_ready = bool(
+            adx_ok and is_full_ath and close_px <= lower
+        )
         touch_mid = high_px >= mid - 0.25 * sd and close_px <= upper
         entry = round_to_tick(mid, tick_size)
         sl = round_to_tick(upper, tick_size)
         tgt = round_to_tick(lower, tick_size)
 
-    if near_ath and touch_mid and obv_ok and sd > 0:
+    if (near_ath and adx_ok and touch_mid and obv_ok and sd > 0) or (
+        pyramid_ready and obv_ok
+    ):
         status, reason, confirmed = "SIGNAL_FIRED", None, True
+    elif near_ath and not adx_ok:
+        status, reason, confirmed = "WATCHING", "ADX_LT_20_NO_TREND", False
     elif near_ath and obv_ok:
         status, reason, confirmed = "PULLBACK_READY", "WAIT_20SMA_TOUCH", False
     elif not obv_ok:
@@ -390,7 +456,12 @@ def _eval_mod_bb_pullback(
     else:
         status, reason, confirmed = "REJECTED", "NO_RECENT_EXTREME_BREAKOUT", False
 
-    return _base_row(
+    pa_lbl = (
+        f"PYRAMID_{extreme_tag}"
+        if pyramid_ready
+        else (f"MOD_BB_MID_TOUCH_{extreme_tag}" if touch_mid else f"WAIT_MID_{extreme_tag}")
+    )
+    out = _base_row(
         symbol=symbol,
         segment=segment,
         strategy_key="mod_bb_pullback",
@@ -403,14 +474,49 @@ def _eval_mod_bb_pullback(
         rsi_val=rsi_v,
         atr_val=atr_v,
         obv_status=obv_status,
-        pa_tag="MOD_BB_MID_TOUCH" if touch_mid else "WAIT_MID_BAND",
+        pa_tag=pa_lbl,
         entry_px=entry,
         sl_px=sl,
         target_px=tgt,
         bar_close_iso=bar_close_ts.isoformat(),
         is_confirmed=confirmed,
         ca_warning=ca_warning,
+        rank_audit=[
+            {
+                "rank": "R1",
+                "label": f"{extreme_tag} & ADX>=20",
+                "passed": bool(near_ath and adx_ok),
+                "detail": f"ADX={adx_v:.1f} • {extreme_tag}",
+            },
+            {
+                "rank": "R2",
+                "label": "20 SMA Pullback / Pyramid",
+                "passed": bool(touch_mid or pyramid_ready),
+                "detail": f"Mid={mid:.2f}" + (" • Fresh Pyramid" if pyramid_ready else ""),
+            },
+            {
+                "rank": "R3",
+                "label": "Mod BB (ddof=0)",
+                "passed": sd > 0,
+                "detail": f"-1SD={lower:.2f} / +1SD={upper:.2f}",
+            },
+            {
+                "rank": "R4",
+                "label": "OBV Filter",
+                "passed": obv_ok,
+                "detail": obv_status,
+            },
+            {
+                "rank": "R5",
+                "label": "Band Trigger",
+                "passed": bool((near_ath and touch_mid and adx_ok) or pyramid_ready),
+                "detail": pa_lbl,
+            },
+        ],
     )
+    out["extreme_type"] = extreme_tag
+    out["pyramid_ready"] = pyramid_ready
+    return out
 
 
 def _eval_range_retest(
@@ -524,6 +630,38 @@ def _eval_range_retest(
         bar_close_iso=bar_close_ts.isoformat(),
         is_confirmed=confirmed,
         ca_warning=ca_warning,
+        rank_audit=[
+            {
+                "rank": "R1",
+                "label": "Tight Base <=12%",
+                "passed": tight_base,
+                "detail": f"Base={base_pct:.1f}%",
+            },
+            {
+                "rank": "R2",
+                "label": "Base Breakout",
+                "passed": broke_out,
+                "detail": f"Close={last_close:.2f}",
+            },
+            {
+                "rank": "R3",
+                "label": "ATR Entry/SL",
+                "passed": risk > 0,
+                "detail": f"ATR={atr_v:.2f}",
+            },
+            {
+                "rank": "R4",
+                "label": "OBV Filter",
+                "passed": obv_ok,
+                "detail": obv_status,
+            },
+            {
+                "rank": "R5",
+                "label": "Fib + Candle",
+                "passed": pa.triggered or fib_ok,
+                "detail": f"{pa.tag} ({pa.fib_zone})",
+            },
+        ],
     )
 
 
@@ -593,8 +731,10 @@ def _eval_ema_score_leader(
         status, reason, confirmed = "SIGNAL_FIRED", None, True
     elif tf_score == 3 and obv_ok:
         status, reason, confirmed = "PULLBACK_READY", "SCORE_3_WAIT_ADX_25", False
-    elif tf_score in (1, 2):
-        status, reason, confirmed = "WATCHING", "CASH_ONLY_SCORE_1_2", False
+    elif tf_score in (1, 2) and score_res.monthly_bullish:
+        status, reason, confirmed = "WATCHING", "CASH_ONLY_MONTHLY_OK", False
+    elif tf_score in (1, 2) and not score_res.monthly_bullish:
+        status, reason, confirmed = "REJECTED", "MONTHLY_EMA_NOT_BULLISH", False
     else:
         status, reason, confirmed = "REJECTED", "EXCLUDED_SCORE_0", False
 
@@ -618,6 +758,41 @@ def _eval_ema_score_leader(
         bar_close_iso=bar_close_ts.isoformat(),
         is_confirmed=confirmed,
         ca_warning=ca_warning,
+        rank_audit=[
+            {
+                "rank": "R1",
+                "label": "3-TF EMA Score",
+                "passed": tf_score == 3,
+                "detail": (
+                    f"M={score_res.monthly_bullish} W={score_res.weekly_bullish} "
+                    f"D={score_res.daily_bullish}"
+                ),
+            },
+            {
+                "rank": "R2",
+                "label": "ADX > 25",
+                "passed": adx_v is not None and adx_v > 25.0,
+                "detail": f"ADX={adx_v:.1f}" if adx_v is not None else "N/A",
+            },
+            {
+                "rank": "R3",
+                "label": "ATR Levels",
+                "passed": atr_v is not None and atr_v > 0,
+                "detail": f"ATR={atr_v:.2f}" if atr_v is not None else "N/A",
+            },
+            {
+                "rank": "R4",
+                "label": "OBV Filter",
+                "passed": obv_ok,
+                "detail": obv_status,
+            },
+            {
+                "rank": "R5",
+                "label": "Routing Gate",
+                "passed": tf_score == 3,
+                "detail": score_res.routing,
+            },
+        ],
     )
 
 
@@ -714,6 +889,40 @@ def evaluate_scanner_strategy(
         if sig.options_regime_alert
         else None
     )
+    r1_blocks = (
+        "INSUFFICIENT_TREND_BARS",
+        "ADX_BELOW_20_NO_TREND",
+        "ADX_WATCHLIST_20_25",
+        "DI_DIRECTION_MISMATCH",
+        "ADX_ABOVE_75_EXHAUSTION",
+    )
+    r2_blocks = (
+        "INSUFFICIENT_MOMENTUM_BARS",
+        "OVERBOUGHT_RSI_GT_70",
+        "OVERSOLD_RSI_LT_30",
+        "NO_PULLBACK_EXHAUSTION",
+        "NO_THROWBACK_EXHAUSTION",
+    )
+    r1_ok = (
+        sig.adx_14 is not None
+        and sig.adx_14 > 25.0
+        and sig.rejection_reason not in r1_blocks
+    )
+    r2_ok = r1_ok and sig.rejection_reason not in r2_blocks
+    r3_ok = sig.entry_price is not None and sig.stop_loss is not None
+    r4_ok = sig.obv_status.startswith("PASS")
+    r5_ok = sig.status == "SIGNAL_FIRED"
+    r1_detail = (
+        f"ADX={sig.adx_14:.1f}"
+        if sig.adx_14 is not None
+        else (sig.rejection_reason or "WAIT")
+    )
+    r2_detail = (
+        f"RSI(5)={sig.rsi_5:.1f}"
+        if sig.rsi_5 is not None
+        else (sig.rejection_reason or "WAIT")
+    )
+    r3_detail = f"ATR={sig.atr_value:.2f}" if sig.atr_value is not None else "N/A"
     return _base_row(
         symbol=sig.symbol,
         segment=sig.segment,
@@ -734,6 +943,18 @@ def evaluate_scanner_strategy(
         bar_close_iso=sig.bar_close_time_utc.isoformat(),
         is_confirmed=sig.is_confirmed_entry,
         ca_warning=ca_warning,
+        rank_audit=[
+            {"rank": "R1", "label": "Trend", "passed": r1_ok, "detail": r1_detail},
+            {"rank": "R2", "label": "Pullback", "passed": r2_ok, "detail": r2_detail},
+            {"rank": "R3", "label": "ATR Entry/SL", "passed": r3_ok, "detail": r3_detail},
+            {"rank": "R4", "label": "OBV", "passed": r4_ok, "detail": sig.obv_status},
+            {
+                "rank": "R5",
+                "label": "Price Action",
+                "passed": r5_ok,
+                "detail": f"{sig.price_action_tag} ({sig.fib_zone})",
+            },
+        ],
         bar_state=sig.bar_state,
         options_alert=opt_alert,
     )

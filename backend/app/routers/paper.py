@@ -24,6 +24,7 @@ from backend.app.journal.paper_simulator import (
 )
 from backend.app.models.database import AsyncSessionLocal
 from backend.app.models.tables import PaperTrade, RiskAuditLog, RiskState
+from backend.app.risk.matrix import RiskCapitalMode
 from backend.data.fno_lots import resolve_contract_lot_size
 
 router = APIRouter(prefix="/api/v1/paper", tags=["paper"])
@@ -42,6 +43,7 @@ class StagePaperOrderBody(BaseModel):
     lot_size: int | None = Field(default=None, ge=1)
     tick_size: float = Field(default=0.05, gt=0.0)
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
     capa_notes: str | None = Field(default=None, max_length=2000)
 
 
@@ -120,6 +122,7 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
                 lot_size=resolved_lot,
                 tick_size=payload.tick_size,
                 capa_notes=payload.capa_notes,
+                risk_capital_mode=payload.risk_capital_mode.value,
             ),
             total_capital=payload.total_capital,
         )

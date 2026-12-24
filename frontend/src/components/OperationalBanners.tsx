@@ -5,6 +5,8 @@ import type { CircuitState, OptionsRegimeAlertPayload } from "../types/api";
 interface OperationalBannersProps {
   wsConnected: boolean;
   isFeedStale: boolean;
+  brokerConnected?: boolean;
+  lastSyncedDate?: string | null;
   circuitState: CircuitState | null;
   lossStreak?: number;
   sessionError: string | null;
@@ -15,13 +17,17 @@ interface OperationalBannersProps {
 export function OperationalBanners({
   wsConnected,
   isFeedStale,
+  brokerConnected = false,
+  lastSyncedDate = null,
   circuitState,
   lossStreak,
   sessionError,
   optionsRegimeAlert,
   onRetrySession,
 }: OperationalBannersProps) {
-  const showFeedBanner = !wsConnected || isFeedStale;
+  const showEodMode = !brokerConnected;
+  const showFeedStale = brokerConnected && wsConnected && isFeedStale;
+  const showFeedBanner = showEodMode || showFeedStale || (brokerConnected && !wsConnected);
   const showQuitBanner = circuitState === "QUIT";
   const showReactBanner = circuitState === "REACT";
 
@@ -87,21 +93,39 @@ export function OperationalBanners({
         </div>
       )}
 
-      {showFeedBanner && (
-        <div
-          role="status"
-          data-testid="feed-stale-banner"
-          className="flex items-center gap-2.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-4 py-2 text-xs text-amber-100"
-        >
-          <WifiOff className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-          <span>
-            <strong className="mr-1.5 text-[#F59E0B]">
-              {wsConnected ? "FEED STALE (>15s)" : "FEED DISCONNECTED"}:
-            </strong>
-            PROVISIONAL live triggers are disabled until WebSocket `/ws/live` ticks resume; closed-bar analysis remains available.
-          </span>
-        </div>
-      )}
+      {showFeedBanner &&
+        (showEodMode ? (
+          <div
+            role="status"
+            data-testid="feed-stale-banner"
+            className="flex items-center justify-between gap-2.5 rounded-lg border border-[#1E2430] bg-[#111827] px-3.5 py-1.5 text-[11px] text-slate-300"
+          >
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-[#06B6D4]" aria-hidden="true" />
+              <span data-testid="eod-mode-badge" className="font-semibold text-cyan-300">
+                EOD Mode
+                {lastSyncedDate ? ` • Last Synced: ${lastSyncedDate}` : " • Ready for Closed-Bar Analysis"}
+              </span>
+              <span className="text-slate-400">
+                — Live WebSocket disabled; screening &amp; backtesting run on reconciled EOD/1H Parquet data.
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div
+            role="status"
+            data-testid="feed-stale-banner"
+            className="flex items-center gap-2.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-4 py-2 text-xs text-amber-100"
+          >
+            <WifiOff className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+            <span>
+              <strong className="mr-1.5 text-[#F59E0B]">
+                {showFeedStale ? "FEED STALE (>15s)" : "FEED RECONNECTING"}:
+              </strong>
+              PROVISIONAL live triggers paused until WebSocket `/ws/live` ticks resume; closed-bar analysis remains available.
+            </span>
+          </div>
+        ))}
 
       {optionsRegimeAlert && (
         <div

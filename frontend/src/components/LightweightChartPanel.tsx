@@ -1,22 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AreaSeries,
   CandlestickSeries,
   ColorType,
-  createChart,
+  HistogramSeries,
   LineSeries,
   LineStyle,
+  createChart,
 } from "lightweight-charts";
-import type { IChartApi, UTCTimestamp } from "lightweight-charts";
+import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from "lightweight-charts";
 
-import type { ChartCandlePoint } from "../types/api";
+import { formatTriggerDateMeta } from "../constants/styles";
+import { DEFAULT_CHART_FX } from "../store/useQuantStore";
+import type { ChartCandlePoint, ChartFxConfig } from "../types/api";
 
 export interface ChartPriceLevels {
   entryPrice?: number | null;
   stopLoss?: number | null;
   lot1Target?: number | null;
   breakevenTrail?: number | null;
-  direction?: "LONG" | "SHORT";
+  direction?: "LONG" | "SHORT" | string;
 }
 
 interface LightweightChartPanelProps {
@@ -27,6 +29,25 @@ interface LightweightChartPanelProps {
   height?: number;
   obvState?: string;
   isLoading?: boolean;
+  fxConfig?: ChartFxConfig;
+}
+
+interface ChartSeriesBundle {
+  candles: ISeriesApi<"Candlestick">;
+  volume: ISeriesApi<"Histogram">;
+  ema20: ISeriesApi<"Line">;
+  ema50: ISeriesApi<"Line">;
+  ema200: ISeriesApi<"Line">;
+  sma20: ISeriesApi<"Line">;
+  bbUp: ISeriesApi<"Line">;
+  bbLow: ISeriesApi<"Line">;
+  rsi: ISeriesApi<"Line"> | null;
+  adx: ISeriesApi<"Line"> | null;
+  plusDi: ISeriesApi<"Line"> | null;
+  minusDi: ISeriesApi<"Line"> | null;
+  obv: ISeriesApi<"Line"> | null;
+  atr: ISeriesApi<"Line"> | null;
+  stoch: ISeriesApi<"Line"> | null;
 }
 
 function canCreate2dCanvas(): boolean {
@@ -38,6 +59,14 @@ function canCreate2dCanvas(): boolean {
   }
 }
 
+function fmtLegend(v: number | null | undefined, digits = 2): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "--";
+  return v.toLocaleString("en-IN", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
 export function LightweightChartPanel({
   candles,
   multiPane = false,
@@ -46,23 +75,45 @@ export function LightweightChartPanel({
   height = 520,
   obvState = "CLOSED",
   isLoading = false,
+  fxConfig = DEFAULT_CHART_FX,
 }: LightweightChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const seriesRef = useRef<ChartSeriesBundle | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const candlesByTimeRef = useRef<Map<number, ChartCandlePoint>>(new Map());
   const [canvasUnavailable, setCanvasUnavailable] = useState(false);
+  const [hoveredCandle, setHoveredCandle] = useState<ChartCandlePoint | null>(null);
+
+  const hasCandles = candles.length > 0;
+
+  const candleMap = useMemo(() => {
+    const m = new Map<number, ChartCandlePoint>();
+    for (const c of candles) {
+      m.set(c.time, c);
+    }
+    return m;
+  }, [candles]);
 
   useEffect(() => {
+    candlesByTimeRef.current = candleMap;
+    setHoveredCandle(candles.length > 0 ? candles[candles.length - 1] : null);
+  }, [candleMap, candles]);
+
+  // Lifecycle Effect 1: Create single persistent IChartApi & ResizeObserver per container lifecycle
+  useEffect(() => {
     const el = containerRef.current;
-    if (!el || candles.length === 0) {
+    if (!el || !hasCandles) {
       return;
     }
-
     if (!canCreate2dCanvas()) {
       setCanvasUnavailable(true);
       return;
     }
-
     setCanvasUnavailable(false);
+
+    // Ensure clean DOM container with zero stale canvases before mounting chart
+    el.innerHTML = "";
 
     const chart = createChart(el, {
       autoSize: true,
@@ -75,30 +126,22 @@ export function LightweightChartPanel({
         attributionLogo: true, // UI-002 / SRC-11: Required Apache 2.0 attribution logo
         panes: {
           enableResize: true,
-          separatorColor: "#1F2937",
+          separatorColor: "#1E2430",
           separatorHoverColor: "rgba(6, 182, 212, 0.35)",
         },
       },
       grid: {
-        vertLines: { color: "#1F2937" },
-        horzLines: { color: "#1F2937" },
+        vertLines: { color: "#151B26" },
+        horzLines: { color: "#151B26" },
       },
       crosshair: {
         vertLine: { color: "#334155", labelBackgroundColor: "#1E293B" },
         horzLine: { color: "#334155", labelBackgroundColor: "#1E293B" },
       },
-      rightPriceScale: {
-        borderColor: "#1F2937",
-      },
-      timeScale: {
-        borderColor: "#1F2937",
-        timeVisible: true,
-        secondsVisible: false,
-      },
+      rightPriceScale: { borderColor: "#1E2430" },
+      timeScale: { borderColor: "#1E2430", timeVisible: true },
     });
-    chartRef.current = chart;
 
-    // Pane 0: OHLC Candles + EMA(20/50) + Modified BB (20, 1.0 SD)
     const candleSeries = chart.addSeries(
       CandlestickSeries,
       {
@@ -111,7 +154,226 @@ export function LightweightChartPanel({
       },
       0,
     );
-    candleSeries.setData(
+
+    const volumeSeries = chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: "volume" },
+        priceScaleId: "vol",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      },
+      0,
+    );
+    chart.priceScale("vol", 0).applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0.0 },
+    });
+
+    const ema20Series = chart.addSeries(
+      LineSeries,
+      { color: "#06B6D4", lineWidth: 2, priceLineVisible: false, lastValueVisible: false },
+      0,
+    );
+    const ema50Series = chart.addSeries(
+      LineSeries,
+      { color: "#F59E0B", lineWidth: 2, priceLineVisible: false, lastValueVisible: false },
+      0,
+    );
+    const ema200Series = chart.addSeries(
+      LineSeries,
+      {
+        color: "#A855F7",
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: false,
+      },
+      0,
+    );
+    const sma20Series = chart.addSeries(
+      LineSeries,
+      {
+        color: "#E2E8F0",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: false,
+      },
+      0,
+    );
+    const bbUpSeries = chart.addSeries(
+      LineSeries,
+      {
+        color: "#64748B",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      0,
+    );
+    const bbLowSeries = chart.addSeries(
+      LineSeries,
+      {
+        color: "#64748B",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      0,
+    );
+
+    let rsiSeries: ISeriesApi<"Line"> | null = null;
+    let adxSeries: ISeriesApi<"Line"> | null = null;
+    let plusDiSeries: ISeriesApi<"Line"> | null = null;
+    let minusDiSeries: ISeriesApi<"Line"> | null = null;
+    let obvSeries: ISeriesApi<"Line"> | null = null;
+    let atrSeries: ISeriesApi<"Line"> | null = null;
+    let stochSeries: ISeriesApi<"Line"> | null = null;
+
+    if (multiPane) {
+      rsiSeries = chart.addSeries(
+        LineSeries,
+        { color: "#10B981", lineWidth: 2, priceLineVisible: false },
+        1,
+      );
+      rsiSeries.createPriceLine({
+        price: 70,
+        color: "#EF4444",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: "70",
+      });
+      rsiSeries.createPriceLine({
+        price: 30,
+        color: "#06B6D4",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: "30",
+      });
+      stochSeries = chart.addSeries(
+        LineSeries,
+        { color: "#A855F7", lineWidth: 1, priceLineVisible: false, visible: false },
+        1,
+      );
+
+      adxSeries = chart.addSeries(
+        LineSeries,
+        { color: "#F59E0B", lineWidth: 2, priceLineVisible: false },
+        2,
+      );
+      plusDiSeries = chart.addSeries(
+        LineSeries,
+        { color: "#10B981", lineWidth: 1, priceLineVisible: false },
+        2,
+      );
+      minusDiSeries = chart.addSeries(
+        LineSeries,
+        { color: "#EF4444", lineWidth: 1, priceLineVisible: false },
+        2,
+      );
+      adxSeries.createPriceLine({
+        price: 25,
+        color: "#94A3B8",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "25",
+      });
+      adxSeries.createPriceLine({
+        price: 20,
+        color: "#475569",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "20",
+      });
+
+      obvSeries = chart.addSeries(
+        LineSeries,
+        { color: "#06B6D4", lineWidth: 2, priceLineVisible: false, visible: false },
+        2,
+      );
+      atrSeries = chart.addSeries(
+        LineSeries,
+        { color: "#38BDF8", lineWidth: 1, priceLineVisible: false, visible: false },
+        2,
+      );
+    }
+
+    chartRef.current = chart;
+    seriesRef.current = {
+      candles: candleSeries,
+      volume: volumeSeries,
+      ema20: ema20Series,
+      ema50: ema50Series,
+      ema200: ema200Series,
+      sma20: sma20Series,
+      bbUp: bbUpSeries,
+      bbLow: bbLowSeries,
+      rsi: rsiSeries,
+      adx: adxSeries,
+      plusDi: plusDiSeries,
+      minusDi: minusDiSeries,
+      obv: obvSeries,
+      atr: atrSeries,
+      stoch: stochSeries,
+    };
+    priceLinesRef.current = [];
+
+    const onCrosshair = (param: { time?: unknown }) => {
+      if (typeof param.time === "number") {
+        const hit = candlesByTimeRef.current.get(param.time);
+        if (hit) {
+          setHoveredCandle(hit);
+          return;
+        }
+      }
+      const vals = Array.from(candlesByTimeRef.current.values());
+      setHoveredCandle(vals.length > 0 ? vals[vals.length - 1] : null);
+    };
+    chart.subscribeCrosshairMove(onCrosshair);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (rect && rect.width > 0 && chartRef.current) {
+          try {
+            chartRef.current.applyOptions({ width: Math.floor(rect.width) });
+          } catch {
+            // Ignore resize during unmount
+          }
+        }
+      });
+      observer.observe(el);
+    }
+
+    return () => {
+      observer?.disconnect();
+      try {
+        chart.unsubscribeCrosshairMove(onCrosshair);
+      } catch {
+        // Ignore teardown race
+      }
+      seriesRef.current = null;
+      priceLinesRef.current = [];
+      chartRef.current = null;
+      chart.remove();
+    };
+  }, [hasCandles, height, multiPane]);
+
+  // Lifecycle Effect 2: Synchronize candles, fx toggles & trade price lines without recreating canvas
+  useEffect(() => {
+    const bundle = seriesRef.current;
+    const chart = chartRef.current;
+    if (!bundle || !chart || candles.length === 0) return;
+
+    bundle.candles.setData(
       candles.map((c) => ({
         time: c.time as UTCTimestamp,
         open: c.open,
@@ -121,197 +383,273 @@ export function LightweightChartPanel({
       })),
     );
 
-    const ema20Series = chart.addSeries(
-      LineSeries,
-      { color: "#06B6D4", lineWidth: 2, priceLineVisible: false, lastValueVisible: false },
-      0,
-    );
-    ema20Series.setData(
-      candles
-        .filter((c): c is ChartCandlePoint & { ema20: number } => c.ema20 !== null)
-        .map((c) => ({ time: c.time as UTCTimestamp, value: c.ema20 })),
-    );
-
-    const ema50Series = chart.addSeries(
-      LineSeries,
-      { color: "#F59E0B", lineWidth: 2, priceLineVisible: false, lastValueVisible: false },
-      0,
-    );
-    ema50Series.setData(
-      candles
-        .filter((c): c is ChartCandlePoint & { ema50: number } => c.ema50 !== null)
-        .map((c) => ({ time: c.time as UTCTimestamp, value: c.ema50 })),
+    const showVolume = fxConfig.volume !== false;
+    bundle.volume.applyOptions({ visible: showVolume });
+    bundle.volume.setData(
+      showVolume
+        ? candles
+            .filter((c): c is ChartCandlePoint & { volume: number } => c.volume !== null)
+            .map((c) => ({
+              time: c.time as UTCTimestamp,
+              value: c.volume,
+              color:
+                c.close >= c.open
+                  ? "rgba(16, 185, 129, 0.28)"
+                  : "rgba(239, 68, 68, 0.28)",
+            }))
+        : [],
     );
 
-    const bbUpperSeries = chart.addSeries(
-      LineSeries,
-      {
-        color: "rgba(148, 163, 184, 0.55)",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      },
-      0,
-    );
-    bbUpperSeries.setData(
-      candles
-        .filter((c): c is ChartCandlePoint & { bb_upper: number } => c.bb_upper !== null)
-        .map((c) => ({ time: c.time as UTCTimestamp, value: c.bb_upper })),
+    bundle.ema20.applyOptions({ visible: fxConfig.ema20 });
+    bundle.ema20.setData(
+      fxConfig.ema20
+        ? candles
+            .filter((c): c is ChartCandlePoint & { ema20: number } => c.ema20 !== null)
+            .map((c) => ({ time: c.time as UTCTimestamp, value: c.ema20 }))
+        : [],
     );
 
-    const bbLowerSeries = chart.addSeries(
-      LineSeries,
-      {
-        color: "rgba(148, 163, 184, 0.55)",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      },
-      0,
-    );
-    bbLowerSeries.setData(
-      candles
-        .filter((c): c is ChartCandlePoint & { bb_lower: number } => c.bb_lower !== null)
-        .map((c) => ({ time: c.time as UTCTimestamp, value: c.bb_lower })),
+    bundle.ema50.applyOptions({ visible: fxConfig.ema50 });
+    bundle.ema50.setData(
+      fxConfig.ema50
+        ? candles
+            .filter((c): c is ChartCandlePoint & { ema50: number } => c.ema50 !== null)
+            .map((c) => ({ time: c.time as UTCTimestamp, value: c.ema50 }))
+        : [],
     );
 
+    bundle.ema200.applyOptions({ visible: fxConfig.ema200 });
+    bundle.ema200.setData(
+      fxConfig.ema200
+        ? candles
+            .filter(
+              (c): c is ChartCandlePoint & { ema200: number } =>
+                c.ema200 !== null && c.ema200 !== undefined,
+            )
+            .map((c) => ({ time: c.time as UTCTimestamp, value: c.ema200 }))
+        : [],
+    );
+
+    bundle.sma20.applyOptions({ visible: fxConfig.sma20 });
+    bundle.sma20.setData(
+      fxConfig.sma20
+        ? candles
+            .filter(
+              (c): c is ChartCandlePoint & { sma20: number } =>
+                c.sma20 !== null && c.sma20 !== undefined,
+            )
+            .map((c) => ({ time: c.time as UTCTimestamp, value: c.sma20 }))
+        : [],
+    );
+
+    bundle.bbUp.applyOptions({ visible: fxConfig.bbMod });
+    bundle.bbLow.applyOptions({ visible: fxConfig.bbMod });
+    bundle.bbUp.setData(
+      fxConfig.bbMod
+        ? candles
+            .filter((c): c is ChartCandlePoint & { bb_upper: number } => c.bb_upper !== null)
+            .map((c) => ({ time: c.time as UTCTimestamp, value: c.bb_upper }))
+        : [],
+    );
+    bundle.bbLow.setData(
+      fxConfig.bbMod
+        ? candles
+            .filter((c): c is ChartCandlePoint & { bb_lower: number } => c.bb_lower !== null)
+            .map((c) => ({ time: c.time as UTCTimestamp, value: c.bb_lower }))
+        : [],
+    );
+
+    // Replace price lines cleanly
+    for (const oldLine of priceLinesRef.current) {
+      try {
+        bundle.candles.removePriceLine(oldLine);
+      } catch {
+        // Ignore stale price line
+      }
+    }
+    const nextLines: IPriceLine[] = [];
     if (levels?.entryPrice) {
-      candleSeries.createPriceLine({
-        price: levels.entryPrice,
-        color: "#10B981",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: levels.direction === "SHORT" ? "Sell Stop" : "Buy Stop",
-      });
-    }
-    if (levels?.stopLoss) {
-      candleSeries.createPriceLine({
-        price: levels.stopLoss,
-        color: "#EF4444",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: "Initial SL",
-      });
-    }
-    if (levels?.lot1Target) {
-      candleSeries.createPriceLine({
-        price: levels.lot1Target,
-        color: "#06B6D4",
-        lineWidth: 1,
-        lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: "Lot 1 Target",
-      });
-    }
-    if (levels?.breakevenTrail) {
-      candleSeries.createPriceLine({
-        price: levels.breakevenTrail,
-        color: "#F59E0B",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "Breakeven-Trailed",
-      });
-    }
-
-    // Pane 1: RSI(5)
-    const pane1 = chart.addPane();
-    const rsiSeries = chart.addSeries(
-      LineSeries,
-      { color: "#10B981", lineWidth: 2, priceLineVisible: false },
-      1,
-    );
-    rsiSeries.setData(
-      candles
-        .filter((c): c is ChartCandlePoint & { rsi5: number } => c.rsi5 !== null)
-        .map((c) => ({ time: c.time as UTCTimestamp, value: c.rsi5 })),
-    );
-    rsiSeries.createPriceLine({
-      price: 70,
-      color: "rgba(239, 68, 68, 0.45)",
-      lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
-      axisLabelVisible: true,
-      title: "70",
-    });
-    rsiSeries.createPriceLine({
-      price: 30,
-      color: "rgba(16, 185, 129, 0.45)",
-      lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
-      axisLabelVisible: true,
-      title: "30",
-    });
-
-    if (multiPane) {
-      // Pane 2: OBV (closed bars only) or ADX(14)
-      const pane2 = chart.addPane();
-      if (pane2Indicator === "adx14") {
-        const adxSeries = chart.addSeries(
-          LineSeries,
-          { color: "#F59E0B", lineWidth: 2, priceLineVisible: false },
-          2,
-        );
-        adxSeries.setData(
-          candles
-            .filter((c): c is ChartCandlePoint & { adx14: number } => c.adx14 !== null)
-            .map((c) => ({ time: c.time as UTCTimestamp, value: c.adx14 })),
-        );
-        adxSeries.createPriceLine({
-          price: 25,
-          color: "rgba(6, 182, 212, 0.55)",
+      nextLines.push(
+        bundle.candles.createPriceLine({
+          price: levels.entryPrice,
+          color: "#06B6D4",
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: "ADX 25",
-        });
-      } else {
-        const obvSeries = chart.addSeries(
-          AreaSeries,
-          {
-            lineColor: "#06B6D4",
-            topColor: "rgba(6, 182, 212, 0.25)",
-            bottomColor: "rgba(6, 182, 212, 0.02)",
-            lineWidth: 2,
-            priceLineVisible: false,
-          },
-          2,
-        );
-        obvSeries.setData(
-          candles
-            .filter((c): c is ChartCandlePoint & { obv: number } => c.obv !== null)
-            .map((c) => ({ time: c.time as UTCTimestamp, value: c.obv })),
+          title: levels.direction === "SHORT" ? "Sell Stop" : "Buy Stop",
+        }),
+      );
+    }
+    if (levels?.stopLoss) {
+      nextLines.push(
+        bundle.candles.createPriceLine({
+          price: levels.stopLoss,
+          color: "#EF4444",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "Initial SL",
+        }),
+      );
+    }
+    if (levels?.lot1Target) {
+      nextLines.push(
+        bundle.candles.createPriceLine({
+          price: levels.lot1Target,
+          color: "#10B981",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: "Lot 1 Target",
+        }),
+      );
+    }
+    if (levels?.breakevenTrail) {
+      nextLines.push(
+        bundle.candles.createPriceLine({
+          price: levels.breakevenTrail,
+          color: "#F59E0B",
+          lineWidth: 1,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: "Breakeven-Trailed",
+        }),
+      );
+    }
+    if (fxConfig.fib && candles.length >= 10) {
+      const win = candles.slice(-60);
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (const b of win) {
+        if (b.high > hi) hi = b.high;
+        if (b.low < lo) lo = b.low;
+      }
+      const span = hi - lo;
+      if (span > 0) {
+        nextLines.push(
+          bundle.candles.createPriceLine({
+            price: hi - 0.382 * span,
+            color: "#A855F7",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "Fib 38.2%",
+          }),
+          bundle.candles.createPriceLine({
+            price: hi - 0.618 * span,
+            color: "#F59E0B",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "Fib 61.8%",
+          }),
         );
       }
+    }
+    priceLinesRef.current = nextLines;
 
-      const panes = chart.panes();
-      panes[0]?.setStretchFactor(3);
-      pane1.setStretchFactor(1);
-      pane2.setStretchFactor(1);
-    } else {
-      const panes = chart.panes();
-      panes[0]?.setStretchFactor(3);
-      pane1.setStretchFactor(1);
+    if (bundle.rsi) {
+      bundle.rsi.applyOptions({ visible: fxConfig.rsi });
+      bundle.rsi.setData(
+        fxConfig.rsi
+          ? candles
+              .filter((c): c is ChartCandlePoint & { rsi5: number } => c.rsi5 !== null)
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.rsi5 }))
+          : [],
+      );
+    }
+    if (bundle.stoch) {
+      const showStoch = Boolean(fxConfig.stoch);
+      bundle.stoch.applyOptions({ visible: showStoch });
+      bundle.stoch.setData(
+        showStoch
+          ? candles
+              .filter(
+                (c): c is ChartCandlePoint & { stoch5: number } =>
+                  c.stoch5 !== null && c.stoch5 !== undefined,
+              )
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.stoch5 }))
+          : [],
+      );
+    }
+
+    const showAdx = fxConfig.adxDmi;
+    const showObv = pane2Indicator === "obv" && fxConfig.obv && !showAdx;
+    const showAtr = Boolean(fxConfig.atr);
+    if (bundle.adx && bundle.plusDi && bundle.minusDi) {
+      bundle.adx.applyOptions({ visible: showAdx });
+      bundle.plusDi.applyOptions({ visible: showAdx });
+      bundle.minusDi.applyOptions({ visible: showAdx });
+      bundle.adx.setData(
+        showAdx
+          ? candles
+              .filter((c): c is ChartCandlePoint & { adx14: number } => c.adx14 !== null)
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.adx14 }))
+          : [],
+      );
+      bundle.plusDi.setData(
+        showAdx
+          ? candles
+              .filter(
+                (c): c is ChartCandlePoint & { plus_di: number } =>
+                  c.plus_di !== null && c.plus_di !== undefined,
+              )
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.plus_di }))
+          : [],
+      );
+      bundle.minusDi.setData(
+        showAdx
+          ? candles
+              .filter(
+                (c): c is ChartCandlePoint & { minus_di: number } =>
+                  c.minus_di !== null && c.minus_di !== undefined,
+              )
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.minus_di }))
+          : [],
+      );
+    }
+    if (bundle.obv) {
+      bundle.obv.applyOptions({ visible: showObv });
+      bundle.obv.setData(
+        showObv
+          ? candles
+              .filter((c): c is ChartCandlePoint & { obv: number } => c.obv !== null)
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.obv }))
+          : [],
+      );
+    }
+    if (bundle.atr) {
+      bundle.atr.applyOptions({ visible: showAtr });
+      bundle.atr.setData(
+        showAtr
+          ? candles
+              .filter(
+                (c): c is ChartCandlePoint & { atr_val: number } =>
+                  c.atr_val !== null && c.atr_val !== undefined,
+              )
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.atr_val }))
+          : [],
+      );
     }
 
     chart.timeScale().fitContent();
-
-    return () => {
-      chartRef.current = null;
-      chart.remove();
-    };
-  }, [candles, height, levels?.breakevenTrail, levels?.direction, levels?.entryPrice, levels?.lot1Target, levels?.stopLoss, multiPane, pane2Indicator]);
+  }, [
+    candles,
+    fxConfig,
+    pane2Indicator,
+    levels?.direction,
+    levels?.entryPrice,
+    levels?.stopLoss,
+    levels?.lot1Target,
+    levels?.breakevenTrail,
+  ]);
 
   if (isLoading && candles.length === 0) {
     return (
       <div
         data-testid="chart-loading-skeleton"
         aria-busy="true"
-        className="animate-pulse rounded-lg border border-[#1F2937] bg-[#0B0F17]"
+        className="animate-pulse rounded-lg border border-[#1E2430] bg-[#0B0F17]"
         style={{ height }}
       />
     );
@@ -320,7 +658,7 @@ export function LightweightChartPanel({
   if (candles.length === 0) {
     return (
       <div
-        className="flex items-center justify-center rounded-lg border border-dashed border-[#1F2937] bg-[#0B0F17] p-6 text-center text-xs text-slate-400"
+        className="flex items-center justify-center rounded-lg border border-dashed border-[#1E2430] bg-[#0B0F17] p-6 text-center text-xs text-slate-400"
         style={{ height }}
       >
         <div>
@@ -333,20 +671,103 @@ export function LightweightChartPanel({
     );
   }
 
+  const activeLegendBar = hoveredCandle ?? candles[candles.length - 1];
+  const isUp = activeLegendBar ? activeLegendBar.close >= activeLegendBar.open : true;
+  const activeBarMeta = activeLegendBar
+    ? formatTriggerDateMeta({
+        barCloseUtc: activeLegendBar.bar_close_time_utc,
+        triggerDateIst: activeLegendBar.trigger_date_ist,
+        triggerTimeIst: activeLegendBar.trigger_time_ist,
+        epochSec: activeLegendBar.time,
+      })
+    : null;
+
   return (
-    <div className="relative w-full overflow-hidden rounded-lg border border-[#1F2937] bg-[#0B0F17]">
-      <div className="pointer-events-none flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] bg-[#0B0F17]/95 px-3 py-1.5 text-[11px]">
-        <div className="flex flex-wrap items-center gap-3 text-slate-300">
-          <span className="font-semibold text-slate-100">TradingView Lightweight Charts v5</span>
-          <span className="text-[#06B6D4]">20 EMA</span>
-          <span className="text-[#F59E0B]">50 EMA</span>
-          <span className="text-slate-400">Modified BB (20, 1.0 SD)</span>
-          <span className="text-[#10B981]">RSI(5)</span>
+    <div className="relative w-full overflow-hidden rounded-lg border border-[#1E2430] bg-[#0B0F17]">
+      {/* Pinned Top-Left Live Crosshair OHLC + Indicator Legend */}
+      <div
+        data-testid="chart-crosshair-legend"
+        className="pointer-events-none flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430] bg-[#0B0F17]/95 px-3 py-1.5 text-[11px]"
+      >
+        <div className="flex flex-wrap items-center gap-2.5 text-slate-300 tabular-mono">
+          <span className="font-sans font-semibold text-slate-100">
+            Lightweight Charts v5
+          </span>
+          {activeBarMeta && (
+            <span className="rounded bg-[#161F30] px-1.5 py-0.5 text-[10px] text-cyan-200">
+              {activeBarMeta.dateLabel}
+            </span>
+          )}
+          {activeLegendBar && (
+            <span className={isUp ? "text-[#10B981]" : "text-[#EF4444]"}>
+              O {fmtLegend(activeLegendBar.open)} H {fmtLegend(activeLegendBar.high)} L{" "}
+              {fmtLegend(activeLegendBar.low)} C {fmtLegend(activeLegendBar.close)}{" "}
+              {activeLegendBar.open > 0
+                ? `(${((activeLegendBar.close - activeLegendBar.open) / activeLegendBar.open * 100).toFixed(2)}%)`
+                : ""}
+            </span>
+          )}
+          {activeLegendBar?.volume !== null && activeLegendBar?.volume !== undefined && (
+            <span className="text-slate-400">
+              Vol {activeLegendBar.volume.toLocaleString("en-IN")}
+            </span>
+          )}
+          {fxConfig.ema20 && (
+            <span className="text-[#06B6D4]">
+              EMA({fxConfig.emaFastPeriod}) {fmtLegend(activeLegendBar?.ema20)}
+            </span>
+          )}
+          {fxConfig.ema50 && (
+            <span className="text-[#F59E0B]">
+              EMA({fxConfig.emaSlowPeriod}) {fmtLegend(activeLegendBar?.ema50)}
+            </span>
+          )}
+          {fxConfig.ema200 && (
+            <span className="text-[#A855F7]">EMA(200) {fmtLegend(activeLegendBar?.ema200)}</span>
+          )}
+          {fxConfig.sma20 && (
+            <span className="text-slate-200">
+              SMA({fxConfig.smaPeriod}) {fmtLegend(activeLegendBar?.sma20)}
+            </span>
+          )}
+          {fxConfig.bbMod && (
+            <span className="text-slate-400">
+              BB({fxConfig.bbPeriod},{fxConfig.bbStd}) {fmtLegend(activeLegendBar?.bb_upper)}/
+              {fmtLegend(activeLegendBar?.bb_lower)}
+            </span>
+          )}
+          {multiPane && fxConfig.rsi && (
+            <span className="text-[#10B981]">
+              RSI({fxConfig.rsiPeriod}) {fmtLegend(activeLegendBar?.rsi5, 1)}
+            </span>
+          )}
+          {multiPane && fxConfig.stoch && (
+            <span className="text-[#A855F7]">
+              Stoch(5) {fmtLegend(activeLegendBar?.stoch5, 1)}
+            </span>
+          )}
+          {multiPane && fxConfig.adxDmi && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[#F59E0B]">
+                ADX({fxConfig.adxPeriod}) {fmtLegend(activeLegendBar?.adx14, 1)}
+              </span>
+              <span className="text-[#10B981]">+DI {fmtLegend(activeLegendBar?.plus_di, 1)}</span>
+              <span className="text-[#EF4444]">-DI {fmtLegend(activeLegendBar?.minus_di, 1)}</span>
+            </span>
+          )}
+          {multiPane && fxConfig.atr && (
+            <span className="text-sky-300">
+              ATR({fxConfig.atrPeriod ?? 5}) {fmtLegend(activeLegendBar?.atr_val)}
+            </span>
+          )}
+          {multiPane && !fxConfig.adxDmi && fxConfig.obv && (
+            <span className="text-[#06B6D4]">OBV {obvState}</span>
+          )}
         </div>
         {obvState === "PENDING_CLOSE" && (
           <span
             data-testid="obv-pending-close-badge"
-            className="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-2 py-0.5 font-semibold text-[#F59E0B]"
+            className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-semibold text-[#F59E0B]"
           >
             OBV: PENDING CLOSE
           </span>
@@ -355,20 +776,22 @@ export function LightweightChartPanel({
 
       {canvasUnavailable ? (
         <div
-          data-testid="chart-fallback-summary"
-          className="flex flex-col justify-center gap-2 px-4 text-xs text-slate-300"
+          className="flex flex-col justify-center gap-1 bg-[#0B0F17] px-4 py-3 text-xs text-slate-300 tabular-mono"
           style={{ height }}
         >
-          <p className="font-semibold text-slate-100">
-            Chart canvas unavailable in headless test DOM ({candles.length} bars loaded)
-          </p>
-          <p className="tabular-mono text-slate-400">
-            Latest close: {candles[candles.length - 1]?.close.toFixed(2)} • Multi-pane:{" "}
-            {multiPane ? `3 panes (Candles / RSI5 / ${pane2Indicator.toUpperCase()})` : "2 panes"}
-          </p>
+          <div className="font-semibold text-slate-100">
+            Chart Fallback Preview ({candles.length} candles)
+          </div>
+          <div>
+            Latest Close: {activeLegendBar ? activeLegendBar.close.toFixed(2) : "--"} • RSI(
+            {fxConfig.rsiPeriod}):{" "}
+            {activeLegendBar?.rsi5 !== null && activeLegendBar?.rsi5 !== undefined
+              ? activeLegendBar.rsi5.toFixed(1)
+              : "N/A"}
+          </div>
         </div>
       ) : (
-        <div ref={containerRef} style={{ height }} className="w-full" />
+        <div ref={containerRef} style={{ height, width: "100%" }} />
       )}
     </div>
   );

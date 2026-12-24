@@ -14,15 +14,24 @@ from sqlalchemy import select
 
 from backend.app.brokers.nse_bhavcopy_adapter import NSEBhavcopyClient
 from backend.app.core.logging_setup import redact_secrets
+from backend.app.core.time_utils import build_trigger_date_meta
 from backend.app.indicators.technical import (
     adx_dmi,
+    atr,
     ema,
     modified_bollinger,
     obv,
     rsi,
+    sma,
+    stochastic_k,
 )
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import ScreenerSignal, Watchlist
+from backend.app.risk.nse_margin import (
+    get_nse_margin_summary,
+    resolve_symbol_margin_rate,
+    sync_official_nse_margins,
+)
 from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
@@ -51,6 +60,37 @@ _MAX_INTRADAY_LOOKBACK_DAYS: dict[str, int] = {
     "15m": 90,
     "1H": 180,
 }
+
+_NIFTY50_CONSTITUENTS: frozenset[str] = frozenset(
+    {
+        "ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK",
+        "BAJAJ-AUTO", "BAJFINANCE", "BAJAJFINSV", "BEL", "BHARTIARTL",
+        "BPCL", "BRITANNIA", "CIPLA", "COALINDIA", "DRREDDY",
+        "EICHERMOT", "ETERNAL", "GRASIM", "HCLTECH", "HDFCBANK",
+        "HDFCLIFE", "HEROMOTOCO", "HINDALCO", "HINDUNILVR", "ICICIBANK",
+        "INDUSINDBK", "INFY", "ITC", "JIOFIN", "JSWSTEEL",
+        "KOTAKBANK", "LT", "M&M", "MARUTI", "NESTLEIND",
+        "NTPC", "ONGC", "POWERGRID", "RELIANCE", "SBILIFE",
+        "SBIN", "SHRIRAMFIN", "SUNPHARMA", "TCS", "TATACONSUM",
+        "TMPV", "TATASTEEL", "TECHM", "TITAN", "TRENT",
+        "ULTRACEMCO", "WIPRO",
+    }
+)
+
+_NIFTY_NEXT_50_SET: frozenset[str] = frozenset(
+    {
+        "ABB", "ADANIENSOL", "ADANIGREEN", "ADANIPOWER", "AMBUJACEM",
+        "ATGL", "BAJAJHFL", "BANKBARODA", "BOSCHLTD", "CANBK",
+        "CGPOWER", "CHOLAFIN", "DABUR", "DLF", "DMART",
+        "GAIL", "GODREJCP", "HAL", "HAVELLS", "ICICIGI",
+        "ICICIPRULI", "INDHOTEL", "INDIGO", "IOC", "IRCTC",
+        "IRFC", "JINDALSTEL", "JSWENERGY", "LICI", "LODHA",
+        "LTIM", "MARICO", "MOTHERSON", "NAUKRI", "NHPC",
+        "PFC", "PIDILITIND", "PNB", "RECLTD", "SHREECEM",
+        "SIEMENS", "TORNTPHARM", "TVSMOTOR", "UNITDSPR", "VBL",
+        "VEDL", "ZYDUSLIFE",
+    }
+)
 
 
 class WatchlistCreateRequest(BaseModel):
@@ -148,6 +188,7 @@ async def list_recent_signals(limit: int = 100) -> list[dict[str, Any]]:
             "id": s.id,
             "detected_at_utc": s.detected_at_utc.isoformat(),
             "bar_close_time_utc": s.bar_close_time_utc.isoformat(),
+            **build_trigger_date_meta(s.bar_close_time_utc),
             "symbol": s.symbol,
             "segment": s.segment,
             "strategy_key": s.strategy_key,
@@ -282,24 +323,44 @@ async def list_screener_universe(
     exchange: Literal["NSE", "BSE"] = "NSE",
     segment: Literal["CASH", "FNO"] = "FNO",
     interval: Literal["1D", "1H", "15m"] = "1D",
+    preset: Literal["ACTIVE_FNO", "ALL_FNO", "NIFTY_50", "NIFTY_100", "CASH"] | None = None,
     limit: int = 500,
 ) -> dict[str, Any]:
-    """List populated Parquet lake symbols for one-click universe scanning."""
-    sample_dir = parquet_path(exchange, segment, interval, "_PLACEHOLDER_").parent
+    """List populated Parquet lake symbols for one-click universe & index scanning."""
+    eff_segment = "CASH" if preset == "CASH" else segment
+    sample_dir = parquet_path(exchange, eff_segment, interval, "_PLACEHOLDER_").parent
     if not sample_dir.is_dir():
         return {
             "exchange": exchange,
-            "segment": segment,
+            "segment": eff_segment,
             "interval": interval,
+            "preset": preset,
             "count": 0,
             "symbols": [],
         }
     safe_limit = max(1, min(limit, 4000))
-    symbols = sorted(p.stem for p in sample_dir.glob("*.parquet"))
+    disk_symbols = sorted(p.stem for p in sample_dir.glob("*.parquet"))
+
+    if preset == "ACTIVE_FNO":
+        lot_map = await asyncio.to_thread(get_fno_lot_map)
+        if lot_map:
+            active_set = set(lot_map.keys())
+            symbols = [s for s in disk_symbols if s.upper() in active_set]
+        else:
+            symbols = disk_symbols
+    elif preset == "NIFTY_50":
+        symbols = [s for s in disk_symbols if s.upper() in _NIFTY50_CONSTITUENTS]
+    elif preset == "NIFTY_100":
+        n100 = _NIFTY50_CONSTITUENTS | _NIFTY_NEXT_50_SET
+        symbols = [s for s in disk_symbols if s.upper() in n100]
+    else:
+        symbols = disk_symbols
+
     return {
         "exchange": exchange,
-        "segment": segment,
+        "segment": eff_segment,
         "interval": interval,
+        "preset": preset,
         "total_available": len(symbols),
         "count": min(len(symbols), safe_limit),
         "symbols": symbols[:safe_limit],
@@ -352,6 +413,52 @@ async def sync_fno_lot_sizes_endpoint() -> dict[str, Any]:
         raise HTTPException(
             status_code=502,
             detail=f"Failed syncing official NSE F&O lot sizes: {exc}",
+        ) from exc
+
+
+@router.get("/screener/margins")
+async def get_nse_margins_overview() -> dict[str, Any]:
+    """Return summary counts and latest trade date of SQLite `nse_margin_rates`."""
+    return await asyncio.to_thread(get_nse_margin_summary)
+
+
+@router.get("/screener/margins/{symbol}")
+async def get_symbol_margin_rate_endpoint(
+    symbol: str,
+    segment: Literal["CASH", "FNO"] = "FNO",
+) -> dict[str, Any]:
+    """Resolve official NSE Clearing SPAN+ELM / Cash VaR+ELM margin rate for a symbol."""
+    if not symbol or ".." in symbol or "/" in symbol or "\\" in symbol:
+        raise HTTPException(status_code=422, detail="Invalid symbol.")
+    rate = await asyncio.to_thread(
+        resolve_symbol_margin_rate,
+        symbol=symbol.strip().upper(),
+        segment=segment,
+    )
+    return {
+        "symbol": rate.symbol,
+        "segment": rate.segment,
+        "active_margin_pct": rate.active_margin_pct,
+        "fno_margin_pct": rate.fno_margin_pct,
+        "fno_span_pct": rate.fno_span_pct,
+        "fno_elm_pct": rate.fno_elm_pct,
+        "cash_delivery_pct": rate.cash_delivery_pct,
+        "cash_upfront_pct": rate.cash_upfront_pct,
+        "daily_volatility": rate.daily_volatility,
+        "trade_date": rate.trade_date,
+        "source": rate.source,
+    }
+
+
+@router.post("/screener/sync-margins")
+async def sync_nse_margins_endpoint() -> dict[str, Any]:
+    """Download official NSE Clearing `FOVOLT` & `C_VAR1` margins into SQLite."""
+    try:
+        return await asyncio.to_thread(sync_official_nse_margins)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed syncing official NSE Clearing margin archives: {exc}",
         ) from exc
 
 
@@ -565,6 +672,14 @@ def _load_chart_payload_sync(
     symbol: str,
     runtime: AppRuntimeState,
     limit: int,
+    ema_fast: int = 20,
+    ema_slow: int = 50,
+    sma_period: int = 20,
+    bb_period: int = 20,
+    bb_std: float = 1.0,
+    rsi_period: int = 5,
+    adx_period: int = 14,
+    atr_period: int = 5,
 ) -> dict[str, Any]:
     path = parquet_path(exchange, segment, interval, symbol)
     if not path.is_file():
@@ -604,12 +719,28 @@ def _load_chart_payload_sync(
         )
         df = pd.concat([df, live_row], ignore_index=True)
 
-    ema20 = ema(df["close"], 20)
-    ema50 = ema(df["close"], 50)
-    bb = modified_bollinger(df["close"], 20, 1.0)
-    rsi5 = rsi(df["close"], 5)
+    ema20 = ema(df["close"], max(2, ema_fast))
+    ema50 = ema(df["close"], max(2, ema_slow))
+    ema200 = ema(df["close"], 200) if len(df) >= 20 else pd.Series(float("nan"), index=df.index)
+    sma20 = sma(df["close"], max(2, sma_period))
+    bb = modified_bollinger(df["close"], max(2, bb_period), max(0.2, bb_std))
+    rsi_s = rsi(df["close"], max(2, rsi_period))
     obv_s = obv(df, closed_only=True)
-    adx_df = adx_dmi(df, 14) if len(df) >= 28 else pd.DataFrame({"adx": [float("nan")] * len(df)})
+    adx_p = max(5, adx_period)
+    adx_df = (
+        adx_dmi(df, adx_p)
+        if len(df) >= adx_p * 2
+        else pd.DataFrame(
+            {
+                "adx": [float("nan")] * len(df),
+                "plus_di": [float("nan")] * len(df),
+                "minus_di": [float("nan")] * len(df),
+            }
+        )
+    )
+    atr_p = max(2, atr_period)
+    atr_s = atr(df, atr_p) if len(df) >= atr_p else pd.Series(float("nan"), index=df.index)
+    stoch_s = stochastic_k(df, 5) if len(df) >= 5 else pd.Series(float("nan"), index=df.index)
 
     def _opt_floats(series: pd.Series) -> list[float | None]:
         return [None if pd.isna(v) else float(v) for v in series.tolist()]
@@ -623,15 +754,35 @@ def _load_chart_payload_sync(
     closed_flags = [bool(v) for v in df["is_closed"].tolist()]
     ema20_vals = _opt_floats(ema20)
     ema50_vals = _opt_floats(ema50)
+    ema200_vals = _opt_floats(ema200)
+    sma20_vals = _opt_floats(sma20)
     bb_up_vals = _opt_floats(bb["upper"])
     bb_low_vals = _opt_floats(bb["lower"])
-    rsi5_vals = _opt_floats(rsi5)
+    rsi5_vals = _opt_floats(rsi_s)
     obv_vals = _opt_floats(obv_s)
     adx14_vals = _opt_floats(adx_df["adx"])
+    plus_di_vals = _opt_floats(adx_df["plus_di"])
+    minus_di_vals = _opt_floats(adx_df["minus_di"])
+    atr_vals = _opt_floats(atr_s)
+    stoch5_vals = _opt_floats(stoch_s)
+
+    ref_col = (
+        df["bar_close_time"].where(df["bar_close_time"].notna(), df["bar_open_time"])
+        if "bar_close_time" in df.columns
+        else df["bar_open_time"]
+    )
+    ref_utc = pd.to_datetime(ref_col, utc=True)
+    close_isos = ref_utc.dt.strftime("%Y-%m-%dT%H:%M:%S+00:00").tolist()
+    ref_ist = ref_utc.dt.tz_convert("Asia/Kolkata")
+    trig_dates = ref_ist.dt.strftime("%Y-%m-%d").tolist()
+    trig_times = [f"{hm} IST" for hm in ref_ist.dt.strftime("%H:%M").tolist()]
 
     candles: list[dict[str, Any]] = [
         {
             "time": times_sec[i],
+            "bar_close_time_utc": close_isos[i],
+            "trigger_date_ist": trig_dates[i],
+            "trigger_time_ist": trig_times[i],
             "open": opens[i],
             "high": highs[i],
             "low": lows[i],
@@ -640,14 +791,28 @@ def _load_chart_payload_sync(
             "is_closed": closed_flags[i],
             "ema20": ema20_vals[i],
             "ema50": ema50_vals[i],
+            "ema200": ema200_vals[i],
+            "sma20": sma20_vals[i],
             "bb_upper": bb_up_vals[i],
             "bb_lower": bb_low_vals[i],
             "rsi5": rsi5_vals[i],
             "obv": obv_vals[i],
             "adx14": adx14_vals[i],
+            "plus_di": plus_di_vals[i],
+            "minus_di": minus_di_vals[i],
+            "atr_val": atr_vals[i],
+            "stoch5": stoch5_vals[i],
         }
         for i in range(len(df))
     ]
+
+    closed_indices = [i for i, flg in enumerate(closed_flags) if flg]
+    ref_latest_idx = closed_indices[-1] if closed_indices else (len(df) - 1 if len(df) > 0 else -1)
+    latest_meta = (
+        build_trigger_date_meta(close_isos[ref_latest_idx], interval=interval)
+        if ref_latest_idx >= 0
+        else build_trigger_date_meta(None, interval=interval)
+    )
 
     obv_state = "PENDING_CLOSE" if forming is not None else "CLOSED"
     return {
@@ -656,6 +821,21 @@ def _load_chart_payload_sync(
         "segment": segment,
         "interval": interval,
         "obv_state": obv_state,
+        "latest_bar_state": "PROVISIONAL" if forming is not None else "CONFIRMED",
+        "latest_trigger_date_ist": latest_meta["trigger_date_ist"],
+        "latest_trigger_time_ist": latest_meta["trigger_time_ist"],
+        "next_session_date_ist": latest_meta["next_session_date_ist"],
+        "entry_window_label": latest_meta["entry_window_label"],
+        "params": {
+            "ema_fast": ema_fast,
+            "ema_slow": ema_slow,
+            "sma_period": sma_period,
+            "bb_period": bb_period,
+            "bb_std": bb_std,
+            "rsi_period": rsi_period,
+            "adx_period": adx_period,
+            "atr_period": atr_period,
+        },
         "candles": candles,
     }
 
@@ -668,11 +848,19 @@ async def get_chart_series(
     symbol: str,
     request: Request,
     limit: int = 300,
+    ema_fast: int = 20,
+    ema_slow: int = 50,
+    sma_period: int = 20,
+    bb_period: int = 20,
+    bb_std: float = 1.0,
+    rsi_period: int = 5,
+    adx_period: int = 14,
+    atr_period: int = 5,
 ) -> dict[str, Any]:
     """Query DuckDB/Parquet candles + indicators for Lightweight Charts v5."""
     if not symbol or ".." in symbol or "/" in symbol or "\\" in symbol:
         raise HTTPException(status_code=422, detail="Invalid symbol.")
-    safe_limit = max(10, min(limit, 2000))
+    safe_limit = max(10, min(limit, 5000))
     runtime: AppRuntimeState = request.app.state.runtime
     if runtime.quote_poller is not None:
         runtime.quote_poller.set_active_chart_symbol(
@@ -686,4 +874,12 @@ async def get_chart_series(
         symbol=symbol,
         runtime=runtime,
         limit=safe_limit,
+        ema_fast=max(2, min(ema_fast, 200)),
+        ema_slow=max(2, min(ema_slow, 300)),
+        sma_period=max(2, min(sma_period, 200)),
+        bb_period=max(2, min(bb_period, 100)),
+        bb_std=max(0.2, min(bb_std, 4.0)),
+        rsi_period=max(2, min(rsi_period, 50)),
+        adx_period=max(5, min(adx_period, 50)),
+        atr_period=max(2, min(atr_period, 50)),
     )

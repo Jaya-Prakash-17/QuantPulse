@@ -26,6 +26,7 @@ export function DataLakeHealthScreen({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isConnectingGroww, setIsConnectingGroww] = useState<boolean>(false);
   const [isSyncingLots, setIsSyncingLots] = useState<boolean>(false);
+  const [isSyncingMargins, setIsSyncingMargins] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -162,6 +163,25 @@ export function DataLakeHealthScreen({
       setError(err instanceof ApiError ? err.detail : "NSE F&O lot sync failed");
     } finally {
       setIsSyncingLots(false);
+    }
+  }
+
+  async function handleSyncNseMargins() {
+    setError(null);
+    setStatusMsg(null);
+    setIsSyncingMargins(true);
+    try {
+      const res = await api.syncNseMargins();
+      const latestHealth = await api.fetchHealth();
+      setHealth(latestHealth);
+      onHealthUpdate?.(latestHealth);
+      setStatusMsg(
+        `Synced ${res.symbols_synced} NSE Clearing margins (${res.fno_symbols_count} F&O SPAN+ELM / ${res.cash_symbols_count} Cash VaR • ${res.fovolt_date ?? "latest"}).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "NSE Clearing margin sync failed");
+    } finally {
+      setIsSyncingMargins(false);
     }
   }
 
@@ -410,6 +430,24 @@ export function DataLakeHealthScreen({
                     className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
                   >
                     {isSyncingLots ? "Syncing…" : "Sync NSE Lots"}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between rounded border border-[#1F2937] bg-[#0B0F17] p-2.5 text-slate-300">
+                  <span>
+                    NSE Margins (SPAN+ELM &amp; VaR){" "}
+                    <strong className="tabular-mono text-[#10B981]">
+                      ({health?.nse_margin_rates_count ?? 0}
+                      {health?.nse_margin_trade_date ? ` • ${health.nse_margin_trade_date}` : ""})
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="sync-nse-margins-btn"
+                    onClick={handleSyncNseMargins}
+                    disabled={isSyncingMargins}
+                    className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
+                  >
+                    {isSyncingMargins ? "Syncing…" : "Sync NSE Margins"}
                   </button>
                 </div>
               </div>

@@ -43,6 +43,54 @@ logger = logging.getLogger("audit_db_consistency")
 
 GOLDEN_SPLIT_CHECKS: tuple[dict[str, Any], ...] = (
     {
+        "symbol": "BOSCHLTD",
+        "ex_date": "2026-12-22",
+        "description": "1:5 split + 3:1 bonus (2026-12-22 / 2026-12-23)",
+        "allow_feed_lag": True,
+    },
+    {
+        "symbol": "VEDL",
+        "ex_date": "2026-04-30",
+        "description": "1:1 demerger SPOS adjustment",
+        "allow_feed_lag": False,
+    },
+    {
+        "symbol": "TATAMOTORS",
+        "ex_date": "2025-10-14",
+        "description": "1:1 TMLCV demerger (NSE/FAOP/70615)",
+        "allow_feed_lag": False,
+    },
+    {
+        "symbol": "TMPV",
+        "ex_date": "2025-10-14",
+        "description": "1:1 TMLCV demerger (renamed ticker)",
+        "allow_feed_lag": False,
+    },
+    {
+        "symbol": "HDFCBANK",
+        "ex_date": "2025-08-26",
+        "description": "1:1 bonus issue (2x)",
+        "allow_feed_lag": False,
+    },
+    {
+        "symbol": "BAJFINANCE",
+        "ex_date": "2025-06-16",
+        "description": "2:1 split + 4:1 bonus (10x)",
+        "allow_feed_lag": False,
+    },
+    {
+        "symbol": "ITC",
+        "ex_date": "2025-01-06",
+        "description": "1:10 ITC Hotels demerger",
+        "allow_feed_lag": False,
+    },
+    {
+        "symbol": "RELIANCE",
+        "ex_date": "2024-10-28",
+        "description": "1:1 bonus issue (2x)",
+        "allow_feed_lag": False,
+    },
+    {
         "symbol": "CANBK",
         "ex_date": "2024-05-15",
         "description": "5:1 stock split",
@@ -50,21 +98,15 @@ GOLDEN_SPLIT_CHECKS: tuple[dict[str, Any], ...] = (
     },
     {
         "symbol": "RELIANCE",
-        "ex_date": "2024-10-28",
-        "description": "1:1 bonus issue",
+        "ex_date": "2023-07-20",
+        "description": "1:1 Jio Financial Services demerger",
         "allow_feed_lag": False,
     },
     {
-        "symbol": "BAJFINANCE",
-        "ex_date": "2025-06-16",
-        "description": "2:1 stock split (+ bonus)",
+        "symbol": "TATASTEEL",
+        "ex_date": "2022-07-28",
+        "description": "10:1 stock split",
         "allow_feed_lag": False,
-    },
-    {
-        "symbol": "BOSCHLTD",
-        "ex_date": "2026-12-22",
-        "description": "1:5 split + 3:1 bonus (2026-12-22 / 2026-12-23)",
-        "allow_feed_lag": True,
     },
 )
 

@@ -22,6 +22,7 @@ interface UseSafeShortcutsOptions {
   onSelectIndex: (nextIndex: number) => void;
   onSelectStyle: (style: StyleProfile) => void;
   onToggleTicket: () => void;
+  onEscape?: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
@@ -38,6 +39,7 @@ export function useSafeShortcuts({
   onSelectIndex,
   onSelectStyle,
   onToggleTicket,
+  onEscape,
   searchInputRef,
 }: UseSafeShortcutsOptions): void {
   useEffect(() => {
@@ -85,6 +87,12 @@ export function useSafeShortcuts({
         return;
       }
 
+      if (key === "Escape" && onEscape) {
+        event.preventDefault();
+        onEscape();
+        return;
+      }
+
       const styleMatch = STYLE_PROFILES.find((item) => item.shortcut === key);
       if (styleMatch) {
         event.preventDefault();
@@ -94,5 +102,14 @@ export function useSafeShortcuts({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [enabled, rowCount, selectedIndex, onSelectIndex, onSelectStyle, onToggleTicket, searchInputRef]);
+  }, [
+    enabled,
+    rowCount,
+    selectedIndex,
+    onSelectIndex,
+    onSelectStyle,
+    onToggleTicket,
+    onEscape,
+    searchInputRef,
+  ]);
 }

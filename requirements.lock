@@ -47,6 +47,7 @@ packaging==26.4
 pandas==2.2.3
 peewee==4.5.3
 platformdirs==4.16.0
+playwright==1.66.1
 pluggy==1.7.0
 propcache==0.5.4
 protobuf==5.29.6

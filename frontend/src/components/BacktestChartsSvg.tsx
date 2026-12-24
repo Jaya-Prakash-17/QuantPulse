@@ -1,13 +1,25 @@
 import { formatInr, formatNum } from "../constants/styles";
 import type { MonteCarloResult } from "../types/api";
 
+export type EquityCurvePoint =
+  | number
+  | {
+      time?: string;
+      equity: number;
+      drawdown_pct?: number;
+    };
+
 interface EquityCurveSvgProps {
-  equityCurve: number[];
+  equityCurve: EquityCurvePoint[];
   initialCapital: number;
 }
 
 export function EquityCurveSvg({ equityCurve, initialCapital }: EquityCurveSvgProps) {
-  if (equityCurve.length < 2) {
+  const numericCurve = equityCurve
+    .map((pt) => (typeof pt === "number" ? pt : pt?.equity))
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+
+  if (numericCurve.length < 2) {
     return (
       <div className="flex h-44 items-center justify-center rounded-lg border border-dashed border-[#1F2937] bg-[#0B0F17] text-xs text-slate-400">
         Run a backtest with executed trades to plot the Equity Curve.
@@ -19,12 +31,12 @@ export function EquityCurveSvg({ equityCurve, initialCapital }: EquityCurveSvgPr
   const height = 180;
   const padX = 12;
   const padY = 14;
-  const minVal = Math.min(initialCapital, ...equityCurve);
-  const maxVal = Math.max(initialCapital, ...equityCurve);
+  const minVal = Math.min(initialCapital, ...numericCurve);
+  const maxVal = Math.max(initialCapital, ...numericCurve);
   const span = Math.max(1, maxVal - minVal);
 
-  const points = equityCurve.map((val, idx) => {
-    const x = padX + (idx / Math.max(1, equityCurve.length - 1)) * (width - padX * 2);
+  const points = numericCurve.map((val, idx) => {
+    const x = padX + (idx / Math.max(1, numericCurve.length - 1)) * (width - padX * 2);
     const y = padY + (1 - (val - minVal) / span) * (height - padY * 2);
     return { x, y };
   });
@@ -41,7 +53,7 @@ export function EquityCurveSvg({ equityCurve, initialCapital }: EquityCurveSvgPr
         <span className="tabular-mono text-[11px] text-slate-400">
           Start {formatInr(initialCapital, 0)} → End{" "}
           <strong className="text-[#10B981]">
-            {formatInr(equityCurve[equityCurve.length - 1], 0)}
+            {formatInr(numericCurve[numericCurve.length - 1], 0)}
           </strong>
         </span>
       </div>

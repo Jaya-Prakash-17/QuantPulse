@@ -12,6 +12,7 @@ import concurrent.futures
 import functools
 import json
 from dataclasses import asdict
+from datetime import date
 from typing import Any, Literal
 
 import pandas as pd
@@ -24,10 +25,30 @@ from backend.app.backtest.engine import BacktestEngine, BacktestReport
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.storage.parquet_store import read_candles
-from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
+from backend.app.strategy.sahil_5param import STYLE_MATRIX, SahilParams, StyleProfile
+from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
 from backend.data.fno_lots import resolve_contract_lot_size
+from backend.data.heal_engine import resolve_active_fno_universe
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["backtest"])
+
+
+class SahilParamsSchema(BaseModel):
+    adx_min: float = Field(default=25.0, ge=5.0, le=60.0)
+    adx_max: float = Field(default=75.0, ge=30.0, le=100.0)
+    di_dom_min: float = Field(default=25.0, ge=0.0, le=60.0)
+    di_opp_max: float = Field(default=20.0, ge=0.0, le=50.0)
+    momentum_oscillator: Literal["RSI5", "STOCH5", "STOCH_RSI"] = "RSI5"
+    rsi_period: int = Field(default=5, ge=2, le=30)
+    rsi_oversold: float = Field(default=30.0, ge=5.0, le=50.0)
+    rsi_overbought: float = Field(default=70.0, ge=50.0, le=95.0)
+    reclaim_enabled: bool = True
+    reclaim_lookback: int = Field(default=3, ge=1, le=10)
+    reclaim_min_rsi: float = Field(default=32.0, ge=5.0, le=50.0)
+    reclaim_max_rsi: float = Field(default=45.0, ge=20.0, le=65.0)
+    atr_period: int = Field(default=5, ge=2, le=30)
+    require_r5_candle: bool = False
+    lot1_rr: float = Field(default=1.5, ge=0.5, le=5.0)
 
 
 class CostOverrideSchema(BaseModel):
@@ -48,26 +69,50 @@ class BacktestRunRequest(BaseModel):
     initial_capital: float = Field(default=1_000_000.0, gt=0.0)
     tick_size: float = Field(default=0.05, gt=0.0)
     lot_size: int | None = Field(default=None, ge=1)
+    start_date: date | None = None
+    end_date: date | None = None
+    cash_fallback_on_oversized: bool = True
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     random_seed: int = Field(default=42, ge=0)
     mc_runs: int = Field(default=10_000, ge=1_000, le=25_000)
     mc_mode: Literal["bootstrap", "permutation"] = "bootstrap"
     cost_overrides: CostOverrideSchema | None = None
+    sahil_params: SahilParamsSchema | None = None
+
+
+class BatchBacktestRequest(BaseModel):
+    symbols: list[str] | None = Field(default=None, max_length=250)
+    exchange: Literal["NSE", "BSE"] = "NSE"
+    segment: Literal["CASH", "FNO"] = "FNO"
+    strategy_key: str = Field(default="sahil_5param", pattern=r"^[a-z0-9_]{1,50}$")
+    style_profile: StyleProfile = StyleProfile.POSITIONAL
+    initial_capital: float = Field(default=1_000_000.0, gt=0.0)
+    start_date: date | None = None
+    end_date: date | None = None
+    directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
+    cash_fallback_on_oversized: bool = True
+    sahil_params: SahilParamsSchema | None = None
 
 
 def _load_mtf_frames(
     exchange: str, segment: str, symbol: str, style: StyleProfile
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, bool]:
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
+    eod_fallback = False
+    if exec_df.empty and tf.exec_tf != "1D":
+        daily_df = read_candles(exchange, segment, "1D", symbol)
+        if not daily_df.empty:
+            exec_df = daily_df
+            eod_fallback = True
     if exec_df.empty:
         raise FileNotFoundError(
-            f"No historical {tf.exec_tf} candles found in Parquet lake for "
+            f"No historical {tf.exec_tf} or 1D candles found in Parquet lake for "
             f"{exchange}/{segment}/{symbol}."
         )
     mom_df = (
         exec_df
-        if tf.momentum_tf == tf.exec_tf
+        if eod_fallback or tf.momentum_tf == tf.exec_tf
         else read_candles(exchange, segment, tf.momentum_tf, symbol)
     )
     trend_df = (
@@ -79,7 +124,7 @@ def _load_mtf_frames(
         mom_df = exec_df
     if trend_df.empty:
         trend_df = mom_df
-    return trend_df, mom_df, exec_df
+    return trend_df, mom_df, exec_df, eod_fallback
 
 
 def _serialize_report(report: BacktestReport) -> dict[str, Any]:
@@ -117,6 +162,11 @@ def _run_backtest_subprocess(
     mc_runs: int,
     mc_mode: str,
     overrides: CostOverrides | None,
+    start_date: date | None,
+    end_date: date | None,
+    cash_fallback_on_oversized: bool,
+    eod_fallback_used: bool,
+    sahil_params: SahilParams | None = None,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
     engine = BacktestEngine()
@@ -137,18 +187,32 @@ def _run_backtest_subprocess(
         mc_runs=mc_runs,
         mc_mode=mc_mode,
         cost_overrides=overrides,
+        start_date=start_date,
+        end_date=end_date,
+        cash_fallback_on_oversized=cash_fallback_on_oversized,
+        eod_fallback_used=eod_fallback_used,
+        sahil_params=sahil_params,
     )
 
 
 @router.post("/run")
 async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
     """Run look-ahead-free MTF backtest + Monte Carlo and persist run metadata."""
+    clean_symbol = payload.symbol.strip().upper()
+    if payload.strategy_key not in VALID_SCANNER_KEYS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unknown strategy_key {payload.strategy_key!r}. "
+                f"Valid: {sorted(VALID_SCANNER_KEYS)}"
+            ),
+        )
     try:
-        trend_df, mom_df, exec_df = await asyncio.to_thread(
+        trend_df, mom_df, exec_df, eod_fallback = await asyncio.to_thread(
             _load_mtf_frames,
             payload.exchange,
             payload.segment,
-            payload.symbol,
+            clean_symbol,
             payload.style_profile,
         )
     except FileNotFoundError as exc:
@@ -169,9 +233,14 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
 
     resolved_lot, lot_src, lot_meta = await asyncio.to_thread(
         resolve_contract_lot_size,
-        symbol=payload.symbol,
+        symbol=clean_symbol,
         segment=payload.segment,
         explicit_lot_size=payload.lot_size,
+    )
+    s_params = (
+        SahilParams(**payload.sahil_params.model_dump())
+        if payload.sahil_params is not None
+        else None
     )
 
     loop = asyncio.get_running_loop()
@@ -179,7 +248,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
             fn = functools.partial(
                 _run_backtest_subprocess,
-                symbol=payload.symbol,
+                symbol=clean_symbol,
                 segment=payload.segment,
                 exchange=payload.exchange,
                 strategy_key=payload.strategy_key,
@@ -195,6 +264,11 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 mc_runs=payload.mc_runs,
                 mc_mode=payload.mc_mode,
                 overrides=overrides,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
+                eod_fallback_used=eod_fallback,
+                sahil_params=s_params,
             )
             report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
@@ -223,6 +297,128 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         )
 
     return serialized
+
+
+def _run_batch_backtest_sync(
+    *,
+    symbols: list[str],
+    exchange: str,
+    segment: str,
+    strategy_key: str,
+    style: StyleProfile,
+    initial_capital: float,
+    start_date: date | None,
+    end_date: date | None,
+    directions: tuple[str, ...],
+    cash_fallback_on_oversized: bool,
+    sahil_params: SahilParams | None,
+) -> dict[str, Any]:
+    engine = BacktestEngine()
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for raw_sym in symbols:
+        sym = raw_sym.strip().upper()
+        if not sym:
+            continue
+        try:
+            t_df, m_df, e_df, eod_fb = _load_mtf_frames(exchange, segment, sym, style)
+            lot, _, _ = resolve_contract_lot_size(symbol=sym, segment=segment)
+            rep = engine.run(
+                symbol=sym,
+                segment=segment,
+                exchange=exchange,
+                strategy_key=strategy_key,
+                style=style,
+                trend_df=t_df,
+                momentum_df=m_df,
+                exec_df=e_df,
+                initial_capital=initial_capital,
+                lot_size=lot,
+                directions=directions,
+                mc_runs=1_000,
+                start_date=start_date,
+                end_date=end_date,
+                cash_fallback_on_oversized=cash_fallback_on_oversized,
+                eod_fallback_used=eod_fb,
+                sahil_params=sahil_params,
+            )
+            ov = rep.overview
+            all_m = rep.performance_summary.get("all")
+            exp_r = (
+                sum(t.realized_r for t in rep.list_of_trades) / len(rep.list_of_trades)
+                if rep.list_of_trades
+                else 0.0
+            )
+            rows.append(
+                {
+                    "symbol": sym,
+                    "total_trades": int(ov["total_trades"]),
+                    "win_rate_pct": float(ov["win_rate_pct"]),
+                    "profit_factor": ov["profit_factor"],
+                    "net_profit": float(ov["net_profit"]),
+                    "net_profit_pct": float(ov["net_profit_pct"]),
+                    "max_drawdown_pct": float(ov["max_drawdown_pct"]),
+                    "expectancy_r": round(exp_r, 3),
+                    "skewness": all_m.skewness if all_m else None,
+                    "data_mode": str(ov.get("data_mode", "MTF")),
+                }
+            )
+        except Exception as exc:
+            errors.append({"symbol": sym, "error": str(exc)[:180]})
+
+    rows.sort(
+        key=lambda r: (
+            -float(r["expectancy_r"]),
+            -float(r["net_profit_pct"]),
+            -int(r["total_trades"]),
+        )
+    )
+    return {
+        "strategy_key": strategy_key,
+        "style_profile": style.value,
+        "symbols_tested": len(rows),
+        "symbols_failed": len(errors),
+        "total_trades": sum(int(r["total_trades"]) for r in rows),
+        "results": rows,
+        "errors": errors[:20],
+    }
+
+
+@router.post("/batch")
+async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str, Any]:
+    """Run F&O portfolio batch backtest ranked by expectancy_r across active tickers."""
+    if payload.strategy_key not in VALID_SCANNER_KEYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown strategy_key {payload.strategy_key!r}.",
+        )
+    targets = (
+        sorted({s.strip().upper() for s in payload.symbols if s.strip()})
+        if payload.symbols
+        else await asyncio.to_thread(resolve_active_fno_universe)
+    )
+    s_params = (
+        SahilParams(**payload.sahil_params.model_dump())
+        if payload.sahil_params is not None
+        else None
+    )
+    loop = asyncio.get_running_loop()
+    with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
+        fn = functools.partial(
+            _run_batch_backtest_sync,
+            symbols=targets,
+            exchange=payload.exchange,
+            segment=payload.segment,
+            strategy_key=payload.strategy_key,
+            style=payload.style_profile,
+            initial_capital=payload.initial_capital,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            directions=tuple(payload.directions),
+            cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
+            sahil_params=s_params,
+        )
+        return await loop.run_in_executor(pool, fn)
 
 
 @router.get("/runs")

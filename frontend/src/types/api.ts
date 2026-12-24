@@ -15,8 +15,17 @@ export type Direction = "LONG" | "SHORT";
 export type OrderType = "BUY_STOP" | "SELL_STOP" | "BUY_LIMIT" | "SELL_LIMIT";
 export type ChartInterval = "1m" | "3m" | "5m" | "15m" | "30m" | "1H" | "1D" | "1W" | "1M";
 export type CircuitState = "INDIFFERENT" | "ALERT" | "REACT" | "QUIT";
+export type RiskCapitalMode = "CONSERVATIVE" | "DEDICATED_RISK";
 
-export type NavScreenId = "screener" | "charts" | "backtest" | "risk_journal" | "datalake";
+export type NavScreenId =
+  | "screener"
+  | "charts"
+  | "backtest"
+  | "risk_journal"
+  | "datalake"
+  | "strategies";
+
+export type UniversePreset = "ACTIVE_FNO" | "ALL_FNO" | "NIFTY_50" | "NIFTY_100" | "CASH";
 
 export interface SessionBootstrapResponse {
   csrf_token: string;
@@ -56,6 +65,9 @@ export interface SystemHealthResponse {
   };
   corporate_actions_count?: number;
   fno_lot_sizes_count?: number;
+  nse_margin_rates_count?: number;
+  nse_margin_trade_date?: string | null;
+  last_synced_bar_date?: string | null;
   split_suspect_symbols?: string[];
   recent_sync_events?: Array<{
     id: number;
@@ -166,6 +178,7 @@ export interface ScreenerUniverseResponse {
   exchange: Exchange;
   segment: Segment;
   interval: string;
+  preset?: UniversePreset | string | null;
   total_available?: number;
   count: number;
   symbols: string[];
@@ -202,6 +215,13 @@ export interface BhavcopySyncResponse {
   rows_written_fo: number;
 }
 
+export interface RankAuditItem {
+  rank: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
 export interface ScreenerSignalRow {
   id?: number;
   symbol: string;
@@ -228,6 +248,10 @@ export interface ScreenerSignalRow {
   lot1_target: number | null;
   bar_close_time_utc: string;
   detected_at_utc?: string;
+  trigger_date_ist?: string | null;
+  trigger_time_ist?: string | null;
+  next_session_date_ist?: string | null;
+  entry_window_label?: string | null;
   data_mode?: "NATIVE_TF" | "EOD_FALLBACK" | string;
   lot_size?: number | null;
   next_lot_size?: number | null;
@@ -235,6 +259,7 @@ export interface ScreenerSignalRow {
   lot_size_source?: string | null;
   corporate_action_warning?: CorporateActionWarning | null;
   options_regime_alert?: OptionsRegimeAlertPayload | null;
+  rank_audit?: RankAuditItem[];
 }
 
 export interface ScreenerScanResponse {
@@ -246,6 +271,9 @@ export interface ScreenerScanResponse {
 
 export interface ChartCandlePoint {
   time: number;
+  bar_close_time_utc?: string | null;
+  trigger_date_ist?: string | null;
+  trigger_time_ist?: string | null;
   open: number;
   high: number;
   low: number;
@@ -254,11 +282,17 @@ export interface ChartCandlePoint {
   is_closed: boolean;
   ema20: number | null;
   ema50: number | null;
+  ema200?: number | null;
+  sma20?: number | null;
   bb_upper: number | null;
   bb_lower: number | null;
   rsi5: number | null;
   obv: number | null;
   adx14: number | null;
+  plus_di?: number | null;
+  minus_di?: number | null;
+  atr_val?: number | null;
+  stoch5?: number | null;
 }
 
 export interface ChartSeriesResponse {
@@ -267,7 +301,86 @@ export interface ChartSeriesResponse {
   segment?: Segment;
   interval: ChartInterval;
   obv_state: "CLOSED" | "PENDING_CLOSE" | "EMPTY" | string;
+  latest_bar_state?: "CONFIRMED" | "PROVISIONAL" | string;
+  latest_trigger_date_ist?: string | null;
+  latest_trigger_time_ist?: string | null;
+  next_session_date_ist?: string | null;
+  entry_window_label?: string | null;
+  params?: Record<string, number>;
   candles: ChartCandlePoint[];
+}
+
+export interface ChartFxConfig {
+  ema20: boolean;
+  ema50: boolean;
+  ema200: boolean;
+  sma20: boolean;
+  bbMod: boolean;
+  rsi: boolean;
+  obv: boolean;
+  adxDmi: boolean;
+  atr?: boolean;
+  stoch?: boolean;
+  volume?: boolean;
+  fib?: boolean;
+  emaFastPeriod: number;
+  emaSlowPeriod: number;
+  smaPeriod: number;
+  bbPeriod: number;
+  bbStd: number;
+  rsiPeriod: number;
+  adxPeriod: number;
+  atrPeriod?: number;
+}
+
+export interface CatalogStrategyMode {
+  id: string;
+  label: string;
+  summary: string;
+  trend_tf: string;
+  momentum_tf: string;
+  exec_tf: string;
+  v1_scope: string;
+}
+
+export interface CatalogStrategyItem {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  default_style: string;
+  eod_compatible: boolean;
+  badge?: string | null;
+  supported_modes: CatalogStrategyMode[];
+  entry_rules: string[];
+  stop_loss_rules: string[];
+  target_rules: string[];
+  required_indicators: string[];
+  default_params: Record<string, number>;
+}
+
+export interface CatalogIndicatorItem {
+  id: string;
+  name: string;
+  category: "Trend" | "Momentum" | "Volatility" | "Volume" | "Structure" | string;
+  placement: "overlay" | "subpane" | string;
+  default_params: Record<string, number>;
+  broker_formula_note: string;
+  implemented_fn: string;
+  color: string;
+  toggleable_on_chart: boolean;
+  editable_param_keys: string[];
+  python_signature: string;
+}
+
+export interface CatalogStrategiesResponse {
+  count: number;
+  strategies: CatalogStrategyItem[];
+}
+
+export interface CatalogIndicatorsResponse {
+  count: number;
+  indicators: CatalogIndicatorItem[];
 }
 
 export interface RiskSnapshot {
@@ -331,6 +444,51 @@ export interface PositionSizePreviewResponse {
   planned_r_rupees: number;
   effective_r_rupees: number;
   notional_value: number;
+  margin_required?: number;
+  margin_pct?: number;
+  cash_upfront_pct?: number;
+  one_lot_margin?: number;
+  one_lot_risk?: number;
+  sl_risk_rupees?: number;
+  margin_affordable?: boolean;
+  margin_source?: string;
+  lot_size?: number;
+  lot_size_source?: string;
+  next_lot_size?: number | null;
+  risk_capital_mode?: RiskCapitalMode;
+  fno_span_pct?: number;
+  fno_elm_pct?: number;
+  margin_trade_date?: string | null;
+  circuit_state?: CircuitState;
+  size_multiplier?: number;
+  tier_accuracy_pct?: number;
+  tier_oas?: number;
+  tier_quit_at?: number;
+  max_lots_cap?: number;
+}
+
+export interface NseMarginRateResponse {
+  symbol: string;
+  segment: Segment;
+  active_margin_pct: number;
+  fno_margin_pct: number;
+  fno_span_pct: number;
+  fno_elm_pct: number;
+  cash_delivery_pct: number;
+  cash_upfront_pct: number;
+  daily_volatility: number | null;
+  trade_date: string | null;
+  source: string;
+}
+
+export interface NseMarginsSyncResponse {
+  status: string;
+  source: string;
+  symbols_synced: number;
+  fno_symbols_count: number;
+  cash_symbols_count: number;
+  fovolt_date: string | null;
+  cvar1_date: string | null;
 }
 
 export interface StagePaperOrderPayload {
@@ -346,6 +504,7 @@ export interface StagePaperOrderPayload {
   lot_size: number;
   tick_size: number;
   total_capital: number;
+  risk_capital_mode?: RiskCapitalMode;
   capa_notes?: string | null;
 }
 
@@ -456,6 +615,64 @@ export interface SimulatedBacktestTrade {
   net_pnl: number;
   planned_r_rupees: number;
   realized_r: number;
+  lot1_exit_time_utc?: string | null;
+  r2_trigger_tag?: string;
+  r5_confluence_grade?: string;
+}
+
+export interface SahilParamsPayload {
+  adx_min: number;
+  adx_max: number;
+  di_dom_min: number;
+  di_opp_max: number;
+  momentum_oscillator: "RSI5" | "STOCH5" | "STOCH_RSI";
+  rsi_period: number;
+  rsi_oversold: number;
+  rsi_overbought: number;
+  reclaim_enabled: boolean;
+  reclaim_lookback: number;
+  reclaim_min_rsi: number;
+  reclaim_max_rsi: number;
+  atr_period: number;
+  require_r5_candle: boolean;
+  lot1_rr: number;
+}
+
+export interface BatchBacktestPayload {
+  symbols?: string[] | null;
+  exchange: Exchange;
+  segment: Segment;
+  strategy_key: string;
+  style_profile: StyleProfile;
+  initial_capital: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  directions: Direction[];
+  cash_fallback_on_oversized?: boolean;
+  sahil_params?: SahilParamsPayload | null;
+}
+
+export interface BatchBacktestRow {
+  symbol: string;
+  total_trades: number;
+  win_rate_pct: number;
+  profit_factor: number | null;
+  net_profit: number;
+  net_profit_pct: number;
+  max_drawdown_pct: number;
+  expectancy_r: number;
+  skewness: number | null;
+  data_mode: string;
+}
+
+export interface BatchBacktestResponse {
+  strategy_key: string;
+  style_profile: string;
+  symbols_tested: number;
+  symbols_failed: number;
+  total_trades: number;
+  results: BatchBacktestRow[];
+  errors: Array<{ symbol: string; error: string }>;
 }
 
 export interface MonteCarloResult {
@@ -494,6 +711,9 @@ export interface BacktestRunPayload {
   random_seed: number;
   mc_runs: number;
   mc_mode: "bootstrap" | "permutation";
+  start_date?: string | null;
+  end_date?: string | null;
+  cash_fallback_on_oversized?: boolean;
   cost_overrides?: {
     stt_sell_pct?: number | null;
     stt_buy_pct?: number | null;
@@ -502,6 +722,23 @@ export interface BacktestRunPayload {
     slippage_value?: number | null;
     include_dp_charges?: boolean | null;
   } | null;
+  sahil_params?: SahilParamsPayload | null;
+}
+
+export interface BacktestDiagnostic {
+  bars_evaluated: number;
+  warmup_bars: number;
+  first_available_date: string | null;
+  clamped_start_date: string | null;
+  requested_start_date: string | null;
+  signals_fired: number;
+  trades_executed: number;
+  blocked_by_capital_sizing: number;
+  cash_fallback_used_count: number;
+  sizing_mode: string;
+  eod_fallback_used?: boolean;
+  blocked_counts: Record<string, number>;
+  summary_note: string;
 }
 
 export interface BacktestReportResponse {
@@ -521,7 +758,10 @@ export interface BacktestReportResponse {
     coeff_of_variation: number | null;
     cv_status: string;
     expense_ratio_gross_pct: number | null;
-    equity_curve: number[];
+    equity_curve: Array<number | { time?: string; equity: number; drawdown_pct?: number }>;
+    data_mode?: string;
+    sizing_mode?: string;
+    diagnostic?: BacktestDiagnostic;
   };
   performance_summary: Record<string, TwelveMetricAudit>;
   list_of_trades: SimulatedBacktestTrade[];

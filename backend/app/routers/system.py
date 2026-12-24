@@ -62,9 +62,12 @@ async def get_session_bootstrap(request: Request) -> dict[str, str]:
 
 
 def _load_sync_ledger_telemetry() -> dict[str, Any]:
-    empty = {
+    empty: dict[str, Any] = {
         "corporate_actions_count": 0,
         "fno_lot_sizes_count": 0,
+        "nse_margin_rates_count": 0,
+        "nse_margin_trade_date": None,
+        "last_synced_bar_date": None,
         "split_suspect_symbols": [],
         "recent_sync_events": [],
     }
@@ -89,16 +92,42 @@ def _load_sync_ledger_telemetry() -> dict[str, Any]:
                 if "fno_lot_sizes" in tables
                 else 0
             )
+            margins_count = (
+                int(conn.execute("SELECT COUNT(*) FROM nse_margin_rates").fetchone()[0])
+                if "nse_margin_rates" in tables
+                else 0
+            )
+            margin_dt_row = (
+                conn.execute("SELECT MAX(trade_date) FROM nse_margin_rates").fetchone()
+                if "nse_margin_rates" in tables
+                else None
+            )
+            margin_dt = (
+                str(margin_dt_row[0])
+                if margin_dt_row is not None and margin_dt_row[0]
+                else None
+            )
             suspects = (
                 [
                     str(r[0])
                     for r in conn.execute(
                         "SELECT symbol FROM symbol_health "
-                        "WHERE status = 'SPLIT_SUSPECT' ORDER BY symbol"
+                        "WHERE status IN ('SPLIT_SUSPECT', 'CORP_ACTION_PENDING') "
+                        "ORDER BY symbol"
                     ).fetchall()
                 ]
                 if "symbol_health" in tables
                 else []
+            )
+            last_bar_row = (
+                conn.execute("SELECT MAX(last_bar_date) FROM symbol_health").fetchone()
+                if "symbol_health" in tables
+                else None
+            )
+            last_synced_bar_date = (
+                str(last_bar_row[0])
+                if last_bar_row is not None and last_bar_row[0]
+                else None
             )
             events = (
                 [
@@ -112,8 +141,9 @@ def _load_sync_ledger_telemetry() -> dict[str, Any]:
                     for r in conn.execute(
                         "SELECT id, event_time_utc, symbol, event_type, details_json "
                         "FROM sync_events "
-                        "WHERE event_type IN ('AUTO_HEALED_SPLIT', 'SPLIT_SUSPECT') "
-                        "ORDER BY id DESC LIMIT 10"
+                        "WHERE event_type IN ("
+                        "'AUTO_HEALED_SPLIT', 'CORP_ACTION_PENDING', 'SPLIT_SUSPECT'"
+                        ") ORDER BY id DESC LIMIT 10"
                     ).fetchall()
                 ]
                 if "sync_events" in tables
@@ -122,6 +152,9 @@ def _load_sync_ledger_telemetry() -> dict[str, Any]:
             return {
                 "corporate_actions_count": ca_count,
                 "fno_lot_sizes_count": fno_lots_count,
+                "nse_margin_rates_count": margins_count,
+                "nse_margin_trade_date": margin_dt,
+                "last_synced_bar_date": last_synced_bar_date,
                 "split_suspect_symbols": suspects,
                 "recent_sync_events": events,
             }

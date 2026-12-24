@@ -30,6 +30,8 @@ from backend.app.journal.alerts import AlertEventType, AlertService
 from backend.app.models.database import write_session
 from backend.app.models.tables import PaperTrade
 from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
+from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
+from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size, evaluate_breakeven_trailed_stop
 from backend.app.storage.parquet_store import read_candles
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
@@ -59,6 +61,7 @@ class PaperOrderStageRequest:
     signal_id: int | None = None
     five_param_snapshot: dict[str, Any] | None = None
     capa_notes: str | None = None
+    risk_capital_mode: str = "CONSERVATIVE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,10 +118,24 @@ class PaperTradingSimulator:
                 "Stage Paper Trade blocked: QUIT circuit breaker active. CAPA unlock required."
             )
 
+        tier = resolve_risk_tier(
+            empirical_accuracy_pct=risk_snap.system_accuracy_pct,
+            logged_losses_count=risk_snap.logged_losses_count,
+            min_losses_to_unlock=settings.risk.min_losses_to_unlock,
+        )
+        dynamic_one_r = compute_one_r(
+            total_capital=total_capital,
+            tier=tier,
+            risk_capital_mode=RiskCapitalMode(req.risk_capital_mode),
+        )
+        margin_rate = resolve_symbol_margin_rate(
+            symbol=req.symbol,
+            segment=req.segment,
+        )
         sized = calculate_position_size(
             segment=req.segment,
-            total_capital=risk_snap.total_capital,
-            one_r_rupees=risk_snap.current_r_value,
+            total_capital=total_capital,
+            one_r_rupees=dynamic_one_r,
             size_multiplier=risk_snap.size_multiplier,
             entry_price=req.trigger_price,
             stop_loss=req.initial_sl,
@@ -128,15 +145,28 @@ class PaperTradingSimulator:
             open_positions_count=open_positions_count,
             max_concurrent_positions=settings.risk.max_concurrent_positions,
             circuit_state=risk_snap.circuit_state.value,
+            symbol=req.symbol,
+            fno_margin_pct=margin_rate.fno_margin_pct,
+            cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
+            margin_source=margin_rate.source,
         )
         if not sized.approved:
-            raise ValueError(f"Order rejected by risk sizer: {sized.rejection_reason}")
+            detail = (
+                f"{sized.rejection_reason} — {sized.warning}"
+                if sized.warning
+                else str(sized.rejection_reason)
+            )
+            raise ValueError(f"Order rejected by risk sizer: {detail}")
 
         snapshot_payload = dict(req.five_param_snapshot or {})
         snapshot_payload["lot1_target"] = req.lot1_target
         snapshot_payload["lot_size"] = req.lot_size
         snapshot_payload["tick_size"] = req.tick_size
         snapshot_payload["fill_badge"] = SIMULATED_FILLS_BADGE
+        snapshot_payload["margin_required"] = sized.margin_required
+        snapshot_payload["margin_pct"] = sized.margin_pct
+        snapshot_payload["margin_source"] = sized.margin_source
+        snapshot_payload["risk_capital_mode"] = req.risk_capital_mode
 
         async with write_session(self._session_factory) as session:
             trade = PaperTrade(

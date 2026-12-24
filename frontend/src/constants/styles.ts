@@ -91,3 +91,76 @@ export function formatNum(value: number | null | undefined, digits = 2): string 
   }
   return value.toFixed(digits);
 }
+
+export interface FormattedTriggerMeta {
+  isoDate: string;
+  dateLabel: string;
+  timeLabel: string;
+  nextSessionLabel: string;
+}
+
+const IST_DATE_PARTS = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const IST_ISO_DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const IST_TIME_HM = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function nextWeekdayFromIso(isoYmd: string): string {
+  const parts = isoYmd.split("-").map((x) => Number.parseInt(x, 10));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return isoYmd;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  do {
+    d.setUTCDate(d.getUTCDate() + 1);
+  } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+  return IST_DATE_PARTS.format(d);
+}
+
+export function formatTriggerDateMeta(opts: {
+  barCloseUtc?: string | null;
+  triggerDateIst?: string | null;
+  triggerTimeIst?: string | null;
+  entryWindowLabel?: string | null;
+  epochSec?: number | null;
+}): FormattedTriggerMeta | null {
+  const { barCloseUtc, triggerDateIst, triggerTimeIst, entryWindowLabel, epochSec } = opts;
+
+  let refDateObj: Date | null = null;
+  if (barCloseUtc) {
+    const parsed = new Date(barCloseUtc);
+    if (!Number.isNaN(parsed.getTime())) refDateObj = parsed;
+  } else if (epochSec !== null && epochSec !== undefined && Number.isFinite(epochSec)) {
+    const parsed = new Date(epochSec * 1000);
+    if (!Number.isNaN(parsed.getTime())) refDateObj = parsed;
+  }
+
+  const isoDate =
+    triggerDateIst ?? (refDateObj ? IST_ISO_DATE.format(refDateObj) : null);
+  if (!isoDate) return null;
+
+  const ymdParts = isoDate.split("-").map((n) => Number.parseInt(n, 10));
+  const dateLabel =
+    ymdParts.length === 3 && !ymdParts.some(Number.isNaN)
+      ? IST_DATE_PARTS.format(new Date(Date.UTC(ymdParts[0], ymdParts[1] - 1, ymdParts[2], 6, 0)))
+      : isoDate;
+  const timeLabel =
+    triggerTimeIst ?? (refDateObj ? `${IST_TIME_HM.format(refDateObj)} IST` : "15:30 IST");
+  const nextSessionLabel =
+    entryWindowLabel ?? `Next Open: ${nextWeekdayFromIso(isoDate)} (09:15 IST)`;
+
+  return { isoDate, dateLabel, timeLabel, nextSessionLabel };
+}

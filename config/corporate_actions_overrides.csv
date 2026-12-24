@@ -1,1 +1,12 @@
-symbol,ex_date,action_type,factor,notes
+symbol,ex_date,action_type,ratio_label,factor,notes
+BOSCHLTD,2026-12-22,SPLIT_BONUS,1:5 Split + 3:1 Bonus,20.0,Record 2026-12-23; verify Yahoo 5x vs NSE 20x feed lag
+VEDL,2026-04-30,DEMERGER,1:1 Resulting Entities,2.672193,Record 2026-05-01; SPOS drop 773.60->289.50 auto-scaled
+TATAMOTORS,2025-10-14,DEMERGER,1:1 TMLCV Demerger,1.671687,NSE/FAOP/70615; renamed TMPV; SPOS drop 660.40->395.05
+TMPV,2025-10-14,DEMERGER,1:1 TMLCV Demerger,1.651875,Renamed ticker of TATAMOTORS; SPOS drop 660.75->400.00
+HDFCBANK,2025-08-26,BONUS,1:1 Bonus Issue,2.0,Record 2025-08-27; zero overnight cliff verified
+BAJFINANCE,2025-06-16,SPLIT_BONUS,2:1 Split + 4:1 Bonus,10.0,Combined 10x adjustment; zero overnight cliff verified
+ITC,2025-01-06,DEMERGER,1:10 ITC Hotels Demerger,1.06,SPOS ~Rs 26/share adjust; verify continuity
+RELIANCE,2024-10-28,BONUS,1:1 Bonus Issue,2.0,Zero overnight cliff verified
+CANBK,2024-05-15,SPLIT,5:1 Split (Rs 10->2),5.0,Zero overnight cliff verified
+RELIANCE,2023-07-20,DEMERGER,1:1 Jio Financial Services,1.0,SPOS continuity verified
+TATASTEEL,2022-07-28,SPLIT,10:1 Split (Rs 10->1),10.0,Zero overnight cliff verified

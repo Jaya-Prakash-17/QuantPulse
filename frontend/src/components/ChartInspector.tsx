@@ -1,9 +1,19 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, Clock, XCircle } from "lucide-react";
+import {
+  ArrowLeft,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  SlidersHorizontal,
+  XCircle,
+} from "lucide-react";
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
-import { formatNum, getStyleMeta } from "../constants/styles";
+import { formatNum, formatTriggerDateMeta, getStyleMeta } from "../constants/styles";
+import { useQuantStore } from "../store/useQuantStore";
 import type {
   ChartInterval,
   ChartSeriesResponse,
@@ -30,8 +40,10 @@ interface ChartInspectorProps {
   isFeedStale: boolean;
   circuitState: CircuitState | null;
   latestTick?: LiveTickItem;
+  preservedCount?: number;
   onBackToScreener: () => void;
   onSymbolChange: (nextSymbol: string) => void;
+  onStepSymbol?: (delta: -1 | 1) => void;
 }
 
 function ParamStatusPill({ ok, label }: { ok: boolean | null; label: string }) {
@@ -69,9 +81,12 @@ export function ChartInspector({
   isFeedStale,
   circuitState,
   latestTick,
+  preservedCount = 0,
   onBackToScreener,
   onSymbolChange,
+  onStepSymbol,
 }: ChartInspectorProps) {
+  const { chartFx, fxDrawerOpen, setFxDrawerOpen } = useQuantStore();
   const styleMeta = getStyleMeta(styleProfile);
   const [interval, setInterval] = useState<ChartInterval>(styleMeta.execTf);
   const [pane2Indicator, setPane2Indicator] = useState<"obv" | "adx14">("obv");
@@ -104,6 +119,14 @@ export function ChartInspector({
         interval,
         symbol,
         limit: 300,
+        emaFast: chartFx.emaFastPeriod,
+        emaSlow: chartFx.emaSlowPeriod,
+        smaPeriod: chartFx.smaPeriod,
+        bbPeriod: chartFx.bbPeriod,
+        bbStd: chartFx.bbStd,
+        rsiPeriod: chartFx.rsiPeriod,
+        adxPeriod: chartFx.adxPeriod,
+        atrPeriod: chartFx.atrPeriod ?? 5,
       })
       .then((res) => {
         if (!cancelled) setChartData(res);
@@ -120,7 +143,40 @@ export function ChartInspector({
     return () => {
       cancelled = true;
     };
-  }, [api, exchange, segment, interval, symbol]);
+  }, [
+    api,
+    exchange,
+    segment,
+    interval,
+    symbol,
+    chartFx.emaFastPeriod,
+    chartFx.emaSlowPeriod,
+    chartFx.smaPeriod,
+    chartFx.bbPeriod,
+    chartFx.bbStd,
+    chartFx.rsiPeriod,
+    chartFx.adxPeriod,
+  ]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (e.key === "Escape" && !fxDrawerOpen) {
+        e.preventDefault();
+        onBackToScreener();
+      } else if (e.key === "ArrowDown" && onStepSymbol && preservedCount > 1) {
+        e.preventDefault();
+        onStepSymbol(1);
+      } else if (e.key === "ArrowUp" && onStepSymbol && preservedCount > 1) {
+        e.preventDefault();
+        onStepSymbol(-1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fxDrawerOpen, onBackToScreener, onStepSymbol, preservedCount]);
 
   const candles = chartData?.candles ?? [];
   const lastCandle = candles.length > 0 ? candles[candles.length - 1] : null;
@@ -147,6 +203,24 @@ export function ChartInspector({
         : lastCandle?.obv !== null;
   const paTag = selectedSignal?.price_action_tag ?? "Closed-Bar Inspection";
 
+  const latestClosedCandle =
+    [...candles].reverse().find((c) => c.is_closed) ?? lastCandle;
+  const chartTriggerMeta = formatTriggerDateMeta({
+    barCloseUtc:
+      selectedSignal?.bar_close_time_utc ??
+      latestClosedCandle?.bar_close_time_utc ??
+      null,
+    triggerDateIst:
+      selectedSignal?.trigger_date_ist ?? chartData?.latest_trigger_date_ist ?? null,
+    triggerTimeIst:
+      selectedSignal?.trigger_time_ist ?? chartData?.latest_trigger_time_ist ?? null,
+    entryWindowLabel:
+      selectedSignal?.entry_window_label ?? chartData?.entry_window_label ?? null,
+    epochSec: latestClosedCandle?.time ?? null,
+  });
+  const triggerBarState =
+    selectedSignal?.bar_state ?? chartData?.latest_bar_state ?? (obvPendingClose ? "PROVISIONAL" : "CONFIRMED");
+
   return (
     <div className="space-y-4" data-testid="screen-chart-inspector">
       {/* Inspector Header Bar */}
@@ -155,11 +229,35 @@ export function ChartInspector({
           <button
             type="button"
             onClick={onBackToScreener}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200"
+            data-testid="back-to-screener-btn"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-medium text-cyan-300 hover:border-cyan-500/50 hover:text-cyan-200"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Screener
+            {preservedCount > 0
+              ? `Back to Screener (${preservedCount} picks preserved)`
+              : "Back to Screener"}
           </button>
+
+          {onStepSymbol && preservedCount > 1 && (
+            <div className="inline-flex items-center rounded-lg border border-[#2A3142] bg-[#0B0F17]">
+              <button
+                type="button"
+                aria-label="Previous screener pick"
+                onClick={() => onStepSymbol(-1)}
+                className="px-1.5 py-1.5 text-slate-300 hover:text-white"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next screener pick"
+                onClick={() => onStepSymbol(1)}
+                className="border-l border-[#2A3142] px-1.5 py-1.5 text-slate-300 hover:text-white"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
           <form
             onSubmit={(e) => {
@@ -202,6 +300,13 @@ export function ChartInspector({
                     interval,
                     symbol,
                     limit: 300,
+                    emaFast: chartFx.emaFastPeriod,
+                    emaSlow: chartFx.emaSlowPeriod,
+                    smaPeriod: chartFx.smaPeriod,
+                    bbPeriod: chartFx.bbPeriod,
+                    bbStd: chartFx.bbStd,
+                    rsiPeriod: chartFx.rsiPeriod,
+                    adxPeriod: chartFx.adxPeriod,
                   });
                   setChartData(refreshed);
                 } catch (err) {
@@ -265,6 +370,16 @@ export function ChartInspector({
               Pane 2: ADX(14)
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setFxDrawerOpen(true)}
+            data-testid="chart-fx-btn"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            fx Indicators &amp; Strategies
+          </button>
         </div>
       </div>
 
@@ -277,6 +392,45 @@ export function ChartInspector({
       {/* Main 3-Pane Chart + 5-Param HUD Bento */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="bento-card p-3 xl:col-span-9">
+          {/* Trade Trigger Date / Formation Day Banner Directly Above Chart */}
+          {chartTriggerMeta && (
+            <div
+              data-testid="chart-trigger-date-banner"
+              className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2A3142] bg-[#0B0F17] px-3 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 text-slate-300">
+                  <Calendar className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  Trade Trigger Date ({selectedSignal ? "Signal Identified" : "Latest Closed Bar"}):
+                </span>
+                <strong className="tabular-mono text-white">
+                  {chartTriggerMeta.dateLabel} · {chartTriggerMeta.timeLabel}
+                </strong>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    triggerBarState === "CONFIRMED"
+                      ? "bg-[#10B981]/20 text-[#10B981]"
+                      : "bg-[#F59E0B]/20 text-[#F59E0B]"
+                  }`}
+                >
+                  {triggerBarState}
+                </span>
+                {selectedSignal?.entry_price && (
+                  <span className="tabular-mono text-slate-300">
+                    Trigger:{" "}
+                    <strong className="text-cyan-300">
+                      {effectiveDirection === "SHORT" ? "SELL STOP" : "BUY STOP"}{" "}
+                      {formatNum(selectedSignal.entry_price)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <div className="tabular-mono font-semibold text-emerald-300">
+                Plan Order: {chartTriggerMeta.nextSessionLabel}
+              </div>
+            </div>
+          )}
+
           {error ? (
             <div role="alert" className="rounded-lg border border-red-500/40 bg-red-950/40 p-4 text-xs text-red-200">
               {error}
@@ -290,6 +444,7 @@ export function ChartInspector({
               pane2Indicator={pane2Indicator}
               height={520}
               obvState={chartData?.obv_state ?? "CLOSED"}
+              fxConfig={chartFx}
               levels={{
                 direction: effectiveDirection,
                 entryPrice: selectedSignal?.entry_price ?? lastCandle?.close ?? null,

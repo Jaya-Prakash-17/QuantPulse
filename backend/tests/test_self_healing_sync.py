@@ -195,7 +195,7 @@ class TestSelfHealingSyncAndCanary:
             include_1h=False,
             db_path=db_file,
         )
-        assert res["outcome"] == "SPLIT_SUSPECT"
+        assert res["outcome"] == "CORP_ACTION_PENDING"
         assert "BOSCHLTD" in get_split_suspect_symbols(db_path=db_file)
 
         # Verify FastAPI /screener/scan blocks BOSCHLTD & /system/health surfaces quarantine
@@ -227,7 +227,9 @@ class TestSelfHealingSyncAndCanary:
 
         health = client.get("/api/v1/system/health").json()
         assert "BOSCHLTD" in health["split_suspect_symbols"]
-        assert any(ev["event_type"] == "SPLIT_SUSPECT" for ev in health["recent_sync_events"])
+        assert any(
+            ev["event_type"] == "CORP_ACTION_PENDING" for ev in health["recent_sync_events"]
+        )
 
     def test_manual_override_csv_preserved_over_automated_fetch(
         self, tmp_path: Path

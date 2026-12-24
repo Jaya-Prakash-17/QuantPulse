@@ -300,9 +300,12 @@ class CorporateAction(Base):
     ex_date: Mapped[date] = mapped_column(Date(), primary_key=True)
     action_type: Mapped[str] = mapped_column(
         String(30), nullable=False
-    )  # SPLIT | BONUS | COMBINED | MANUAL_OVERRIDE
+    )  # SPLIT | BONUS | SPLIT_BONUS | DEMERGER | SPECIAL_DIVIDEND | RIGHTS | MANUAL_OVERRIDE
+    ratio_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
     factor: Mapped[float] = mapped_column(Float, nullable=False)
+    adj_factor: Mapped[float | None] = mapped_column(Float, nullable=True)
     source: Mapped[str] = mapped_column(String(40), nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     detected_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -406,6 +409,35 @@ class FnoLotSize(Base):
     )
     source: Mapped[str] = mapped_column(
         String(40), nullable=False, default="NSE_FO_MKTLOTS_CSV"
+    )
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=_UTC_NOW_SQL,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 14. nse_margin_rates — official NSE Clearing SPAN+ELM & VaR+ELM margins
+# ---------------------------------------------------------------------------
+class NseMarginRate(Base):
+    __tablename__ = "nse_margin_rates"
+
+    symbol: Mapped[str] = mapped_column(String(50), primary_key=True)
+    segment_scope: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="CASH_ONLY"
+    )  # FNO_AND_CASH | FNO_ONLY | CASH_ONLY
+    var_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    elm_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cash_upfront_pct: Mapped[float] = mapped_column(Float, nullable=False, default=20.0)
+    span_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fno_elm_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fno_margin_pct: Mapped[float] = mapped_column(Float, nullable=False, default=20.0)
+    daily_volatility: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trade_date: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="NSE_CLEARING_FOVOLT_CVAR1"
     )
     updated_at_utc: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

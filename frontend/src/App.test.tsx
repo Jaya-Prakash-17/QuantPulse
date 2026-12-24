@@ -1,23 +1,79 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import { QuantPulseApiClient } from "./api/client";
+import { DEFAULT_CHART_FX, useQuantStore } from "./store/useQuantStore";
+
+function resetTestStore() {
+  try {
+    window.sessionStorage.clear();
+  } catch {
+    // Ignore
+  }
+  useQuantStore.setState({
+    activeScreen: "screener",
+    previousScreen: null,
+    commandPaletteOpen: false,
+    fxDrawerOpen: false,
+    strategyKey: "sahil_5param",
+    styleProfile: "swing_core",
+    exchange: "NSE",
+    segment: "CASH",
+    universePreset: "ACTIVE_FNO",
+    universeSymbols: [],
+    activeWatchlist: "",
+    screenerSignals: [],
+    screenerSelectedSymbol: null,
+    screenerSearch: "",
+    screenerRoutingFilter: "ALL",
+    screenerScrollTop: 0,
+    screenerSplitOpen: true,
+    expandedAuditKey: null,
+    lastScanTimestamp: null,
+    inspectedSymbol: "CUMMINSIND",
+    inspectedSignal: null,
+    chartFx: DEFAULT_CHART_FX,
+  });
+}
 
 beforeAll(() => {
   Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
     configurable: true,
     value: () => null,
   });
+  if (typeof window !== "undefined" && !("ResizeObserver" in window)) {
+    class MockResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    Object.defineProperty(window, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: MockResizeObserver,
+    });
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: MockResizeObserver,
+    });
+  }
+});
+
+beforeEach(() => {
+  resetTestStore();
 });
 
 afterEach(() => {
   cleanup();
+  resetTestStore();
 });
 
 function createMockFetch(options?: {
   circuitState?: "INDIFFERENT" | "QUIT";
   approveSize?: boolean;
+  fnoMarginRejection?: boolean;
   withSignals?: boolean;
   withTrades?: boolean;
   emptyChart?: boolean;
@@ -26,6 +82,7 @@ function createMockFetch(options?: {
   const stageCalls: unknown[] = [];
   const settingsPatches: unknown[] = [];
   const capaUnlocks: unknown[] = [];
+  const sizePreviewBodies: Array<Record<string, unknown>> = [];
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (options?.delayMs) {
@@ -66,6 +123,8 @@ function createMockFetch(options?: {
         ticks_processed: 120,
         is_feed_stale: true,
         live_quote_polling_enabled: false,
+        nse_margin_rates_count: 18929,
+        nse_margin_trade_date: "2026-12-22",
       });
     }
 
@@ -151,6 +210,123 @@ function createMockFetch(options?: {
       return jsonResp([]);
     }
 
+    if (url.includes("/api/v1/screener/universe")) {
+      return jsonResp({
+        exchange: "NSE",
+        segment: "FNO",
+        interval: "1D",
+        preset: "ACTIVE_FNO",
+        total_available: 3,
+        count: 3,
+        symbols: ["MCX", "KALYANKJIL", "RELIANCE"],
+      });
+    }
+
+    if (url.includes("/api/v1/screener/lot-sizes/")) {
+      return jsonResp({
+        symbol: "MCX",
+        segment: "FNO",
+        lot_size: 225,
+        next_lot_size: null,
+        far_lot_size: null,
+        effective_month: "2026-12",
+        monthly_lots: {},
+        source: "MOCK_NSE",
+      });
+    }
+
+    if (url.endsWith("/api/v1/screener/sync-margins")) {
+      return jsonResp({
+        status: "ok",
+        source: "NSE_CLEARING_FOVOLT_CVAR1",
+        symbols_synced: 18929,
+        fno_symbols_count: 229,
+        cash_symbols_count: 18918,
+        fovolt_date: "2026-12-22",
+        cvar1_date: "2026-12-22",
+      });
+    }
+
+    if (url.includes("/api/catalog/strategies")) {
+      return jsonResp({
+        count: 2,
+        strategies: [
+          {
+            id: "sahil_5param",
+            key: "sahil_5param",
+            name: "Sahil 5-Param MTF",
+            description: "Wilder ADX + RSI5/Stoch5 + ATR + OBV + Price Action",
+            default_style: "swing_core",
+            eod_compatible: true,
+            supported_modes: [
+              {
+                id: "swing_core",
+                label: "Swing",
+                summary: "Swing: 1D/1H/1H",
+                trend_tf: "1D",
+                momentum_tf: "1H",
+                exec_tf: "1H",
+                v1_scope: "FNO+CASH",
+              },
+            ],
+            entry_rules: ["ADX > 25", "RSI(5) < 30"],
+            stop_loss_rules: ["Signal Low - 1xATR"],
+            target_rules: ["Modified BB / 1.5R"],
+            required_indicators: ["adx_dmi", "rsi", "bb_mod"],
+            default_params: { rsi_period: 5 },
+          },
+          {
+            id: "adx_3atr_swing",
+            key: "adx_3atr_swing",
+            name: "ADX + 3xATR Swing",
+            description: "Daily ADX 25 crossover with 3xATR swing stop",
+            default_style: "positional",
+            eod_compatible: true,
+            supported_modes: [],
+            entry_rules: ["ADX crosses 25"],
+            stop_loss_rules: ["3xATR stop"],
+            target_rules: ["4.5xATR target"],
+            required_indicators: ["adx_dmi", "atr_14"],
+            default_params: { atr_sl_mult: 3.0 },
+          },
+        ],
+      });
+    }
+
+    if (url.includes("/api/catalog/indicators")) {
+      return jsonResp({
+        count: 2,
+        indicators: [
+          {
+            id: "ema_20",
+            name: "EMA (20)",
+            category: "Trend",
+            placement: "overlay",
+            default_params: { period: 20 },
+            broker_formula_note: "SMA-seeded 20 EMA",
+            implemented_fn: "backend.app.indicators.technical.ema",
+            color: "#06B6D4",
+            toggleable_on_chart: true,
+            editable_param_keys: ["period"],
+            python_signature: "ema(series, period)",
+          },
+          {
+            id: "rsi",
+            name: "RSI (Wilder)",
+            category: "Momentum",
+            placement: "subpane",
+            default_params: { period: 5 },
+            broker_formula_note: "Wilder RMA RS",
+            implemented_fn: "backend.app.indicators.technical.rsi",
+            color: "#10B981",
+            toggleable_on_chart: true,
+            editable_param_keys: ["period"],
+            python_signature: "rsi(close, period)",
+          },
+        ],
+      });
+    }
+
     if (url.includes("/api/v1/screener/signals")) {
       if (!options?.withSignals) {
         return jsonResp([]);
@@ -234,6 +410,34 @@ function createMockFetch(options?: {
     }
 
     if (url.endsWith("/api/v1/risk/size-preview")) {
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      sizePreviewBodies.push(parsedBody);
+      if (options?.fnoMarginRejection && parsedBody.segment === "FNO") {
+        return jsonResp({
+          approved: false,
+          rejection_reason: "OVERSIZED_FOR_ACCOUNT_CAPITAL",
+          total_qty: 0,
+          lot1_qty: 0,
+          lot2_qty: 0,
+          lots_count: 0,
+          split_mode: "REJECTED",
+          warning:
+            "NSE Margin is affordable (~₹2,54,936 @ 25.80% <= ₹10,00,000), but 1-lot SL risk (₹33,500) exceeds your 1R risk cap (₹1,923).",
+          planned_r_rupees: 1923.08,
+          effective_r_rupees: 1923.08,
+          notional_value: 0,
+          margin_required: 254936.25,
+          margin_pct: 25.8,
+          cash_upfront_pct: 20.48,
+          one_lot_margin: 254936.25,
+          one_lot_risk: 33500,
+          sl_risk_rupees: 33500,
+          margin_affordable: true,
+          fno_span_pct: 22.3,
+          fno_elm_pct: 3.5,
+          risk_capital_mode: parsedBody.risk_capital_mode ?? "CONSERVATIVE",
+        });
+      }
       if (options?.approveSize === false) {
         return jsonResp({
           approved: false,
@@ -252,15 +456,21 @@ function createMockFetch(options?: {
       return jsonResp({
         approved: true,
         rejection_reason: null,
-        total_qty: 18,
-        lot1_qty: 9,
-        lot2_qty: 9,
-        lots_count: 2,
+        total_qty: 143,
+        lot1_qty: 71,
+        lot2_qty: 72,
+        lots_count: 143,
         split_mode: "TWO_LOT_SPLIT",
         warning: null,
-        planned_r_rupees: 20000,
-        effective_r_rupees: 20000,
-        notional_value: 60150.6,
+        planned_r_rupees: 1923.08,
+        effective_r_rupees: 1923.08,
+        notional_value: 56520.75,
+        margin_required: 56520.75,
+        margin_pct: 100.0,
+        cash_upfront_pct: 20.48,
+        sl_risk_rupees: 1916.2,
+        margin_affordable: true,
+        risk_capital_mode: parsedBody.risk_capital_mode ?? "CONSERVATIVE",
       });
     }
 
@@ -387,6 +597,23 @@ function createMockFetch(options?: {
           cv_status: "OK",
           expense_ratio_gross_pct: 3.8,
           equity_curve: [1000000, 1015000, 1012000, 1046800],
+          data_mode: "EOD_FALLBACK",
+          sizing_mode: "CASH_EQUIVALENT_FALLBACK",
+          diagnostic: {
+            bars_evaluated: 1200,
+            warmup_bars: 50,
+            first_available_date: "2021-03-26",
+            clamped_start_date: "2021-06-08",
+            requested_start_date: "2020-01-01",
+            signals_fired: 14,
+            trades_executed: 12,
+            blocked_by_capital_sizing: 2,
+            cash_fallback_used_count: 12,
+            sizing_mode: "CASH_EQUIVALENT_FALLBACK",
+            eod_fallback_used: true,
+            blocked_counts: {},
+            summary_note: "Executed 12 trade(s) via Cash-Equivalent fallback.",
+          },
         },
         performance_summary: {
           all: auditSample,
@@ -481,7 +708,7 @@ function createMockFetch(options?: {
     return jsonResp({ detail: `Unhandled URL in mock: ${url}` }, 404);
   });
 
-  return { fetchMock, stageCalls, settingsPatches, capaUnlocks };
+  return { fetchMock, stageCalls, settingsPatches, capaUnlocks, sizePreviewBodies };
 }
 
 describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
@@ -613,7 +840,9 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
 
     // Navigate to Screen 5 and toggle DEC-07 Quote Polling
     fireEvent.click(screen.getByLabelText("Data Lake"));
-    await waitFor(() => expect(screen.getByTestId("screen-datalake-health")).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByLabelText("Toggle DEC-07 Live Chart Quote Polling")).toBeTruthy(),
+    );
     fireEvent.click(screen.getByLabelText("Toggle DEC-07 Live Chart Quote Polling"));
     await waitFor(() => {
       expect(settingsPatches).toContainEqual({ live_quote_polling_enabled: true });
@@ -662,5 +891,99 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     await waitFor(() => expect(screen.getByTestId("sync-candles-btn")).toBeTruthy());
     fireEvent.click(screen.getByTestId("sync-candles-btn"));
     await waitFor(() => expect(screen.getByText(/Synced 120 Groww candles/i)).toBeTruthy());
+  });
+
+  it("preserves screener state on Back from Chart Terminal, shows Context Strip + 5-Rank Audit, and opens fx & Strategies catalog", async () => {
+    const { fetchMock } = createMockFetch({ withSignals: true });
+    const api = new QuantPulseApiClient("", fetchMock as unknown as typeof fetch);
+
+    render(<App apiClient={api} />);
+    await waitFor(() => expect(screen.getByTestId("active-scan-context-strip")).toBeTruthy());
+    expect(screen.getByTestId("active-scan-context-strip").textContent).toContain(
+      "Sahil 5-Param MTF",
+    );
+    expect(screen.getByTestId("universe-select").textContent).toContain("NSE F&O Universe");
+
+    // Expand 5-Rank Audit row & verify Trade Trigger Date column + Split-Pane banner
+    expect(screen.getByText("Trade Trigger Date")).toBeTruthy();
+    expect(screen.getByTestId("trigger-date-CUMMINSIND").textContent).toContain("26 Nov 2026");
+    expect(screen.getByTestId("trigger-date-CUMMINSIND").textContent).toContain("27 Nov 2026");
+    expect(screen.getByTestId("split-chart-trigger-date").textContent).toContain("26 Nov 2026");
+
+    fireEvent.click(screen.getByLabelText("Toggle 5-Rank Audit for CUMMINSIND"));
+    await waitFor(() =>
+      expect(screen.getByTestId("rank-audit-row-CUMMINSIND-LONG")).toBeTruthy(),
+    );
+
+    // Open Chart Terminal & verify Trade Trigger Date banner above chart + fx drawer
+    fireEvent.click(screen.getByLabelText("Inspect CUMMINSIND MTF chart"));
+    await waitFor(() => expect(screen.getByTestId("chart-fx-btn")).toBeTruthy());
+    expect(screen.getByTestId("chart-trigger-date-banner").textContent).toContain("26 Nov 2026");
+    expect(screen.getByTestId("chart-trigger-date-banner").textContent).toContain("27 Nov 2026");
+    fireEvent.click(screen.getByTestId("chart-fx-btn"));
+    await waitFor(() => expect(screen.getByTestId("fx-catalog-drawer")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("fx-rsi-period"), { target: { value: "14" } });
+    fireEvent.click(screen.getByLabelText("Close fx catalog drawer"));
+
+    // Return via preserved Back to Screener button without re-scanning
+    expect(screen.getByTestId("back-to-screener-btn").textContent).toContain("2 picks preserved");
+    fireEvent.click(screen.getByTestId("back-to-screener-btn"));
+    await waitFor(() => expect(screen.getByText("CUMMINSIND")).toBeTruthy());
+
+    // Open Strategies (fx) catalog tab
+    fireEvent.click(screen.getByLabelText("Strategies"));
+    await waitFor(() => expect(screen.getByTestId("screen-strategies")).toBeTruthy());
+    expect(screen.getByText(/White-Box Strategies/i)).toBeTruthy();
+
+    // Open Backtest Lab & check Diagnostic + Strategy picker
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    await waitFor(() => expect(screen.getByTestId("backtest-strategy-select")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("backtest-diagnostic-banner")).toBeTruthy(),
+    );
+    expect(screen.getByTestId("backtest-diagnostic-banner").textContent).toContain(
+      "Cash-Equivalent Sizing",
+    );
+  });
+
+  it("differentiates NSE F&O SPAN+ELM margin vs Cash 100% CNC delivery, DEC-02 mode, and Data Lake margin sync", async () => {
+    const { fetchMock, sizePreviewBodies } = createMockFetch({
+      withSignals: true,
+      fnoMarginRejection: true,
+    });
+    const api = new QuantPulseApiClient("", fetchMock as unknown as typeof fetch);
+
+    render(<App apiClient={api} />);
+    await waitFor(() => expect(screen.getByTestId("ticket-seg-FNO")).toBeTruthy());
+
+    // Switch ticket to F&O Margin mode and verify affordable NSE margin vs 1R SL risk separation
+    fireEvent.click(screen.getByTestId("ticket-seg-FNO"));
+    await waitFor(() => expect(screen.getByTestId("fno-margin-vs-risk")).toBeTruthy());
+    expect(screen.getByTestId("fno-margin-vs-risk").textContent).toContain("25.80%");
+    expect(screen.getByTestId("fno-margin-vs-risk").textContent).toContain("(OK)");
+
+    // Switch DEC-02 risk mode selector -> sends DEDICATED_RISK
+    fireEvent.change(screen.getByTestId("ticket-risk-mode"), {
+      target: { value: "DEDICATED_RISK" },
+    });
+    await waitFor(() =>
+      expect(sizePreviewBodies.some((b) => b.risk_capital_mode === "DEDICATED_RISK")).toBe(true),
+    );
+
+    // One-click Switch to CASH (Exact 1R Shares) shows 100% CNC Delivery + SEBI VaR+ELM floor
+    fireEvent.click(screen.getByTestId("switch-to-cash-1r-btn"));
+    await waitFor(() => expect(screen.getByTestId("margin-breakdown-row")).toBeTruthy());
+    expect(screen.getByTestId("margin-breakdown-row").textContent).toContain("Cash Delivery (100% CNC)");
+    expect(screen.getByTestId("margin-breakdown-row").textContent).toContain("20.48%");
+    expect((screen.getByTestId("stage-paper-trade-btn") as HTMLButtonElement).disabled).toBe(false);
+
+    // Data Lake Health tab shows Sync NSE Margins button & synced count
+    fireEvent.click(screen.getByLabelText("Data Lake"));
+    await waitFor(() => expect(screen.getByTestId("sync-nse-margins-btn")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("sync-nse-margins-btn"));
+    await waitFor(() =>
+      expect(screen.getByText(/Synced 18929 NSE Clearing margins/i)).toBeTruthy(),
+    );
   });
 });

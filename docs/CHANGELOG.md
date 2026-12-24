@@ -2,6 +2,22 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.23] - 2026-12-24
+### Added & Changed
+- **[Antigravity]** `docs/04_SAHIL_5PARAM_AND_RISK_ENGINE.md` & `docs/SESSION_STATE.md`: Updated canonical spec for **QuantPulse Ultimate Master Upgrade** — corporate-action ledger/SPOS demerger healing (`0005_corp_actions_upgrade`, `11/11` golden checks PASS, `CORP_ACTION_PENDING` quarantine), strict R1 (`ADX` in `(25, 75]`, `+DI > 25 & -DI < 20` / mirrored Short, no EMA fallback), R2 Oversold Reclaim Hook (`R2_DIRECT_OVERSOLD` vs `R2_OVERSOLD_RECLAIM`), `ATR(5)` execution/carry-forward floor & Lot-2 trail, R5 Confluence Grade (`A+/A/B/C`), `Mod BB ddof=0` TV parity, `Monthly == 1` gating, `POST /api/v1/backtest/batch`, TradingView-style `fx` / split BacktestTradeChart, calm `EOD MODE` banner/pill, and `/charts` `limit<=5000` alignment.
+
+## [2.0.22] - 2026-12-22
+### Added
+- **[Antigravity]** `docs/04_SAHIL_5PARAM_AND_RISK_ENGINE.md`, `docs/SOURCE_REGISTER.md`, & `docs/SESSION_STATE.md`: Documented `RISK-007` official NSE Clearing / SEBI margin calculation (`SRC-12` `FOVOLT` Index/Stock SPAN+ELM, `SRC-13` `C_VAR1` Cash VaR+ELM + `100% CNC` delivery), explicit F&O margin vs. `1R` stop-loss risk separation (`INSUFFICIENT_MARGIN_FOR_1_LOT` vs `OVERSIZED_FOR_ACCOUNT_CAPITAL`), and dynamic `DEC-02` `CONSERVATIVE` / `DEDICATED_RISK` selection.
+
+## [2.0.21] - 2026-12-22
+### Added
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged IST **Trade Trigger Date** (`bar_close_time` in `Asia/Kolkata`) & next-session (`09:15 IST`) planning helper (`backend/app/core/time_utils.py`), Screener table column, Chart Inspector / Split-Pane top banners, and crosshair legend bar date pill.
+
+## [2.0.20] - 2026-12-22
+### Added & Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged Master Terminal Upgrade (`GET /api/catalog/{strategies,indicators}`, persistent Zustand + `react-resizable-panels` F&O Screener with 5-Rank Audit, `fx` drawer + `Strategies` catalog tab + `Ctrl+K` command palette, `Lightweight Charts` crosshair legend & lifecycle hardening, F&O backtest `start_date` listing-clamp + `1D EOD_FALLBACK` + default Cash-Equivalent Sizing fallback, `EquityCurveSvg` object-array fix, and verified `313/313` F&O smoke run + `0`-error Playwright Chrome E2E).
+
 ## [2.0.19] - 2026-12-22
 ### Added
 - **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Documented SQLite `fno_lot_sizes` (`0003_fno_lot_sizes`), official NSE `fo_mktlots.csv` ingestion (`backend/data/fno_lots.py`, `224` contracts), automatic F&O lot-size resolution in Risk/Paper/Backtest endpoints, and F&O P&L/Lot-Size UI synchronization.

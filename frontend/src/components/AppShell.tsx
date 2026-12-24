@@ -3,9 +3,11 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  BookOpenCheck,
   CandlestickChart,
   Database,
   LayoutGrid,
+  Search,
 } from "lucide-react";
 
 import { STYLE_PROFILES } from "../constants/styles";
@@ -26,14 +28,17 @@ interface AppShellProps {
   executionMode: string;
   wsConnected: boolean;
   isFeedStale: boolean;
+  brokerConnected?: boolean;
   circuitState: CircuitState | null;
   health: SystemHealthResponse | null;
   banners: ReactNode;
   children: ReactNode;
+  strategyLabel?: string;
   onSelectScreen: (screen: NavScreenId) => void;
   onSelectStyle: (style: StyleProfile) => void;
   onSelectExchange: (exchange: Exchange) => void;
   onSelectSegment: (segment: Segment) => void;
+  onOpenCommandPalette?: () => void;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -45,6 +50,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "charts", label: "Charts", icon: CandlestickChart },
   { id: "backtest", label: "Backtest", icon: BarChart3 },
   { id: "risk_journal", label: "Paper Book", icon: BookOpen },
+  { id: "strategies", label: "Strategies", icon: BookOpenCheck },
   { id: "datalake", label: "Data Lake", icon: Database },
 ];
 
@@ -56,14 +62,17 @@ export function AppShell({
   executionMode,
   wsConnected,
   isFeedStale,
+  brokerConnected = false,
   circuitState,
   health,
   banners,
   children,
+  strategyLabel = "Sahil 5-Param MTF",
   onSelectScreen,
   onSelectStyle,
   onSelectExchange,
   onSelectSegment,
+  onOpenCommandPalette,
 }: AppShellProps) {
   return (
     <div className="flex min-h-screen bg-[#0B0F17] text-slate-100">
@@ -74,7 +83,7 @@ export function AppShell({
       >
         <div className="flex flex-col items-center gap-5">
           <div
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#06B6D4] to-[#10B981] font-bold text-slate-950 shadow-sm"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#2a3142] bg-[#161f30] font-bold text-cyan-400 shadow-sm"
             title="QuantPulse"
           >
             QP
@@ -129,9 +138,25 @@ export function AppShell({
               PAPER MODE • {executionMode}
             </span>
 
-            <span className="hidden rounded-lg border border-[#1F2937] bg-[#111827] px-2.5 py-1 text-xs font-medium text-slate-300 md:inline-block">
-              Strategy: <strong className="text-slate-100">Sahil 5-Param MTF</strong>
+            <span className="hidden rounded-lg border border-[#1E2430] bg-[#111827] px-2.5 py-1 text-xs font-medium text-slate-300 md:inline-block">
+              Strategy: <strong className="text-slate-100">{strategyLabel}</strong>
             </span>
+
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                aria-label="Global Symbol Search (Ctrl+K)"
+                data-testid="global-search-btn"
+                className="hidden items-center gap-1.5 rounded-lg border border-[#2A3142] bg-[#111827] px-2.5 py-1 text-xs text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200 sm:inline-flex"
+              >
+                <Search className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                <span>Search F&amp;O</span>
+                <kbd className="rounded bg-[#0B0F17] px-1 py-0.5 text-[10px] tabular-mono text-slate-400">
+                  Ctrl+K
+                </kbd>
+              </button>
+            )}
 
             {/* 5 Style Tabs */}
             <div
@@ -196,12 +221,14 @@ export function AppShell({
 
             <span
               className={`rounded-lg border px-2.5 py-1 font-semibold ${
-                wsConnected && !isFeedStale
-                  ? "border-[#10B981]/40 bg-[#10B981]/12 text-[#10B981]"
-                  : "border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#F59E0B]"
+                !brokerConnected
+                  ? "border-[#06B6D4]/40 bg-[#06B6D4]/12 text-cyan-300"
+                  : wsConnected && !isFeedStale
+                    ? "border-[#10B981]/40 bg-[#10B981]/12 text-[#10B981]"
+                    : "border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#F59E0B]"
               }`}
             >
-              {wsConnected && !isFeedStale ? "WS LIVE" : "FEED STALE"}
+              {!brokerConnected ? "EOD MODE" : wsConnected && !isFeedStale ? "WS LIVE" : "FEED STALE"}
             </span>
           </div>
         </header>

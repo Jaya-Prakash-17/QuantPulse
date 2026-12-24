@@ -58,6 +58,27 @@ class StyleTimeframes:
     v1_scope: str  # CASH | CASH_AND_FNO | FNO | ALERT_ONLY
 
 
+@dataclass(frozen=True, slots=True)
+class SahilParams:
+    """Owner-tunable parameters for strict Sahil 5-Parameter MTF evaluation."""
+
+    adx_min: float = 25.0
+    adx_max: float = 75.0
+    di_dom_min: float = 25.0
+    di_opp_max: float = 20.0
+    momentum_oscillator: str = "RSI5"  # RSI5 | STOCH5 | STOCH_RSI
+    rsi_period: int = 5
+    rsi_oversold: float = 30.0
+    rsi_overbought: float = 70.0
+    reclaim_enabled: bool = True
+    reclaim_lookback: int = 3
+    reclaim_min_rsi: float = 32.0
+    reclaim_max_rsi: float = 45.0
+    atr_period: int = 5
+    require_r5_candle: bool = False
+    lot1_rr: float = 1.5
+
+
 STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
     StyleProfile.TREND_INVEST: StyleTimeframes(
         style=StyleProfile.TREND_INVEST,
@@ -72,7 +93,7 @@ STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
         trend_tf="1W",
         momentum_tf="1D",
         exec_tf="1D",
-        atr_period=14,
+        atr_period=5,
         v1_scope="CASH_AND_FNO",
     ),
     StyleProfile.SWING_CORE: StyleTimeframes(
@@ -80,7 +101,7 @@ STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
         trend_tf="1D",
         momentum_tf="1H",
         exec_tf="1H",
-        atr_period=14,
+        atr_period=5,
         v1_scope="FNO",
     ),
     StyleProfile.DAY_TRADING: StyleTimeframes(
@@ -88,7 +109,7 @@ STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
         trend_tf="1H",
         momentum_tf="15m",
         exec_tf="3m",
-        atr_period=14,
+        atr_period=5,
         v1_scope="ALERT_ONLY",
     ),
     StyleProfile.SCALPING: StyleTimeframes(
@@ -96,7 +117,7 @@ STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
         trend_tf="15m",
         momentum_tf="5m",
         exec_tf="1m",
-        atr_period=14,
+        atr_period=5,
         v1_scope="FNO",
     ),
 }
@@ -149,6 +170,8 @@ class StrategySignalResult:
     lot1_target: float | None
     bar_close_time_utc: pd.Timestamp
     options_regime_alert: OptionsRegimeAlert | None = None
+    r2_trigger_tag: str = "NONE"
+    r5_confluence_grade: str = "C"
 
 
 class BaseStrategy(Protocol):
@@ -205,7 +228,7 @@ def compute_3tf_ema_score(
     score = int(m_ok) + int(w_ok) + int(d_ok)
     if score == 3:
         routing = "FNO_AND_CASH"
-    elif score >= 1:
+    elif score >= 1 and m_ok:
         routing = "CASH_ONLY"
     else:
         routing = "EXCLUDED"
@@ -270,8 +293,14 @@ class Sahil5ParamStrategy:
 
     strategy_key: str = "sahil_5param"
 
-    def __init__(self, *, adx_threshold: float = 25.0) -> None:
-        self._adx_threshold = adx_threshold
+    def __init__(
+        self,
+        *,
+        adx_threshold: float = 25.0,
+        params: SahilParams | None = None,
+    ) -> None:
+        self._params = params or SahilParams(adx_min=adx_threshold)
+        self._adx_threshold = self._params.adx_min
 
     def evaluate(
         self,
@@ -288,7 +317,9 @@ class Sahil5ParamStrategy:
         weekly_df: pd.DataFrame | None = None,
         daily_df: pd.DataFrame | None = None,
         manual_macro_tag: str | None = None,
+        params: SahilParams | None = None,
     ) -> StrategySignalResult:
+        cfg = params or self._params
         if direction not in ("LONG", "SHORT"):
             raise ValueError(f"Unsupported direction: {direction!r}")
         if exec_df.empty:
@@ -328,18 +359,43 @@ class Sahil5ParamStrategy:
             else None
         )
 
-        # Rank #1: Trend Evaluation
+        # Rank #1: Strict ADX + Directional DI (no EMA fallback)
         trend_ok, trend_reason, adx_v, pdi_v, mdi_v = self._check_trend(
-            trend_closed, direction=direction
+            trend_closed, direction=direction, cfg=cfg
         )
 
-        # Rank #2: Momentum Evaluation (1 TF below Trend)
-        mom_ok, mom_reason, rsi_v = self._check_momentum(
-            mom_closed, style=style, direction=direction
+        # Rank #5 computed ahead of R2 so Oversold Reclaim Hook checks reversal candle
+        pa = evaluate_price_action(
+            exec_closed, direction=direction, manual_macro_tag=manual_macro_tag
+        )
+        is_reversal_candle = pa.tag in (
+            "HAMMER",
+            "PIERCING",
+            "BULLISH_ENGULFING",
+            "DOJI_GAP_UP",
+            "SHOOTING_STAR",
+            "DARK_CLOUD",
+            "BEARISH_ENGULFING",
+            "DOJI_GAP_DOWN",
+        )
+        fib_ok = pa.fib_zone in ("STRONG_FIB_38", "MOD_FIB_62")
+        r5_grade = (
+            "A+"
+            if is_reversal_candle and fib_ok
+            else ("A" if is_reversal_candle else ("B" if fib_ok else "C"))
         )
 
-        # Rank #3: Volatility & S/R levels
-        atr_period = STYLE_MATRIX[style].atr_period
+        # Rank #2: Momentum + optional Oversold Reclaim Hook (1 TF below Trend)
+        mom_ok, mom_reason, rsi_v, r2_tag = self._check_momentum(
+            mom_closed,
+            style=style,
+            direction=direction,
+            cfg=cfg,
+            has_reversal_candle=is_reversal_candle,
+        )
+
+        # Rank #3: Volatility & S/R levels using ATR(5) + Daily ATR(5) carry-forward floor
+        atr_period = max(2, int(cfg.atr_period))
         atr_series = (
             atr(exec_closed, period=atr_period)
             if len(exec_closed) >= atr_period
@@ -350,20 +406,29 @@ class Sahil5ParamStrategy:
             if not atr_series.empty and np.isfinite(atr_series.iloc[-1])
             else None
         )
+        daily_atr_floor: float | None = None
+        if daily_df is not None and len(daily_df) >= atr_period + 1:
+            d_closed = filter_closed_htf_bars(daily_df, as_of_close_time=bar_close_ts)
+            if len(d_closed) >= atr_period + 1:
+                d_atr = atr(d_closed, period=atr_period)
+                val_d = float(d_atr.iloc[-1]) if not d_atr.empty else float("nan")
+                if np.isfinite(val_d) and val_d > 0:
+                    daily_atr_floor = val_d
+        effective_atr = (
+            max(atr_val, daily_atr_floor)
+            if atr_val is not None and daily_atr_floor is not None
+            else (atr_val if atr_val is not None else daily_atr_floor)
+        )
         entry_px, stop_px, target_px = self._compute_trade_levels(
             exec_closed=exec_closed,
-            atr_val=atr_val,
+            atr_val=effective_atr,
             direction=direction,
             tick_size=tick_size,
+            lot1_rr=cfg.lot1_rr,
         )
 
         # Rank #4: OBV Divergence Filter (closed bars only, DATA-006)
         obv_ok, obv_status = check_obv_divergence(exec_closed, direction=direction)
-
-        # Rank #5: Deterministic Price Action (DEC-05)
-        pa = evaluate_price_action(
-            exec_closed, direction=direction, manual_macro_tag=manual_macro_tag
-        )
 
         def _result(
             status: str, reason: str | None, confirmed: bool
@@ -383,7 +448,7 @@ class Sahil5ParamStrategy:
                 plus_di=pdi_v,
                 minus_di=mdi_v,
                 rsi_5=rsi_v,
-                atr_value=atr_val,
+                atr_value=effective_atr,
                 obv_status=obv_status if is_closed_bar else "PENDING_CLOSE",
                 price_action_tag=pa.tag,
                 fib_zone=pa.fib_zone,
@@ -392,6 +457,8 @@ class Sahil5ParamStrategy:
                 lot1_target=target_px,
                 bar_close_time_utc=bar_close_ts,
                 options_regime_alert=options_alert,
+                r2_trigger_tag=r2_tag,
+                r5_confluence_grade=r5_grade,
             )
 
         # Never trigger confirmed entries on PROVISIONAL forming bars (STRAT-002)
@@ -407,17 +474,17 @@ class Sahil5ParamStrategy:
             return _result(status, trend_reason, False)
         if not mom_ok:
             return _result("REJECTED", mom_reason, False)
-        if atr_val is None or entry_px is None or stop_px is None:
+        if effective_atr is None or entry_px is None or stop_px is None:
             return _result("REJECTED", "INSUFFICIENT_ATR_WARMUP", False)
         if not obv_ok:
             return _result("REJECTED", obv_status, False)
-        if not pa.triggered:
+        if cfg.require_r5_candle and not pa.triggered:
             return _result("PULLBACK_READY", pa.tag, False)
 
         return _result("SIGNAL_FIRED", None, True)
 
     def _check_trend(
-        self, trend_df: pd.DataFrame, *, direction: str
+        self, trend_df: pd.DataFrame, *, direction: str, cfg: SahilParams
     ) -> tuple[bool, str | None, float | None, float | None, float | None]:
         if len(trend_df) < 28:
             return False, "INSUFFICIENT_TREND_BARS", None, None, None
@@ -431,63 +498,98 @@ class Sahil5ParamStrategy:
 
         if adx_v < 20.0:
             return False, "ADX_BELOW_20_NO_TREND", adx_v, pdi_v, mdi_v
-        if adx_v <= self._adx_threshold:
+        if adx_v <= cfg.adx_min:
             return False, "ADX_WATCHLIST_20_25", adx_v, pdi_v, mdi_v
-        if adx_v > 75.0:
+        if adx_v > cfg.adx_max:
             return False, "ADX_ABOVE_75_EXHAUSTION", adx_v, pdi_v, mdi_v
 
-        if direction == "LONG" and pdi_v > mdi_v:
-            return True, None, adx_v, pdi_v, mdi_v
-        if direction == "SHORT" and mdi_v > pdi_v:
-            return True, None, adx_v, pdi_v, mdi_v
-
-        # Secondary Trend fallback via EMA(20)/EMA(50) alignment (STRAT-003)
-        if len(trend_df) >= 50:
-            e20 = float(ema(trend_df["close"], 20).iloc[-1])
-            e50 = float(ema(trend_df["close"], 50).iloc[-1])
-            close_px = float(trend_df["close"].iloc[-1])
-            if direction == "LONG" and close_px > e20 > e50:
+        if direction == "LONG":
+            if pdi_v > cfg.di_dom_min and mdi_v < cfg.di_opp_max:
                 return True, None, adx_v, pdi_v, mdi_v
-            if direction == "SHORT" and close_px < e20 < e50:
-                return True, None, adx_v, pdi_v, mdi_v
+            return False, "DI_DIRECTION_MISMATCH", adx_v, pdi_v, mdi_v
 
+        if mdi_v > cfg.di_dom_min and pdi_v < cfg.di_opp_max:
+            return True, None, adx_v, pdi_v, mdi_v
         return False, "DI_DIRECTION_MISMATCH", adx_v, pdi_v, mdi_v
 
     def _check_momentum(
-        self, mom_df: pd.DataFrame, *, style: StyleProfile, direction: str
-    ) -> tuple[bool, str | None, float | None]:
+        self,
+        mom_df: pd.DataFrame,
+        *,
+        style: StyleProfile,
+        direction: str,
+        cfg: SahilParams,
+        has_reversal_candle: bool = False,
+    ) -> tuple[bool, str | None, float | None, str]:
         if len(mom_df) < 10:
-            return False, "INSUFFICIENT_MOMENTUM_BARS", None
+            return False, "INSUFFICIENT_MOMENTUM_BARS", None, "NONE"
 
-        rsi_v = float(rsi(mom_df["close"], 5).iloc[-1])
+        rsi_series = rsi(mom_df["close"], cfg.rsi_period)
+        rsi_v = float(rsi_series.iloc[-1])
         stoch_v = float(stochastic_k(mom_df, 5).iloc[-1])
-        s_rsi_v = float(stoch_rsi(mom_df["close"], 5, 5).iloc[-1])
+        s_rsi_v = float(stoch_rsi(mom_df["close"], cfg.rsi_period, 5).iloc[-1])
 
         if np.isnan(rsi_v):
-            return False, "MOMENTUM_RSI_NAN", None
+            return False, "MOMENTUM_RSI_NAN", None, "NONE"
+
+        lookback = max(1, int(cfg.reclaim_lookback))
+        recent_window = rsi_series.iloc[max(0, len(rsi_series) - lookback - 1) :].dropna()
+        osc = cfg.momentum_oscillator.upper()
 
         if direction == "LONG":
-            if rsi_v > 70.0:
-                return False, "OVERBOUGHT_RSI_GT_70", rsi_v
-            if style == StyleProfile.SCALPING:
-                ok = s_rsi_v < 20.0 or stoch_v < 20.0
+            if rsi_v > cfg.rsi_overbought:
+                return False, "OVERBOUGHT_RSI_GT_70", rsi_v, "NONE"
+            direct_ok = False
+            if style == StyleProfile.SCALPING or osc == "STOCH_RSI":
+                direct_ok = s_rsi_v < 20.0 or stoch_v < 20.0
+            elif osc == "STOCH5":
+                direct_ok = stoch_v < 20.0
             elif style == StyleProfile.DAY_TRADING and len(mom_df) >= 20:
                 cci_v = float(cci(mom_df, 20).iloc[-1])
-                ok = cci_v < -100.0 or s_rsi_v < 20.0 or rsi_v < 30.0
+                direct_ok = cci_v < -100.0 or s_rsi_v < 20.0 or rsi_v <= cfg.rsi_oversold
             else:
-                ok = rsi_v < 30.0 or stoch_v < 20.0 or s_rsi_v < 20.0
-            return (True, None, rsi_v) if ok else (False, "NO_PULLBACK_EXHAUSTION", rsi_v)
+                direct_ok = rsi_v <= cfg.rsi_oversold
+            if direct_ok:
+                return True, None, rsi_v, "R2_DIRECT_OVERSOLD"
 
-        if rsi_v < 30.0:
-            return False, "OVERSOLD_RSI_LT_30", rsi_v
-        if style == StyleProfile.SCALPING:
-            ok = s_rsi_v > 80.0 or stoch_v > 80.0
+            if (
+                cfg.reclaim_enabled
+                and has_reversal_candle
+                and not recent_window.empty
+                and float(recent_window.min()) <= cfg.reclaim_min_rsi
+                and rsi_v <= cfg.reclaim_max_rsi
+            ):
+                return True, None, rsi_v, "R2_OVERSOLD_RECLAIM"
+
+            return False, "NO_PULLBACK_EXHAUSTION", rsi_v, "NONE"
+
+        if rsi_v < cfg.rsi_oversold:
+            return False, "OVERSOLD_RSI_LT_30", rsi_v, "NONE"
+        direct_ok = False
+        if style == StyleProfile.SCALPING or osc == "STOCH_RSI":
+            direct_ok = s_rsi_v > 80.0 or stoch_v > 80.0
+        elif osc == "STOCH5":
+            direct_ok = stoch_v > 80.0
         elif style == StyleProfile.DAY_TRADING and len(mom_df) >= 20:
             cci_v = float(cci(mom_df, 20).iloc[-1])
-            ok = cci_v > 100.0 or s_rsi_v > 80.0 or rsi_v > 70.0
+            direct_ok = cci_v > 100.0 or s_rsi_v > 80.0 or rsi_v >= cfg.rsi_overbought
         else:
-            ok = rsi_v > 70.0 or stoch_v > 80.0 or s_rsi_v > 80.0
-        return (True, None, rsi_v) if ok else (False, "NO_THROWBACK_EXHAUSTION", rsi_v)
+            direct_ok = rsi_v >= cfg.rsi_overbought
+        if direct_ok:
+            return True, None, rsi_v, "R2_DIRECT_OVERBOUGHT"
+
+        short_reclaim_hi = 100.0 - cfg.reclaim_min_rsi
+        short_reclaim_lo = 100.0 - cfg.reclaim_max_rsi
+        if (
+            cfg.reclaim_enabled
+            and has_reversal_candle
+            and not recent_window.empty
+            and float(recent_window.max()) >= short_reclaim_hi
+            and rsi_v >= short_reclaim_lo
+        ):
+            return True, None, rsi_v, "R2_OVERBOUGHT_RECLAIM"
+
+        return False, "NO_THROWBACK_EXHAUSTION", rsi_v, "NONE"
 
     @staticmethod
     def _compute_trade_levels(
@@ -496,6 +598,7 @@ class Sahil5ParamStrategy:
         atr_val: float | None,
         direction: str,
         tick_size: float,
+        lot1_rr: float = 1.5,
     ) -> tuple[float | None, float | None, float | None]:
         if exec_closed.empty or atr_val is None or atr_val <= 0:
             return None, None, None
@@ -517,7 +620,7 @@ class Sahil5ParamStrategy:
             if (entry - sl) < atr_val:
                 sl = round_to_tick(entry - atr_val, tick_size)
             risk_pts = entry - sl
-            fallback_target = entry + 1.5 * risk_pts
+            fallback_target = entry + lot1_rr * risk_pts
             raw_target = (
                 max(bb_upper, entry + risk_pts)
                 if np.isfinite(bb_upper) and bb_upper > entry
@@ -530,7 +633,7 @@ class Sahil5ParamStrategy:
         if (sl - entry) < atr_val:
             sl = round_to_tick(entry + atr_val, tick_size)
         risk_pts = sl - entry
-        fallback_target = entry - 1.5 * risk_pts
+        fallback_target = entry - lot1_rr * risk_pts
         raw_target = (
             min(bb_lower, entry - risk_pts)
             if np.isfinite(bb_lower) and bb_lower < entry

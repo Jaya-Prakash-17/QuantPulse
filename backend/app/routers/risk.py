@@ -9,10 +9,17 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from backend.app.core.config import settings
 from backend.app.models.database import AsyncSessionLocal
 from backend.app.models.tables import RiskAuditLog
 from backend.app.risk.circuit_breaker import RiskEngineService
-from backend.app.risk.matrix import RISK_MATRIX_13_TIERS
+from backend.app.risk.matrix import (
+    RISK_MATRIX_13_TIERS,
+    RiskCapitalMode,
+    compute_one_r,
+    resolve_risk_tier,
+)
+from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
 from backend.data.fno_lots import resolve_contract_lot_size
 
@@ -29,6 +36,7 @@ class SizePreviewRequest(BaseModel):
     lot_size: int | None = Field(default=None, ge=1)
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     open_positions_count: int = Field(default=0, ge=0)
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
 
 
 class CapaUnlockRequest(BaseModel):
@@ -44,6 +52,7 @@ async def get_risk_state(
     strategy_key: str = "sahil_5param",
     style_profile: str = "swing_core",
     total_capital: float = 1_000_000.0,
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
 ) -> dict[str, Any]:
     svc = RiskEngineService()
     snap = await svc.get_or_create_state(
@@ -51,6 +60,20 @@ async def get_risk_state(
         style_profile=style_profile,
         total_capital=total_capital,
     )
+    tier = resolve_risk_tier(
+        empirical_accuracy_pct=snap.system_accuracy_pct,
+        logged_losses_count=snap.logged_losses_count,
+        min_losses_to_unlock=settings.risk.min_losses_to_unlock,
+    )
+    effective_r = compute_one_r(
+        total_capital=total_capital,
+        tier=tier,
+        risk_capital_mode=risk_capital_mode,
+    )
+    state_dict = asdict(snap)
+    state_dict["total_capital"] = total_capital
+    state_dict["risk_mode"] = risk_capital_mode.value
+    state_dict["current_r_value"] = effective_r
     async with AsyncSessionLocal() as session:
         stmt = (
             select(RiskAuditLog)
@@ -64,7 +87,7 @@ async def get_risk_state(
         logs = list((await session.execute(stmt)).scalars().all())
 
     return {
-        "state": asdict(snap),
+        "state": state_dict,
         "matrix_13_tiers": [asdict(row) for row in RISK_MATRIX_13_TIERS],
         "audit_log": [
             {
@@ -89,26 +112,57 @@ async def preview_position_size(payload: SizePreviewRequest) -> dict[str, Any]:
         style_profile=payload.style_profile,
         total_capital=payload.total_capital,
     )
+    tier = resolve_risk_tier(
+        empirical_accuracy_pct=snap.system_accuracy_pct,
+        logged_losses_count=snap.logged_losses_count,
+        min_losses_to_unlock=settings.risk.min_losses_to_unlock,
+    )
+    dynamic_one_r = compute_one_r(
+        total_capital=payload.total_capital,
+        tier=tier,
+        risk_capital_mode=payload.risk_capital_mode,
+    )
     resolved_lot, lot_src, lot_meta = resolve_contract_lot_size(
         symbol=payload.symbol,
         segment=payload.segment,
         explicit_lot_size=payload.lot_size,
     )
+    margin_rate = resolve_symbol_margin_rate(
+        symbol=payload.symbol,
+        segment=payload.segment,
+    )
     sized = calculate_position_size(
         segment=payload.segment,
-        total_capital=snap.total_capital,
-        one_r_rupees=snap.current_r_value,
+        total_capital=payload.total_capital,
+        one_r_rupees=dynamic_one_r,
         size_multiplier=snap.size_multiplier,
         entry_price=payload.entry_price,
         stop_loss=payload.stop_loss,
         lot_size=resolved_lot,
+        max_futures_lots=settings.risk.max_futures_lots,
+        max_notional_pct=settings.risk.max_notional_pct,
         open_positions_count=payload.open_positions_count,
+        max_concurrent_positions=settings.risk.max_concurrent_positions,
         circuit_state=snap.circuit_state.value,
+        symbol=payload.symbol,
+        fno_margin_pct=margin_rate.fno_margin_pct,
+        cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
+        margin_source=margin_rate.source,
     )
     out = asdict(sized)
     out["lot_size"] = resolved_lot
     out["lot_size_source"] = lot_src
     out["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
+    out["risk_capital_mode"] = payload.risk_capital_mode.value
+    out["fno_span_pct"] = margin_rate.fno_span_pct
+    out["fno_elm_pct"] = margin_rate.fno_elm_pct
+    out["margin_trade_date"] = margin_rate.trade_date
+    out["circuit_state"] = snap.circuit_state.value
+    out["size_multiplier"] = snap.size_multiplier
+    out["tier_accuracy_pct"] = tier.accuracy_pct
+    out["tier_oas"] = tier.oas
+    out["tier_quit_at"] = tier.quit_at
+    out["max_lots_cap"] = settings.risk.max_futures_lots
     return out
 
 

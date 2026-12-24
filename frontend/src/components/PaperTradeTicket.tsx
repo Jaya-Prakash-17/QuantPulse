@@ -12,6 +12,7 @@ import type {
   OrderType,
   PaperTradeUpdateResponse,
   PositionSizePreviewResponse,
+  RiskCapitalMode,
   Segment,
   StyleProfile,
 } from "../types/api";
@@ -53,6 +54,8 @@ export function PaperTradeTicket({
   onDirectionChange,
   onTradeStaged,
 }: PaperTradeTicketProps) {
+  const [ticketSegment, setTicketSegment] = useState<Segment>(segment);
+  const [riskCapitalMode, setRiskCapitalMode] = useState<RiskCapitalMode>("CONSERVATIVE");
   const [orderType, setOrderType] = useState<OrderType>(
     direction === "SHORT" ? "SELL_STOP" : "BUY_STOP",
   );
@@ -79,6 +82,10 @@ export function PaperTradeTicket({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<PaperTradeUpdateResponse | null>(null);
 
+  useEffect(() => {
+    setTicketSegment(segment);
+  }, [segment]);
+
   // Sync ticket defaults when user selects a different screener row
   useEffect(() => {
     setOrderType(direction === "SHORT" ? "SELL_STOP" : "BUY_STOP");
@@ -95,7 +102,7 @@ export function PaperTradeTicket({
 
   // Sync official NSE F&O lot size when symbol or segment changes
   useEffect(() => {
-    if (segment !== "FNO" || !symbol) {
+    if (ticketSegment !== "FNO" || !symbol) {
       setLotSizeStr("1");
       setLotMeta(null);
       return;
@@ -120,7 +127,7 @@ export function PaperTradeTicket({
     return () => {
       cancelled = true;
     };
-  }, [api, symbol, segment, lotSize]);
+  }, [api, symbol, ticketSegment, lotSize]);
 
   const parsedEntry = Number.parseFloat(triggerPriceStr);
   const parsedSl = Number.parseFloat(stopLossStr);
@@ -151,12 +158,13 @@ export function PaperTradeTicket({
       .previewPositionSize({
         strategy_key: "sahil_5param",
         style_profile: styleProfile,
-        segment,
+        segment: ticketSegment,
         symbol: symbol || undefined,
         entry_price: parsedEntry,
         stop_loss: parsedSl,
-        lot_size: parsedLotSize,
+        lot_size: ticketSegment === "FNO" ? parsedLotSize : 1,
         total_capital: parsedCapital,
+        risk_capital_mode: riskCapitalMode,
       })
       .then((res) => {
         if (!cancelled) {
@@ -176,7 +184,17 @@ export function PaperTradeTicket({
     return () => {
       cancelled = true;
     };
-  }, [api, segment, symbol, styleProfile, parsedEntry, parsedSl, parsedLotSize, parsedCapital]);
+  }, [
+    api,
+    ticketSegment,
+    symbol,
+    styleProfile,
+    parsedEntry,
+    parsedSl,
+    parsedLotSize,
+    parsedCapital,
+    riskCapitalMode,
+  ]);
 
   const isQuitLocked = circuitState === "QUIT";
   const isProvisionalBlocked = barState === "PROVISIONAL" && isFeedStale;
@@ -199,7 +217,7 @@ export function PaperTradeTicket({
     try {
       const res = await api.stagePaperTrade({
         symbol,
-        segment,
+        segment: ticketSegment,
         strategy_key: "sahil_5param",
         style_profile: styleProfile,
         direction,
@@ -207,9 +225,10 @@ export function PaperTradeTicket({
         trigger_price: parsedEntry,
         initial_sl: parsedSl,
         lot1_target: Number.isFinite(parsedTarget) && parsedTarget > 0 ? parsedTarget : null,
-        lot_size: parsedLotSize,
+        lot_size: ticketSegment === "FNO" ? parsedLotSize : 1,
         tick_size: 0.05,
         total_capital: parsedCapital,
+        risk_capital_mode: riskCapitalMode,
       });
       setReceipt(res);
       onTradeStaged?.(res);
@@ -228,16 +247,39 @@ export function PaperTradeTicket({
       className="bento-card flex flex-col justify-between p-4"
     >
       <div>
-        <div className="flex items-center justify-between gap-2 border-b border-[#1F2937] pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] pb-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-100">Paper Trade Ticket</h2>
             <p className="text-[11px] text-slate-400">
-              {symbol || "Select symbol"} • {segment} • {styleProfile}
+              {symbol || "Select symbol"} • {ticketSegment} • {styleProfile}
             </p>
           </div>
-          <span className="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#F59E0B]">
-            PAPER MODE • SIMULATED FILLS
-          </span>
+          <div className="flex items-center gap-1.5">
+            <div
+              className="inline-flex rounded-md border border-[#1F2937] bg-[#0B0F17] p-0.5 text-[10px]"
+              role="group"
+              aria-label="Order Segment Toggle"
+            >
+              {(["CASH", "FNO"] as const).map((segOpt) => (
+                <button
+                  key={segOpt}
+                  type="button"
+                  data-testid={`ticket-seg-${segOpt}`}
+                  onClick={() => setTicketSegment(segOpt)}
+                  className={`rounded px-2 py-0.5 font-semibold transition ${
+                    ticketSegment === segOpt
+                      ? "bg-[#06B6D4]/20 text-[#06B6D4]"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {segOpt === "FNO" ? "F&O Margin" : "CASH CNC"}
+                </button>
+              ))}
+            </div>
+            <span className="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#F59E0B]">
+              PAPER MODE • SIMULATED FILLS
+            </span>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-3 space-y-3">
@@ -328,7 +370,7 @@ export function PaperTradeTicket({
             <div>
               <label htmlFor="ticket-lot-size" className="flex items-center justify-between text-[11px] font-medium text-slate-400">
                 <span>Contract Lot Size</span>
-                {segment === "FNO" && (
+                {ticketSegment === "FNO" ? (
                   <span className="tabular-mono text-[10px] text-[#06B6D4]">
                     {lotMeta?.effective_month ? `NSE ${lotMeta.effective_month}` : "F&O Lot"}
                     {(lotMeta?.next_lot_size ?? nextLotSize) &&
@@ -336,6 +378,8 @@ export function PaperTradeTicket({
                       ? ` → Next ${lotMeta?.next_lot_size ?? nextLotSize}`
                       : ""}
                   </span>
+                ) : (
+                  <span className="text-[10px] text-slate-500">1 share (CNC)</span>
                 )}
               </label>
               <input
@@ -343,9 +387,10 @@ export function PaperTradeTicket({
                 type="number"
                 min="1"
                 step="1"
-                value={lotSizeStr}
+                disabled={ticketSegment !== "FNO"}
+                value={ticketSegment === "FNO" ? lotSizeStr : "1"}
                 onChange={(e) => setLotSizeStr(e.target.value)}
-                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+                className="tabular-mono mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100 disabled:opacity-60"
               />
             </div>
             <div>
@@ -364,24 +409,79 @@ export function PaperTradeTicket({
             </div>
           </div>
 
-          {/* Risk Sizing Summary & 0-Lot Inline Rejection (UI-003) */}
+          <div>
+            <label
+              htmlFor="ticket-risk-mode"
+              className="flex items-center justify-between text-[11px] font-medium text-slate-400"
+            >
+              <span>DEC-02 1R Risk Budget Mode</span>
+              <span className="text-[10px] text-slate-500">
+                {ticketSegment === "FNO"
+                  ? "SPAN+ELM Margin vs 1R Stop Risk"
+                  : "100% Delivery Cash vs 1R Stop Risk"}
+              </span>
+            </label>
+            <select
+              id="ticket-risk-mode"
+              data-testid="ticket-risk-mode"
+              value={riskCapitalMode}
+              onChange={(e) => setRiskCapitalMode(e.target.value as RiskCapitalMode)}
+              className="mt-1 w-full rounded-md border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-100"
+            >
+              <option value="CONSERVATIVE">
+                Conservative OAS (0.19% @ 21% tier • Multi-decade survival default)
+              </option>
+              <option value="DEDICATED_RISK">
+                Dedicated Risk Capital (1.92% @ 21% tier • Capital / Quit)
+              </option>
+            </select>
+          </div>
+
+          {/* Risk Sizing Summary, NSE Margin Breakdown & Inline Diagnostics (UI-003) */}
           <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5 text-xs">
             {isSizing ? (
-              <p className="text-slate-400">Calculating 13-tier position size…</p>
+              <p className="text-slate-400">Calculating NSE margin &amp; 13-tier position size…</p>
             ) : sizePreview ? (
               sizePreview.approved ? (
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-slate-300">
                     <span>
                       Qty: <strong className="tabular-mono text-slate-100">{sizePreview.total_qty}</strong>{" "}
-                      ({sizePreview.lots_count} lots • L1 {sizePreview.lot1_qty} / L2 {sizePreview.lot2_qty})
+                      ({sizePreview.lots_count} {ticketSegment === "FNO" ? "lots" : "sh"} • L1{" "}
+                      {sizePreview.lot1_qty} / L2 {sizePreview.lot2_qty})
                     </span>
                     <span className="rounded bg-[#10B981]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#10B981]">
                       {sizePreview.split_mode}
                     </span>
                   </div>
-                  <div className="tabular-mono flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Effective 1R: {formatInr(sizePreview.effective_r_rupees, 0)}</span>
+                  <div
+                    className="tabular-mono flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300"
+                    data-testid="margin-breakdown-row"
+                  >
+                    <span>
+                      {ticketSegment === "FNO"
+                        ? `NSE Margin (${(sizePreview.margin_pct ?? 20).toFixed(2)}%${
+                            sizePreview.fno_span_pct !== undefined &&
+                            sizePreview.fno_elm_pct !== undefined
+                              ? ` = ${sizePreview.fno_span_pct}+${sizePreview.fno_elm_pct} SPAN+ELM`
+                              : ""
+                          }): `
+                        : `Cash Delivery (100% CNC): `}
+                      <strong className="text-[#06B6D4]">
+                        {formatInr(sizePreview.margin_required ?? sizePreview.notional_value, 0)}
+                      </strong>
+                    </span>
+                    {ticketSegment === "CASH" && (
+                      <span className="text-slate-400">
+                        SEBI VaR+ELM floor: {(sizePreview.cash_upfront_pct ?? 20).toFixed(2)}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="tabular-mono flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <span>
+                      1R Cap: {formatInr(sizePreview.effective_r_rupees, 0)} • SL Risk:{" "}
+                      {formatInr(sizePreview.sl_risk_rupees ?? sizePreview.effective_r_rupees, 0)}
+                    </span>
                     <span>Notional: {formatInr(sizePreview.notional_value, 0)}</span>
                   </div>
                   {sizePreview.warning && (
@@ -389,11 +489,61 @@ export function PaperTradeTicket({
                   )}
                 </div>
               ) : (
-                <div data-testid="zero-lot-rejection" className="text-red-300">
+                <div data-testid="zero-lot-rejection" className="space-y-1.5 text-red-300">
                   <p className="font-semibold text-[#EF4444]">
                     REJECT: {sizePreview.rejection_reason ?? "Insufficient Capital / 0-Lot"}
                   </p>
-                  {sizePreview.warning && <p className="mt-0.5 text-[11px]">{sizePreview.warning}</p>}
+                  {ticketSegment === "FNO" && sizePreview.one_lot_margin !== undefined && (
+                    <div
+                      className="tabular-mono grid grid-cols-1 gap-1 rounded border border-[#1F2937] bg-[#111827]/80 p-2 text-[11px] sm:grid-cols-2"
+                      data-testid="fno-margin-vs-risk"
+                    >
+                      <div>
+                        <span className="text-slate-400">
+                          1-Lot NSE Margin ({(sizePreview.margin_pct ?? 20).toFixed(2)}%):
+                        </span>{" "}
+                        <strong
+                          className={
+                            sizePreview.margin_affordable ? "text-[#10B981]" : "text-[#EF4444]"
+                          }
+                        >
+                          {formatInr(sizePreview.one_lot_margin, 0)}{" "}
+                          {sizePreview.margin_affordable ? "(OK)" : "(Exceeds Capital)"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">1-Lot SL Risk vs 1R:</span>{" "}
+                        <strong className="text-amber-300">
+                          {formatInr(sizePreview.one_lot_risk ?? 0, 0)} /{" "}
+                          {formatInr(sizePreview.effective_r_rupees, 0)}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+                  {sizePreview.warning && <p className="text-[11px] text-slate-300">{sizePreview.warning}</p>}
+                  {ticketSegment === "FNO" && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="switch-to-cash-1r-btn"
+                        onClick={() => setTicketSegment("CASH")}
+                        className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
+                      >
+                        Switch to CASH (Exact 1R Shares)
+                      </button>
+                      {riskCapitalMode === "CONSERVATIVE" &&
+                        sizePreview.rejection_reason === "OVERSIZED_FOR_ACCOUNT_CAPITAL" && (
+                          <button
+                            type="button"
+                            data-testid="switch-to-dedicated-risk-btn"
+                            onClick={() => setRiskCapitalMode("DEDICATED_RISK")}
+                            className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                          >
+                            Use Dedicated Risk (1.92%)
+                          </button>
+                        )}
+                    </div>
+                  )}
                 </div>
               )
             ) : previewError ? (

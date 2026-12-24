@@ -1,19 +1,48 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LineChart, Plus, RefreshCw, Search } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flexRender, type SortingState } from "@tanstack/react-table";
+import {
+  getCoreRowModel,
+  getSortedRowModel,
+  useLegacyTable,
+  type LegacyColumnDef,
+} from "@tanstack/react-table/legacy";
+import {
+  ArrowDownUp,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  LineChart,
+  Maximize2,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
+import { Group, Panel, Separator } from "react-resizable-panels";
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
-import { DEFAULT_SCAN_SYMBOLS, formatNum, getStyleMeta } from "../constants/styles";
+import {
+  DEFAULT_SCAN_SYMBOLS,
+  formatNum,
+  formatTriggerDateMeta,
+  getStyleMeta,
+} from "../constants/styles";
 import { useSafeShortcuts } from "../hooks/useSafeShortcuts";
+import { useQuantStore } from "../store/useQuantStore";
 import type {
-  ChartSeriesResponse,
+  ChartCandlePoint,
   CircuitState,
   Direction,
   Exchange,
   LiveTickItem,
+  RankAuditItem,
   ScreenerSignalRow,
   Segment,
   StyleProfile,
+  UniversePreset,
   WatchlistRecord,
 } from "../types/api";
 import { LightweightChartPanel } from "./LightweightChartPanel";
@@ -32,6 +61,22 @@ interface ScreenerDashboardProps {
   onOptionsAlertChange?: (alert: ScreenerSignalRow["options_regime_alert"]) => void;
 }
 
+const STRATEGY_LABELS: Record<string, string> = {
+  sahil_5param: "Sahil 5-Param MTF",
+  adx_3atr_swing: "ADX + 3xATR Swing",
+  mod_bb_pullback: "Mod BB (20, 1.0 SD)",
+  range_retest: "Range Breakout Retest",
+  ema_score_leader: "3-TF EMA Score (0-3)",
+};
+
+const UNIVERSE_LABELS: Record<UniversePreset, string> = {
+  ACTIVE_FNO: "NSE F&O Universe",
+  ALL_FNO: "All F&O + History",
+  NIFTY_50: "Nifty 50",
+  NIFTY_100: "Nifty 100",
+  CASH: "All Cash EQ",
+};
+
 function renderStatusBadge(status: string) {
   switch (status) {
     case "SIGNAL_FIRED":
@@ -42,29 +87,65 @@ function renderStatusBadge(status: string) {
       );
     case "PULLBACK_READY":
       return (
-        <span className="rounded bg-[#F59E0B]/20 px-2 py-0.5 text-[11px] font-bold text-[#F59E0B]">
+        <span className="rounded bg-[#06B6D4]/20 px-2 py-0.5 text-[11px] font-bold text-[#06B6D4]">
           PULLBACK READY
-        </span>
-      );
-    case "WATCHING":
-      return (
-        <span className="rounded bg-slate-700/60 px-2 py-0.5 text-[11px] font-semibold text-slate-200">
-          WATCHING
         </span>
       );
     case "PROVISIONAL_WAIT":
       return (
-        <span className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-0.5 text-[11px] font-semibold text-[#F59E0B]">
-          PROVISIONAL WAIT
+        <span className="rounded bg-[#F59E0B]/20 px-2 py-0.5 text-[11px] font-bold text-[#F59E0B]">
+          PROVISIONAL
+        </span>
+      );
+    case "REJECTED":
+      return (
+        <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400">
+          REJECTED
         </span>
       );
     default:
       return (
-        <span className="rounded bg-[#EF4444]/15 px-2 py-0.5 text-[11px] font-semibold text-[#EF4444]">
-          {status || "REJECT"}
+        <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+          {status}
         </span>
       );
   }
+}
+
+function buildFallbackRankAudit(row: ScreenerSignalRow): RankAuditItem[] {
+  if (row.rank_audit && row.rank_audit.length > 0) return row.rank_audit;
+  return [
+    {
+      rank: "R1",
+      label: "Trend",
+      passed: row.adx_14 !== null && row.adx_14 > 25,
+      detail: row.adx_14 !== null ? `ADX=${row.adx_14.toFixed(1)}` : "N/A",
+    },
+    {
+      rank: "R2",
+      label: "Momentum",
+      passed: row.rsi_5 !== null && (row.rsi_5 < 35 || row.rsi_5 > 65),
+      detail: row.rsi_5 !== null ? `RSI=${row.rsi_5.toFixed(1)}` : "N/A",
+    },
+    {
+      rank: "R3",
+      label: "ATR Levels",
+      passed: row.entry_price !== null && row.stop_loss !== null,
+      detail: row.atr_value !== null ? `ATR=${row.atr_value.toFixed(2)}` : "N/A",
+    },
+    {
+      rank: "R4",
+      label: "OBV",
+      passed: row.obv_status.startsWith("PASS"),
+      detail: row.obv_status,
+    },
+    {
+      rank: "R5",
+      label: "Price Action",
+      passed: row.status === "SIGNAL_FIRED",
+      detail: row.price_action_tag,
+    },
+  ];
 }
 
 export function ScreenerDashboard({
@@ -79,168 +160,254 @@ export function ScreenerDashboard({
   onInspectSymbol,
   onOptionsAlertChange,
 }: ScreenerDashboardProps) {
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const ticketDrawerRef = useRef<HTMLDivElement | null>(null);
+  const styleMeta = getStyleMeta(styleProfile);
+
+  const {
+    strategyKey,
+    setStrategyKey,
+    universePreset,
+    setUniversePreset,
+    universeSymbols,
+    setUniverseSymbols,
+    activeWatchlist,
+    setActiveWatchlist,
+    screenerSignals,
+    setScreenerSignals,
+    screenerSelectedSymbol,
+    setScreenerSelectedSymbol,
+    screenerSearch,
+    setScreenerSearch,
+    screenerRoutingFilter,
+    setScreenerRoutingFilter,
+    screenerScrollTop,
+    setScreenerScrollTop,
+    screenerSplitOpen,
+    setScreenerSplitOpen,
+    expandedAuditKey,
+    setExpandedAuditKey,
+    lastScanTimestamp,
+    chartFx,
+    setFxDrawerOpen,
+  } = useQuantStore();
 
   const [watchlists, setWatchlists] = useState<WatchlistRecord[]>([]);
-  const [selectedWatchlistId, setSelectedWatchlistId] = useState<string>("default");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [signals, setSignals] = useState<ScreenerSignalRow[]>([]);
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
-  const [isLoadingSignals, setIsLoadingSignals] = useState<boolean>(true);
+  const [isLoadingSignals, setIsLoadingSignals] = useState<boolean>(screenerSignals.length === 0);
   const [isScanning, setIsScanning] = useState<boolean>(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-
-  const [newWatchlistName, setNewWatchlistName] = useState("");
-  const [showCreateWatchlist, setShowCreateWatchlist] = useState(false);
-
-  const [ticketDirectionOverride, setTicketDirectionOverride] = useState<Direction | null>(null);
-  const [miniChartData, setMiniChartData] = useState<ChartSeriesResponse | null>(null);
-  const [isLoadingMiniChart, setIsLoadingMiniChart] = useState<boolean>(false);
   const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
   const [isSyncingEod, setIsSyncingEod] = useState<boolean>(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const [strategyKey, setStrategyKey] = useState<string>("sahil_5param");
-  const [routingFilter, setRoutingFilter] = useState<"ALL" | "FNO_AND_CASH" | "CASH_ONLY">("ALL");
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [showCreateWatchlist, setShowCreateWatchlist] = useState<boolean>(false);
+  const [newWatchlistName, setNewWatchlistName] = useState<string>("");
+  const [sorting, setSorting] = useState<SortingState>([]);
 
-  const styleMeta = getStyleMeta(styleProfile);
+  const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
+  const [miniLoading, setMiniLoading] = useState<boolean>(false);
+  const [ticketDirectionOverride, setTicketDirectionOverride] = useState<Direction | null>(null);
 
-  // Hydrate initial watchlists & recent signals
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const ticketDrawerRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedSourceValue = activeWatchlist || `universe:${universePreset}`;
+
+  // Load watchlists & initial signals only when no preserved scan exists in session store
   useEffect(() => {
     let cancelled = false;
-    setIsLoadingSignals(true);
-    Promise.all([api.fetchWatchlists(), api.fetchRecentSignals(100)])
-      .then(([wls, recent]) => {
-        if (cancelled) return;
-        setWatchlists(wls);
-        setSignals(recent);
-        const alertRow = recent.find((r) => Boolean(r.options_regime_alert));
-        onOptionsAlertChange?.(alertRow?.options_regime_alert ?? null);
+    api
+      .fetchWatchlists()
+      .then((list) => {
+        if (!cancelled) setWatchlists(list);
       })
-      .catch((err) => {
-        if (!cancelled) {
-          setScanError(err instanceof ApiError ? err.detail : "Failed to load screener state");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingSignals(false);
-      });
+      .catch(() => {});
+
+    if (screenerSignals.length === 0 && lastScanTimestamp === null) {
+      setIsLoadingSignals(true);
+      api
+        .fetchRecentSignals(100)
+        .then((rows) => {
+          if (!cancelled) {
+            setScreenerSignals(rows, rows.length > 0 ? new Date().toISOString() : null);
+            const optRow = rows.find((r) => r.options_regime_alert !== undefined);
+            if (optRow && onOptionsAlertChange) {
+              onOptionsAlertChange(optRow.options_regime_alert ?? null);
+            }
+          }
+        })
+        .catch(() => {
+          // Leave clean empty CTA on failure
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingSignals(false);
+        });
+    } else {
+      setIsLoadingSignals(false);
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [api, onOptionsAlertChange]);
+  }, [api, lastScanTimestamp, onOptionsAlertChange, screenerSignals.length, setScreenerSignals, styleProfile]);
+
+  // Restore exact scroll offset on mount when returning from full Chart Terminal
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (el && screenerScrollTop > 0) {
+      el.scrollTop = screenerScrollTop;
+    }
+  }, [screenerScrollTop]);
+
+  // Dynamically load active universe symbols (defaults to NSE F&O Universe)
+  useEffect(() => {
+    if (activeWatchlist) return;
+    let cancelled = false;
+    api
+      .fetchScreenerUniverse({
+        exchange,
+        segment: universePreset === "CASH" ? "CASH" : segment,
+        interval: "1D",
+        preset: universePreset,
+        limit: 500,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setUniverseSymbols(res.symbols);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setUniverseSymbols([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWatchlist, api, exchange, segment, setUniverseSymbols, universePreset]);
+
+  const activeScanSymbols = useMemo(() => {
+    if (activeWatchlist === "default") {
+      return DEFAULT_SCAN_SYMBOLS[segment];
+    }
+    if (activeWatchlist) {
+      const found = watchlists.find((w) => String(w.id) === activeWatchlist);
+      return found ? found.symbols : [];
+    }
+    return universeSymbols.length > 0 ? universeSymbols : DEFAULT_SCAN_SYMBOLS[segment];
+  }, [activeWatchlist, segment, universeSymbols, watchlists]);
 
   const filteredSignals = useMemo(() => {
-    const q = searchQuery.trim().toUpperCase();
-    return signals.filter((row) => {
-      if (q && !row.symbol.toUpperCase().includes(q)) {
-        return false;
+    const q = screenerSearch.trim().toUpperCase();
+    return screenerSignals.filter((row) => {
+      if (q && !row.symbol.toUpperCase().includes(q)) return false;
+      if (screenerRoutingFilter === "FNO_AND_CASH") {
+        return row.routing_bucket === "FNO_AND_CASH" || row.tf_score === 3;
       }
-      if (routingFilter === "FNO_AND_CASH" && row.tf_score < 3) {
-        return false;
+      if (screenerRoutingFilter === "CASH_ONLY") {
+        return (
+          row.routing_bucket === "CASH_ONLY" || (row.tf_score >= 1 && row.tf_score <= 2)
+        );
       }
-      if (routingFilter === "CASH_ONLY" && (row.tf_score < 1 || row.tf_score > 2)) {
-        return false;
+      if (screenerRoutingFilter === "SIGNALS_ONLY") {
+        return row.status === "SIGNAL_FIRED" || row.status === "PULLBACK_READY";
       }
       return true;
     });
-  }, [signals, searchQuery, routingFilter]);
+  }, [screenerRoutingFilter, screenerSearch, screenerSignals]);
 
-  const selectedRow: ScreenerSignalRow | null =
-    filteredSignals[Math.min(selectedIndex, Math.max(0, filteredSignals.length - 1))] ?? null;
+  const selectedIndex = useMemo(() => {
+    if (filteredSignals.length === 0) return 0;
+    const idx = filteredSignals.findIndex((r) => r.symbol === screenerSelectedSymbol);
+    return idx >= 0 ? idx : 0;
+  }, [filteredSignals, screenerSelectedSymbol]);
+
+  const selectedRow = filteredSignals[selectedIndex] ?? null;
 
   useEffect(() => {
     setTicketDirectionOverride(null);
   }, [selectedRow?.symbol, selectedRow?.direction]);
 
-  // Keep selected index within bounds
+  // Fetch split-pane chart data for selected row
   useEffect(() => {
-    if (selectedIndex >= filteredSignals.length && filteredSignals.length > 0) {
-      setSelectedIndex(0);
-    }
-  }, [filteredSignals.length, selectedIndex]);
-
-  // Load mini-chart preview for selected row
-  useEffect(() => {
-    if (!selectedRow) {
-      setMiniChartData(null);
-      setIsLoadingMiniChart(false);
-      return;
-    }
+    if (!screenerSplitOpen) return;
+    const targetSym = selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0];
+    if (!targetSym) return;
     let cancelled = false;
-    setIsLoadingMiniChart(true);
+    setMiniLoading(true);
     api
       .fetchChartSeries({
         exchange,
-        segment: selectedRow.segment ?? segment,
+        segment: selectedRow?.segment ?? segment,
         interval: styleMeta.execTf,
-        symbol: selectedRow.symbol,
+        symbol: targetSym,
         limit: 120,
+        emaFast: chartFx.emaFastPeriod,
+        emaSlow: chartFx.emaSlowPeriod,
+        smaPeriod: chartFx.smaPeriod,
+        bbPeriod: chartFx.bbPeriod,
+        bbStd: chartFx.bbStd,
+        rsiPeriod: chartFx.rsiPeriod,
+        adxPeriod: chartFx.adxPeriod,
       })
       .then((res) => {
-        if (!cancelled) setMiniChartData(res);
+        if (!cancelled) setMiniCandles(res.candles);
       })
       .catch(() => {
-        if (!cancelled) setMiniChartData(null);
+        if (!cancelled) setMiniCandles([]);
       })
       .finally(() => {
-        if (!cancelled) setIsLoadingMiniChart(false);
+        if (!cancelled) setMiniLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [api, exchange, segment, selectedRow, styleMeta.execTf]);
-
-  const activeScanSymbols = useMemo(() => {
-    if (selectedWatchlistId !== "default") {
-      const wl = watchlists.find((item) => String(item.id) === selectedWatchlistId);
-      if (wl) return wl.symbols;
-    }
-    return DEFAULT_SCAN_SYMBOLS[segment];
-  }, [segment, selectedWatchlistId, watchlists]);
+  }, [
+    api,
+    chartFx.adxPeriod,
+    chartFx.bbPeriod,
+    chartFx.bbStd,
+    chartFx.emaFastPeriod,
+    chartFx.emaSlowPeriod,
+    chartFx.rsiPeriod,
+    chartFx.smaPeriod,
+    exchange,
+    screenerSplitOpen,
+    segment,
+    selectedRow?.segment,
+    selectedRow?.symbol,
+    styleMeta.execTf,
+  ]);
 
   const handleRunScan = useCallback(async () => {
-    const cleanQuery = searchQuery.trim().toUpperCase();
+    const cleanQuery = screenerSearch.trim().toUpperCase();
+    const scanSymbols =
+      activeScanSymbols.length > 0
+        ? activeScanSymbols
+        : cleanQuery
+          ? [cleanQuery]
+          : DEFAULT_SCAN_SYMBOLS[segment];
+    if (scanSymbols.length === 0) return;
+
     setIsScanning(true);
     setScanError(null);
+    setSyncMessage(null);
     try {
-      let symbolsToScan: string[];
-      if (selectedWatchlistId === "universe:FNO" || selectedWatchlistId === "universe:CASH") {
-        const uSeg: Segment = selectedWatchlistId === "universe:FNO" ? "FNO" : "CASH";
-        const univ = await api.fetchScreenerUniverse({
-          exchange,
-          segment: uSeg,
-          interval: "1D",
-          limit: uSeg === "FNO" ? 350 : 200,
-        });
-        symbolsToScan = univ.symbols.length > 0 ? univ.symbols : DEFAULT_SCAN_SYMBOLS[segment];
-      } else {
-        symbolsToScan =
-          cleanQuery && !activeScanSymbols.includes(cleanQuery)
-            ? [cleanQuery]
-            : activeScanSymbols.length > 0
-              ? activeScanSymbols
-              : DEFAULT_SCAN_SYMBOLS[segment];
-      }
-
-      const res = await api.scanScreener({
-        symbols: symbolsToScan,
+      const scanSegment: Segment = universePreset === "CASH" && !activeWatchlist ? "CASH" : segment;
+      const result = await api.scanScreener({
+        symbols: scanSymbols,
         exchange,
-        segment:
-          selectedWatchlistId === "universe:FNO"
-            ? "FNO"
-            : selectedWatchlistId === "universe:CASH"
-              ? "CASH"
-              : segment,
+        segment: scanSegment,
         strategy_key: strategyKey,
         style_profile: styleProfile,
         directions: ["LONG", "SHORT"],
+        persist: true,
       });
-      setSignals(res.signals);
-      setSelectedIndex(0);
-      const alertRow = res.signals.find((r) => Boolean(r.options_regime_alert));
-      onOptionsAlertChange?.(alertRow?.options_regime_alert ?? null);
+      setScreenerSignals(result.signals, new Date().toISOString());
+      setExpandedAuditKey(null);
+      setSyncMessage(
+        `Scanned ${scanSymbols.length} ${scanSegment} symbol(s) with ${STRATEGY_LABELS[strategyKey] ?? strategyKey} -> ${result.count} rows.`,
+      );
+      const alertRow = result.signals.find((s) => s.options_regime_alert != null);
+      if (onOptionsAlertChange) {
+        onOptionsAlertChange(alertRow?.options_regime_alert ?? null);
+      }
     } catch (err) {
       setScanError(err instanceof ApiError ? err.detail : "Screener scan failed");
     } finally {
@@ -248,14 +415,17 @@ export function ScreenerDashboard({
     }
   }, [
     activeScanSymbols,
+    activeWatchlist,
     api,
     exchange,
     onOptionsAlertChange,
-    searchQuery,
+    screenerSearch,
     segment,
-    selectedWatchlistId,
+    setExpandedAuditKey,
+    setScreenerSignals,
     strategyKey,
     styleProfile,
+    universePreset,
   ]);
 
   const handleSyncBhavcopyEod = useCallback(async () => {
@@ -279,7 +449,7 @@ export function ScreenerDashboard({
   }, [api]);
 
   const handleSyncGrowwCandles = useCallback(async () => {
-    const cleanQuery = searchQuery.trim().toUpperCase();
+    const cleanQuery = screenerSearch.trim().toUpperCase();
     const targetSymbols =
       activeScanSymbols.length > 0
         ? activeScanSymbols.slice(0, 20)
@@ -295,14 +465,15 @@ export function ScreenerDashboard({
         exchange,
         segment,
       });
-      setSyncMessage(`Synced ${res.total_bars_saved} Groww candles (${res.broker_mode}).`);
+      const doneMsg = `Synced ${res.total_bars_saved} Groww candles (${res.broker_mode}).`;
       await handleRunScan();
+      setSyncMessage(doneMsg);
     } catch (err) {
       setScanError(err instanceof ApiError ? err.detail : "Groww candle sync failed");
     } finally {
       setIsSyncingCandles(false);
     }
-  }, [activeScanSymbols, api, exchange, handleRunScan, searchQuery, segment]);
+  }, [activeScanSymbols, api, exchange, handleRunScan, screenerSearch, segment]);
 
   async function handleCreateDefaultWatchlist() {
     const name = newWatchlistName.trim() || `NSE ${segment} Core`;
@@ -314,7 +485,7 @@ export function ScreenerDashboard({
       });
       const updated = await api.fetchWatchlists();
       setWatchlists(updated);
-      setSelectedWatchlistId(String(created.id));
+      setActiveWatchlist(String(created.id));
       setNewWatchlistName("");
       setShowCreateWatchlist(false);
     } catch (err) {
@@ -322,11 +493,19 @@ export function ScreenerDashboard({
     }
   }
 
+  const handleSelectIndex = useCallback(
+    (nextIdx: number) => {
+      const next = filteredSignals[nextIdx];
+      if (next) setScreenerSelectedSymbol(next.symbol);
+    },
+    [filteredSignals, setScreenerSelectedSymbol],
+  );
+
   useSafeShortcuts({
     enabled: true,
     rowCount: filteredSignals.length,
     selectedIndex,
-    onSelectIndex: setSelectedIndex,
+    onSelectIndex: handleSelectIndex,
     onSelectStyle,
     onToggleTicket: () => {
       ticketDrawerRef.current?.focus();
@@ -334,130 +513,404 @@ export function ScreenerDashboard({
     searchInputRef,
   });
 
-  const isEmptyWatchlist = selectedWatchlistId !== "default" && activeScanSymbols.length === 0;
+  const handleSourceChange = (val: string) => {
+    if (val.startsWith("universe:")) {
+      const nextPreset = val.replace("universe:", "") as UniversePreset;
+      setActiveWatchlist("");
+      setUniversePreset(nextPreset);
+    } else {
+      setActiveWatchlist(val);
+    }
+  };
 
-  return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-12" data-testid="screen-screener">
-      {/* Left 8-col Bento: Opportunity Screener Table */}
-      <section className="bento-card flex flex-col justify-between p-4 xl:col-span-8">
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1F2937] pb-3">
-            <div>
-              <h1 className="text-base font-semibold text-slate-100">Opportunity Screener</h1>
-              <p className="text-xs text-slate-400">
-                {styleMeta.label} ({styleMeta.trendTf} / {styleMeta.momentumTf} / {styleMeta.execTf}) •
-                Shortcuts: <span className="tabular-mono text-slate-300">J/K</span> select,{" "}
-                <span className="tabular-mono text-slate-300">1-5</span> style,{" "}
-                <span className="tabular-mono text-slate-300">/</span> search,{" "}
-                <span className="tabular-mono text-slate-300">T</span> ticket
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400"
-                  aria-hidden="true"
-                />
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  aria-label="Filter screener symbols"
-                  placeholder="Filter symbol… (/)"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-40 rounded-lg border border-[#1F2937] bg-[#0B0F17] py-1.5 pr-2.5 pl-8 text-xs text-slate-100 placeholder:text-slate-500"
-                />
+  const columns = useMemo<LegacyColumnDef<ScreenerSignalRow>[]>(
+    () => [
+      {
+        id: "symbol",
+        accessorKey: "symbol",
+        header: "Stock / Bias",
+        cell: ({ row }) => {
+          const item = row.original;
+          const rowKey = `${item.symbol}-${item.direction}`;
+          const isExpanded = expandedAuditKey === rowKey;
+          const audit = buildFallbackRankAudit(item);
+          const passedRanks = audit.filter((a) => a.passed).length;
+          return (
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-100">{item.symbol}</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    item.direction === "LONG"
+                      ? "bg-[#10B981]/20 text-[#10B981]"
+                      : "bg-[#EF4444]/20 text-[#EF4444]"
+                  }`}
+                >
+                  {item.direction}
+                </span>
+                {item.data_mode === "EOD_FALLBACK" && (
+                  <span
+                    title="Intraday candles unavailable; evaluated using 1D EOD bars"
+                    className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1 py-0.5 text-[9px] font-semibold text-cyan-300"
+                  >
+                    1D EOD
+                  </span>
+                )}
+                {item.corporate_action_warning && (
+                  <span
+                    title={item.corporate_action_warning.message}
+                    className="rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-300"
+                  >
+                    SPLIT CHECK
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedAuditKey(isExpanded ? null : rowKey);
+                  }}
+                  aria-label={`Toggle 5-Rank Audit for ${item.symbol}`}
+                  className="inline-flex items-center gap-0.5 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[10px] tabular-mono text-slate-300 hover:border-cyan-400"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="h-3 w-3 text-cyan-400" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 text-slate-400" />
+                  )}
+                  {passedRanks}/5
+                </button>
               </div>
-
-              <select
-                aria-label="Select watchlist"
-                value={selectedWatchlistId}
-                onChange={(e) => setSelectedWatchlistId(e.target.value)}
-                className="rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
-              >
-                <option value="default">
-                  NSE {segment} Core ({DEFAULT_SCAN_SYMBOLS[segment].length})
-                </option>
-                <option value="universe:FNO">Lake F&amp;O Universe (1D)</option>
-                <option value="universe:CASH">Lake Cash EQ Top 200 (1D)</option>
-                {watchlists.map((wl) => (
-                  <option key={wl.id} value={String(wl.id)}>
-                    {wl.name} ({wl.symbols.length})
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="Scanner strategy"
-                data-testid="scanner-strategy-select"
-                value={strategyKey}
-                onChange={(e) => setStrategyKey(e.target.value)}
-                className="rounded-lg border border-[#1F2937] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
-              >
-                <option value="sahil_5param">Sahil 5-Param MTF</option>
-                <option value="adx_3atr_swing">ADX + 3×ATR Swing</option>
-                <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
-                <option value="range_retest">Range Breakout Retest</option>
-                <option value="ema_score_leader">3-TF EMA Score (0–3)</option>
-              </select>
-
-              <button
-                type="button"
-                aria-label="Create watchlist"
-                onClick={() => setShowCreateWatchlist((prev) => !prev)}
-                className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-1.5 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSyncBhavcopyEod}
-                disabled={isSyncingEod}
-                data-testid="sync-bhavcopy-btn"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-60"
-              >
-                {isSyncingEod ? "Syncing EOD…" : "Sync EOD"}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSyncGrowwCandles}
-                disabled={isSyncingCandles}
-                data-testid="sync-candles-btn"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2937] bg-[#0B0F17] px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-500/40 disabled:opacity-60"
-              >
-                {isSyncingCandles ? "Syncing…" : "Sync Candles"}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRunScan}
-                disabled={isScanning}
-                data-testid="run-scan-btn"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#06B6D4] px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isScanning ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-                {isScanning ? "Scanning…" : "Scan MTF"}
-              </button>
+              <div className="text-[10px] text-slate-400">{item.price_action_tag}</div>
             </div>
+          );
+        },
+      },
+      {
+        id: "status",
+        accessorKey: "status",
+        header: "Signal",
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <div className="space-y-0.5">
+              {renderStatusBadge(item.status)}
+              {item.rejection_reason && (
+                <div className="text-[10px] text-slate-400">{item.rejection_reason}</div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: "trigger_date_ist",
+        accessorFn: (r) => r.trigger_date_ist ?? r.bar_close_time_utc ?? "",
+        header: "Trade Trigger Date",
+        cell: ({ row }) => {
+          const item = row.original;
+          const meta = formatTriggerDateMeta({
+            barCloseUtc: item.bar_close_time_utc,
+            triggerDateIst: item.trigger_date_ist,
+            triggerTimeIst: item.trigger_time_ist,
+            entryWindowLabel: item.entry_window_label,
+          });
+          if (!meta) return <span className="text-slate-500">—</span>;
+          return (
+            <div className="space-y-0.5 whitespace-nowrap" data-testid={`trigger-date-${item.symbol}`}>
+              <div className="tabular-mono font-semibold text-slate-100">
+                {meta.dateLabel}{" "}
+                <span className="text-[10px] font-normal text-slate-400">{meta.timeLabel}</span>
+              </div>
+              <div className="tabular-mono text-[10px] text-cyan-300">{meta.nextSessionLabel}</div>
+            </div>
+          );
+        },
+      },
+      {
+        id: "tf_score",
+        accessorKey: "tf_score",
+        header: "Score (M/W/D)",
+        cell: ({ row }) => (
+          <span className="tabular-mono rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 font-semibold text-slate-100">
+            {row.original.tf_score}/3
+          </span>
+        ),
+      },
+      {
+        id: "adx_14",
+        accessorFn: (r) => r.adx_14 ?? -1,
+        header: `ADX(14) [${styleMeta.trendTf}]`,
+        cell: ({ row }) => (
+          <span className="tabular-mono text-slate-200">{formatNum(row.original.adx_14, 1)}</span>
+        ),
+      },
+      {
+        id: "rsi_5",
+        accessorFn: (r) => r.rsi_5 ?? -1,
+        header: `RSI(5) [${styleMeta.momentumTf}]`,
+        cell: ({ row }) => (
+          <span className="tabular-mono text-slate-200">{formatNum(row.original.rsi_5, 1)}</span>
+        ),
+      },
+      {
+        id: "entry_price",
+        accessorFn: (r) => r.entry_price ?? 0,
+        header: `Entry [${styleMeta.execTf}]`,
+        cell: ({ row }) => (
+          <span className="tabular-mono font-semibold text-[#06B6D4]">
+            {formatNum(row.original.entry_price)}
+          </span>
+        ),
+      },
+      {
+        id: "stop_loss",
+        accessorFn: (r) => r.stop_loss ?? 0,
+        header: `SL [${styleMeta.execTf}]`,
+        cell: ({ row }) => (
+          <span className="tabular-mono text-[#EF4444]">{formatNum(row.original.stop_loss)}</span>
+        ),
+      },
+      {
+        id: "obv_status",
+        accessorKey: "obv_status",
+        header: `OBV [${styleMeta.execTf}]`,
+        cell: ({ row }) => {
+          const ok = row.original.obv_status.startsWith("PASS");
+          return (
+            <span
+              className={`text-[10px] font-semibold ${ok ? "text-[#10B981]" : "text-slate-400"}`}
+            >
+              {row.original.obv_status}
+            </span>
+          );
+        },
+      },
+      {
+        id: "actions",
+        enableSorting: false,
+        header: "",
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <button
+              type="button"
+              aria-label={`Inspect ${item.symbol} MTF chart`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectSymbol(item.symbol, item);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:border-cyan-500/50"
+            >
+              <LineChart className="h-3.5 w-3.5" aria-hidden="true" />
+              Inspect
+            </button>
+          );
+        },
+      },
+    ],
+    [expandedAuditKey, onInspectSymbol, setExpandedAuditKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf],
+  );
+
+  const table = useLegacyTable({
+    data: filteredSignals,
+    columns,
+    state: { sorting },
+    onSortingChange: setSorting,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+  });
+
+  const isEmptyWatchlist =
+    activeWatchlist !== "" && activeWatchlist !== "default" && activeScanSymbols.length === 0;
+  const activeStrategyLabel = STRATEGY_LABELS[strategyKey] ?? strategyKey;
+  const activeUniverseLabel = activeWatchlist
+    ? watchlists.find((w) => String(w.id) === activeWatchlist)?.name ?? "Custom Watchlist"
+    : UNIVERSE_LABELS[universePreset];
+
+  const screenerTablePane = (
+    <section className="bento-card flex h-full flex-col justify-between p-4">
+      <div className="flex flex-col min-h-0">
+        {/* Top Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E2430] pb-3">
+          <div>
+            <h1 className="text-base font-semibold text-slate-100">MTF F&amp;O Screener</h1>
+            <p className="text-[11px] text-slate-400">
+              <span className="tabular-mono text-slate-300">↑/↓</span> step chart,{" "}
+              <span className="tabular-mono text-slate-300">1-5</span> style,{" "}
+              <span className="tabular-mono text-slate-300">/</span> filter,{" "}
+              <span className="tabular-mono text-slate-300">T</span> ticket
+            </p>
           </div>
 
-          {syncMessage && (
-            <div role="status" className="mt-3 rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 px-3 py-2 text-xs text-emerald-100">
-              {syncMessage}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                ref={searchInputRef}
+                type="search"
+                aria-label="Filter screener symbols"
+                placeholder="Filter symbol… (/)"
+                value={screenerSearch}
+                onChange={(e) => setScreenerSearch(e.target.value)}
+                className="w-36 rounded-lg border border-[#2A3142] bg-[#0B0F17] py-1.5 pr-2.5 pl-8 text-xs text-slate-100 placeholder:text-slate-500"
+              />
             </div>
-          )}
 
-          {/* Routing filter tabs (STRAT-005) */}
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <select
+              aria-label="Select watchlist"
+              data-testid="universe-select"
+              value={selectedSourceValue}
+              onChange={(e) => handleSourceChange(e.target.value)}
+              className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="universe:ACTIVE_FNO">
+                NSE F&amp;O Universe (
+                {universePreset === "ACTIVE_FNO" && universeSymbols.length > 0
+                  ? universeSymbols.length
+                  : "Active F&O"}
+                )
+              </option>
+              <option value="universe:NIFTY_50">Nifty 50 (F&amp;O)</option>
+              <option value="universe:NIFTY_100">Nifty 100 (F&amp;O)</option>
+              <option value="universe:ALL_FNO">All F&amp;O + History</option>
+              <option value="universe:CASH">All Cash EQ</option>
+              <option value="default">
+                Core {segment} Seed ({DEFAULT_SCAN_SYMBOLS[segment].length})
+              </option>
+              {watchlists.map((wl) => (
+                <option key={wl.id} value={String(wl.id)}>
+                  {wl.name} ({wl.symbols.length})
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Scanner strategy"
+              data-testid="scanner-strategy-select"
+              value={strategyKey}
+              onChange={(e) => setStrategyKey(e.target.value)}
+              className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="sahil_5param">Sahil 5-Param MTF</option>
+              <option value="adx_3atr_swing">ADX + 3×ATR Swing</option>
+              <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
+              <option value="range_retest">Range Breakout Retest</option>
+              <option value="ema_score_leader">3-TF EMA Score (0–3)</option>
+            </select>
+
+            <button
+              type="button"
+              aria-label="Create watchlist"
+              onClick={() => setShowCreateWatchlist((prev) => !prev)}
+              className="rounded-lg border border-[#2A3142] bg-[#0B0F17] p-1.5 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSyncBhavcopyEod}
+              disabled={isSyncingEod}
+              data-testid="sync-bhavcopy-btn"
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-60"
+            >
+              {isSyncingEod ? "Syncing EOD…" : "Sync EOD"}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSyncGrowwCandles}
+              disabled={isSyncingCandles}
+              data-testid="sync-candles-btn"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-500/40 disabled:opacity-60"
+            >
+              {isSyncingCandles ? "Syncing…" : "Sync Candles"}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRunScan}
+              disabled={isScanning}
+              data-testid="run-scan-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#06B6D4] px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isScanning ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              {isScanning ? "Scanning…" : "Scan MTF"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScreenerSplitOpen(!screenerSplitOpen)}
+              aria-label={screenerSplitOpen ? "Collapse split chart" : "Expand split chart"}
+              title="Toggle Split-Pane Chart Inspector"
+              className="rounded-lg border border-[#2A3142] bg-[#0B0F17] p-1.5 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300"
+            >
+              {screenerSplitOpen ? (
+                <PanelRightClose className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Unmistakable Active Scan Context Strip (Pillar 2 #2) */}
+        <div
+          data-testid="active-scan-context-strip"
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2A3142] bg-[#0B0F17] px-3 py-1.5 text-[11px] text-slate-300"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              Strategy: <strong className="text-cyan-300">{activeStrategyLabel}</strong>
+            </span>
+            <span className="text-slate-600">•</span>
+            <span>
+              Mode: <strong className="text-white">{styleMeta.label}</strong>
+            </span>
+            <span className="text-slate-600">•</span>
+            <span className="tabular-mono">
+              Trend: <strong className="text-emerald-300">{styleMeta.trendTf}</strong> → Momentum:{" "}
+              <strong className="text-amber-300">{styleMeta.momentumTf}</strong> → Execution:{" "}
+              <strong className="text-cyan-300">{styleMeta.execTf}</strong>
+            </span>
+            <span className="text-slate-600">•</span>
+            <span className="tabular-mono">
+              Universe:{" "}
+              <strong className="text-white">
+                {activeUniverseLabel} ({activeScanSymbols.length})
+              </strong>
+            </span>
+          </div>
+          <span className="tabular-mono text-[10px] text-slate-400">
+            Feed:{" "}
+            <strong className={isFeedStale ? "text-amber-300" : "text-emerald-300"}>
+              {isFeedStale ? "Parquet Cache / Free EOD" : "Live Groww"}
+            </strong>
+          </span>
+        </div>
+
+        {syncMessage && (
+          <div
+            role="status"
+            className="mt-2.5 rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 px-3 py-1.5 text-xs text-emerald-100"
+          >
+            {syncMessage}
+          </div>
+        )}
+
+        {/* Routing filter tabs */}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ["ALL", "All Ranked"],
+                ["ALL", `All Ranked (${screenerSignals.length})`],
+                ["SIGNALS_ONLY", "Signals Only"],
                 ["FNO_AND_CASH", "F&O + Cash (Score 3)"],
                 ["CASH_ONLY", "Cash Only (Score 1–2)"],
               ] as const
@@ -465,9 +918,9 @@ export function ScreenerDashboard({
               <button
                 key={key}
                 type="button"
-                onClick={() => setRoutingFilter(key)}
+                onClick={() => setScreenerRoutingFilter(key)}
                 className={`rounded px-2 py-0.5 font-semibold transition ${
-                  routingFilter === key
+                  screenerRoutingFilter === key
                     ? "bg-[#06B6D4]/20 text-[#06B6D4] ring-1 ring-[#06B6D4]/40"
                     : "bg-[#0B0F17] text-slate-400 hover:text-slate-200"
                 }`}
@@ -476,281 +929,308 @@ export function ScreenerDashboard({
               </button>
             ))}
           </div>
-
-          {showCreateWatchlist && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5">
-              <input
-                type="text"
-                aria-label="New watchlist name"
-                placeholder={`New ${segment} Watchlist Name`}
-                value={newWatchlistName}
-                onChange={(e) => setNewWatchlistName(e.target.value)}
-                className="rounded border border-[#1F2937] bg-[#111827] px-2.5 py-1 text-xs text-slate-100"
-              />
-              <button
-                type="button"
-                onClick={handleCreateDefaultWatchlist}
-                className="rounded bg-[#10B981] px-3 py-1 text-xs font-bold text-slate-950"
-              >
-                Save Seeded Watchlist
-              </button>
-            </div>
-          )}
-
-          {scanError && (
-            <div role="alert" className="mt-3 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
-              {scanError}
-            </div>
-          )}
-
-          {/* Loading Skeletons (UI-003 #4) */}
-          {isLoadingSignals || isScanning ? (
-            <div className="mt-4 space-y-2" aria-busy="true" data-testid="screener-skeleton">
-              {Array.from({ length: 5 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="h-10 animate-pulse rounded-md border border-[#1F2937] bg-[#0B0F17]"
-                />
-              ))}
-            </div>
-          ) : isEmptyWatchlist || filteredSignals.length === 0 ? (
-            /* Empty Watchlist / Zero Signals CTA (UI-003 #4) */
-            <div
-              data-testid="empty-screener-cta"
-              className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-[#1F2937] bg-[#0B0F17] p-8 text-center"
-            >
-              <p className="text-sm font-semibold text-slate-100">
-                {isEmptyWatchlist
-                  ? "This watchlist has no symbols configured."
-                  : "No Sahil 5-Parameter screener rows loaded yet."}
-              </p>
-              <p className="mt-1 max-w-md text-xs text-slate-400">
-                Scan the Parquet candle store with Sahil 5-Param MTF ({styleMeta.label}) or save the
-                default NSE universe watchlist to begin inspecting LONG & SHORT setups.
-              </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleRunScan}
-                  className="rounded-lg bg-[#10B981] px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-                >
-                  Run Sahil 5-Param Scan
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSyncGrowwCandles}
-                  disabled={isSyncingCandles}
-                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60"
-                >
-                  {isSyncingCandles ? "Syncing Groww Candles…" : "Sync Groww Candles"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCreateDefaultWatchlist}
-                  className="rounded-lg border border-[#1F2937] bg-[#111827] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-cyan-500/40"
-                >
-                  Create Default Watchlist
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#1F2937] text-[11px] uppercase tracking-wider text-slate-400">
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      Symbol
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      Dir
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      3-TF
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      ADX(14)
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      RSI(5)
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      OBV Filter
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      Signal Status
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      Entry / SL
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      Live LTP
-                    </th>
-                    <th scope="col" className="py-2 text-right font-medium">
-                      Chart
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1F2937]/70">
-                  {filteredSignals.map((row, idx) => {
-                    const isSelected = idx === selectedIndex;
-                    const liveTick = latestTicks[row.symbol];
-                    return (
-                      <tr
-                        key={`${row.symbol}-${row.direction}-${idx}`}
-                        onClick={() => setSelectedIndex(idx)}
-                        className={`cursor-pointer transition ${
-                          isSelected
-                            ? "bg-[#06B6D4]/12 ring-1 ring-inset ring-[#06B6D4]/40"
-                            : "hover:bg-slate-800/40"
-                        }`}
-                      >
-                        <td className="py-2.5 pr-3 font-semibold text-slate-100">
-                          <div className="flex items-center gap-1.5">
-                            <span>{row.symbol}</span>
-                            {row.corporate_action_warning && (
-                              <span
-                                title={row.corporate_action_warning.message}
-                                className="rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-300"
-                              >
-                                SPLIT?
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] font-normal text-slate-400">
-                            {row.segment} • {row.bar_state}
-                            {row.data_mode === "EOD_FALLBACK" ? " • EOD" : ""}
-                            {row.segment === "FNO" && row.lot_size && row.lot_size > 1
-                              ? ` • Lot ${row.lot_size}`
-                              : ""}
-                            {row.segment === "FNO" &&
-                            row.next_lot_size &&
-                            row.lot_size &&
-                            row.next_lot_size !== row.lot_size
-                              ? ` (Next ${row.next_lot_size})`
-                              : ""}
-                          </div>
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                              row.direction === "SHORT"
-                                ? "bg-[#EF4444]/15 text-[#EF4444]"
-                                : "bg-[#10B981]/15 text-[#10B981]"
-                            }`}
-                          >
-                            {row.direction}
-                          </span>
-                        </td>
-                        <td className="tabular-mono py-2.5 pr-3 font-semibold text-[#10B981]">
-                          {row.tf_score}/3
-                        </td>
-                        <td className="tabular-mono py-2.5 pr-3 text-slate-200">
-                          {formatNum(row.adx_14, 1)}
-                        </td>
-                        <td className="tabular-mono py-2.5 pr-3 text-slate-200">
-                          {formatNum(row.rsi_5, 1)}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              row.obv_status.includes("PASS")
-                                ? "text-[#10B981]"
-                                : row.obv_status.includes("PENDING")
-                                  ? "text-[#F59E0B]"
-                                  : "text-slate-300"
-                            }`}
-                          >
-                            {row.obv_status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 pr-3">{renderStatusBadge(row.status)}</td>
-                        <td className="tabular-mono py-2.5 pr-3 text-slate-200">
-                          <div>{formatNum(row.entry_price)}</div>
-                          <div className="text-[10px] text-slate-400">
-                            SL {formatNum(row.stop_loss)}
-                          </div>
-                        </td>
-                        <td className="tabular-mono py-2.5 pr-3 text-cyan-300">
-                          {liveTick ? formatNum(liveTick.ltp) : "—"}
-                        </td>
-                        <td className="py-2.5 text-right">
-                          <button
-                            type="button"
-                            aria-label={`Inspect ${row.symbol} MTF chart`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onInspectSymbol(row.symbol, row);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#1F2937] bg-[#0B0F17] px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:border-cyan-500/50"
-                          >
-                            <LineChart className="h-3.5 w-3.5" aria-hidden="true" />
-                            Inspect
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+          {filteredSignals.length > 0 && (
+            <span className="tabular-mono text-[10px] text-slate-400">
+              Showing {filteredSignals.length} row(s) • Click column headers to sort
+            </span>
           )}
         </div>
-      </section>
 
-      {/* Right 4-col Bento: Mini Chart Preview + Paper Trade Ticket */}
-      <aside className="flex flex-col gap-4 xl:col-span-4">
-        <div className="bento-card p-3">
-          <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-100">
-              {selectedRow ? `${selectedRow.symbol} • ${styleMeta.execTf}` : "Mini Chart Preview"}
-            </span>
+        {showCreateWatchlist && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-[#1E2430] bg-[#0B0F17] p-2.5">
+            <input
+              type="text"
+              aria-label="New watchlist name"
+              placeholder={`New ${segment} Watchlist Name`}
+              value={newWatchlistName}
+              onChange={(e) => setNewWatchlistName(e.target.value)}
+              className="rounded border border-[#2A3142] bg-[#111827] px-2.5 py-1 text-xs text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={handleCreateDefaultWatchlist}
+              className="rounded bg-[#10B981] px-3 py-1 text-xs font-bold text-slate-950"
+            >
+              Save Seeded Watchlist
+            </button>
+          </div>
+        )}
+
+        {scanError && (
+          <div
+            role="alert"
+            className="mt-2.5 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+          >
+            {scanError}
+          </div>
+        )}
+
+        {/* Loading / Empty / TanStack Table */}
+        {isLoadingSignals || isScanning ? (
+          <div className="mt-4 space-y-2" aria-busy="true" data-testid="screener-skeleton">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-10 animate-pulse rounded-md border border-[#1E2430] bg-[#0B0F17]"
+              />
+            ))}
+          </div>
+        ) : isEmptyWatchlist || filteredSignals.length === 0 ? (
+          <div
+            data-testid="empty-screener-cta"
+            className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-[#2A3142] bg-[#0B0F17] p-8 text-center"
+          >
+            <p className="text-sm font-semibold text-slate-100">
+              {isEmptyWatchlist
+                ? "This watchlist has no symbols configured."
+                : "No screener scan rows loaded yet."}
+            </p>
+            <p className="mt-1 max-w-md text-xs text-slate-400">
+              Scan {activeUniverseLabel} ({activeScanSymbols.length} symbols) with{" "}
+              {activeStrategyLabel} ({styleMeta.label}) to shortlist LONG &amp; SHORT setups.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleRunScan}
+                className="rounded-lg bg-[#10B981] px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+              >
+                Run {activeStrategyLabel} Scan
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreateWatchlist(true)}
+                className="rounded-lg border border-[#2A3142] px-4 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/40"
+              >
+                Create Custom Watchlist
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            ref={tableScrollRef}
+            onScroll={(e) => setScreenerScrollTop(e.currentTarget.scrollTop)}
+            className="mt-3 max-h-[620px] overflow-auto rounded-lg border border-[#1E2430]"
+          >
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-[#0B0F17]">
+                {table.getHeaderGroups().map((headerGroup) => (
+                  <tr
+                    key={headerGroup.id}
+                    className="border-b border-[#1E2430] text-[11px] font-semibold uppercase tracking-wide text-slate-400"
+                  >
+                    {headerGroup.headers.map((header) => {
+                      const canSort = header.column.getCanSort();
+                      return (
+                        <th
+                          key={header.id}
+                          scope="col"
+                          className="px-2.5 py-2 whitespace-nowrap select-none"
+                        >
+                          {header.isPlaceholder ? null : canSort ? (
+                            <button
+                              type="button"
+                              onClick={header.column.getToggleSortingHandler()}
+                              className="inline-flex items-center gap-1 hover:text-slate-200"
+                            >
+                              {flexRender(header.column.columnDef.header, header.getContext())}
+                              <ArrowDownUp className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            flexRender(header.column.columnDef.header, header.getContext())
+                          )}
+                        </th>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </thead>
+              <tbody className="divide-y divide-[#1E2430]/80">
+                {table.getRowModel().rows.map((row) => {
+                  const item = row.original;
+                  const rowKey = `${item.symbol}-${item.direction}`;
+                  const isSelected = selectedRow?.symbol === item.symbol && selectedRow?.direction === item.direction;
+                  const isExpanded = expandedAuditKey === rowKey;
+                  const audit = buildFallbackRankAudit(item);
+                  return (
+                    <Fragment key={rowKey}>
+                      <tr
+                        onClick={() => setScreenerSelectedSymbol(item.symbol)}
+                        data-selected={isSelected ? "true" : "false"}
+                        className={`cursor-pointer transition ${
+                          isSelected
+                            ? "bg-[#161F30] ring-1 ring-inset ring-[#06B6D4]/40"
+                            : "hover:bg-[#0B0F17]/80"
+                        }`}
+                      >
+                        {row.getVisibleCells().map((cell) => (
+                          <td key={cell.id} className="px-2.5 py-2 align-middle">
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          </td>
+                        ))}
+                      </tr>
+                      {isExpanded && (
+                        <tr data-testid={`rank-audit-row-${item.symbol}-${item.direction}`}>
+                          <td colSpan={columns.length} className="bg-[#0B0F17] px-3 py-2.5">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+                              {audit.map((r) => (
+                                <div
+                                  key={r.rank}
+                                  className={`rounded border px-2 py-1.5 text-[11px] ${
+                                    r.passed
+                                      ? "border-[#10B981]/40 bg-[#10B981]/10"
+                                      : "border-[#2A3142] bg-[#111827]"
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between font-semibold">
+                                    <span className="text-slate-200">
+                                      {r.rank} {r.label}
+                                    </span>
+                                    <span className={r.passed ? "text-[#10B981]" : "text-rose-400"}>
+                                      {r.passed ? "✓" : "✗"}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 truncate tabular-mono text-[10px] text-slate-400">
+                                    {r.detail}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
+  const splitTriggerMeta = selectedRow
+    ? formatTriggerDateMeta({
+        barCloseUtc: selectedRow.bar_close_time_utc,
+        triggerDateIst: selectedRow.trigger_date_ist,
+        triggerTimeIst: selectedRow.trigger_time_ist,
+        entryWindowLabel: selectedRow.entry_window_label,
+      })
+    : formatTriggerDateMeta({
+        epochSec: miniCandles[miniCandles.length - 1]?.time ?? null,
+        barCloseUtc: miniCandles[miniCandles.length - 1]?.bar_close_time_utc ?? null,
+        triggerDateIst: miniCandles[miniCandles.length - 1]?.trigger_date_ist ?? null,
+        triggerTimeIst: miniCandles[miniCandles.length - 1]?.trigger_time_ist ?? null,
+      });
+
+  const splitChartPane = (
+    <aside className="flex h-full flex-col gap-3">
+      <div className="bento-card p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs font-semibold text-slate-100">
+              {selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]} •{" "}
+              <span className="tabular-mono text-cyan-300">{styleMeta.execTf}</span> Split Inspector
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              LTP{" "}
+              <span className="tabular-mono text-slate-100">
+                {latestTicks[selectedRow?.symbol ?? ""]
+                  ? formatNum(latestTicks[selectedRow?.symbol ?? ""].ltp)
+                  : formatNum(miniCandles[miniCandles.length - 1]?.close ?? null)}
+              </span>
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFxDrawerOpen(true)}
+              aria-label="Open fx indicators drawer"
+              className="inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] text-cyan-300 hover:border-cyan-400"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              fx
+            </button>
             {selectedRow && (
               <button
                 type="button"
                 onClick={() => onInspectSymbol(selectedRow.symbol, selectedRow)}
-                className="text-[11px] font-semibold text-[#06B6D4] hover:underline"
+                className="inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-400"
               >
-                Open Full 3-Pane →
+                <Maximize2 className="h-3 w-3" />
+                Full Chart
               </button>
             )}
           </div>
-          <LightweightChartPanel
-            candles={miniChartData?.candles ?? []}
-            multiPane={false}
-            height={230}
-            obvState={miniChartData?.obv_state ?? "CLOSED"}
-            isLoading={isLoadingMiniChart}
-            levels={
-              selectedRow
-                ? {
-                    direction: selectedRow.direction,
-                    entryPrice: selectedRow.entry_price,
-                    stopLoss: selectedRow.stop_loss,
-                    lot1Target: selectedRow.lot1_target,
-                  }
-                : undefined
-            }
-          />
         </div>
-
-        <PaperTradeTicket
-          api={api}
-          symbol={selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]}
-          segment={selectedRow?.segment ?? segment}
-          styleProfile={styleProfile}
-          direction={ticketDirectionOverride ?? selectedRow?.direction ?? "LONG"}
-          entryPrice={selectedRow?.entry_price ?? null}
-          stopLoss={selectedRow?.stop_loss ?? null}
-          lot1Target={selectedRow?.lot1_target ?? null}
-          lotSize={selectedRow?.lot_size ?? null}
-          nextLotSize={selectedRow?.next_lot_size ?? null}
-          barState={selectedRow?.bar_state ?? "CONFIRMED"}
-          isFeedStale={isFeedStale}
-          circuitState={circuitState}
-          drawerRef={ticketDrawerRef}
-          onDirectionChange={setTicketDirectionOverride}
+        {splitTriggerMeta && (
+          <div
+            data-testid="split-chart-trigger-date"
+            className="mb-2 flex flex-wrap items-center justify-between gap-1.5 rounded border border-[#1E2430] bg-[#0B0F17] px-2.5 py-1 text-[11px]"
+          >
+            <span className="inline-flex items-center gap-1.5 text-slate-300">
+              <Calendar className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+              Trigger Date:{" "}
+              <strong className="tabular-mono text-white">
+                {splitTriggerMeta.dateLabel} ({splitTriggerMeta.timeLabel})
+              </strong>
+            </span>
+            <span className="tabular-mono font-medium text-emerald-300">
+              {splitTriggerMeta.nextSessionLabel}
+            </span>
+          </div>
+        )}
+        <LightweightChartPanel
+          candles={miniCandles}
+          multiPane={false}
+          height={250}
+          isLoading={miniLoading}
+          fxConfig={chartFx}
+          levels={{
+            direction: selectedRow?.direction ?? "LONG",
+            entryPrice: selectedRow?.entry_price ?? null,
+            stopLoss: selectedRow?.stop_loss ?? null,
+            lot1Target: selectedRow?.lot1_target ?? null,
+          }}
         />
-      </aside>
+      </div>
+
+      <PaperTradeTicket
+        api={api}
+        symbol={selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]}
+        segment={selectedRow?.segment ?? segment}
+        styleProfile={styleProfile}
+        direction={ticketDirectionOverride ?? selectedRow?.direction ?? "LONG"}
+        entryPrice={selectedRow?.entry_price ?? null}
+        stopLoss={selectedRow?.stop_loss ?? null}
+        lot1Target={selectedRow?.lot1_target ?? null}
+        lotSize={selectedRow?.lot_size ?? null}
+        nextLotSize={selectedRow?.next_lot_size ?? null}
+        barState={selectedRow?.bar_state ?? "CONFIRMED"}
+        isFeedStale={isFeedStale}
+        circuitState={circuitState}
+        drawerRef={ticketDrawerRef}
+        onDirectionChange={setTicketDirectionOverride}
+      />
+    </aside>
+  );
+
+  return (
+    <div data-testid="screen-screener">
+      {screenerSplitOpen ? (
+        <Group orientation="horizontal" className="min-h-[680px]">
+          <Panel defaultSize="64%" minSize="40%" className="pr-2">
+            {screenerTablePane}
+          </Panel>
+          <Separator className="w-1.5 rounded bg-[#1E2430] transition-colors hover:bg-cyan-500/60" />
+          <Panel defaultSize="36%" minSize="25%" className="pl-2">
+            {splitChartPane}
+          </Panel>
+        </Group>
+      ) : (
+        <div className="space-y-4">{screenerTablePane}</div>
+      )}
     </div>
   );
 }

@@ -25,7 +25,7 @@ from backend.app.core.security import (
     build_loopback_allowlists,
 )
 from backend.app.models.database import ensure_database_schema
-from backend.app.routers import backtest, paper, risk, screener, system, ws
+from backend.app.routers import backtest, catalog, paper, risk, screener, system, ws
 from backend.app.services.runtime_state import AppRuntimeState
 
 
@@ -90,6 +90,7 @@ def create_app(
     )
 
     app.include_router(system.router)
+    app.include_router(catalog.router)
     app.include_router(screener.router)
     app.include_router(risk.router)
     app.include_router(backtest.router)
