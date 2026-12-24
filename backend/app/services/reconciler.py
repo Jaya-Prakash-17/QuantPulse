@@ -124,6 +124,10 @@ class ActiveChartQuotePoller:
         self._active_target: tuple[str, str, str, str] | None = None
         self._task: asyncio.Task[None] | None = None
 
+    def set_adapter(self, adapter: BaseBrokerAdapter) -> None:
+        """Swap active broker adapter in place for late credential activation (AUDIT2-05)."""
+        self._adapter = adapter
+
     def set_enabled(self, enabled: bool) -> None:
         """Toggle mid-candle quote polling via Settings (DEC-07)."""
         self.enabled = enabled

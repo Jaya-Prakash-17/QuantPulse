@@ -86,6 +86,7 @@ async def list_paper_trades(limit: int = 200) -> dict[str, Any]:
                 "total_qty": t.total_qty,
                 "lot1_qty": t.lot1_qty,
                 "lot2_qty": t.lot2_qty,
+                "lot1_status": t.lot1_status,
                 "lot1_exit_price": t.lot1_exit_price,
                 "lot2_exit_price": t.lot2_exit_price,
                 "gross_pnl": t.gross_pnl,
@@ -155,7 +156,9 @@ async def close_paper_trade(
             capa_notes=payload.capa_notes,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        msg = str(exc)
+        status_code = 404 if "not found" in msg.lower() else 409
+        raise HTTPException(status_code=status_code, detail=msg) from exc
     return asdict(res)
 
 

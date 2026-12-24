@@ -183,7 +183,7 @@ def export_journal_workbook(
         ("10. Sample Skewness", f'=IF(B2<3,"",IFERROR(SKEW({net_rng}),""))', cached.skewness),
         (
             "11. Coeff of Variation",
-            '=IF(OR(B2<2,B10<=0),"Negative Mean",B12/B10)',
+            '=IF(B2<2,"Insufficient Data",IF(B10<=0,"Negative Mean",B12/B10))',
             (
                 cached.coeff_of_variation
                 if cached.coeff_of_variation is not None
@@ -270,7 +270,11 @@ def export_journal_workbook(
     monthly: dict[str, list[PaperTrade]] = defaultdict(list)
     for t in closed_trades:
         ts = t.lot2_exit_time_utc or t.entry_time_utc
-        key = ts.astimezone(IST).strftime("%Y-%m") if ts else "UNKNOWN"
+        if ts is not None:
+            aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+            key = aware.astimezone(IST).strftime("%Y-%m")
+        else:
+            key = "UNKNOWN"
         monthly[key].append(t)
 
     for month_key in sorted(monthly):

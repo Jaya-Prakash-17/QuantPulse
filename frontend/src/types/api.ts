@@ -536,6 +536,7 @@ export interface PaperTradeRow {
   total_qty: number;
   lot1_qty: number;
   lot2_qty: number;
+  lot1_status?: string;
   lot1_exit_price: number | null;
   lot2_exit_price: number | null;
   gross_pnl: number | null;
@@ -605,6 +606,7 @@ export interface SimulatedBacktestTrade {
   total_qty: number;
   lot1_qty: number;
   lot2_qty: number;
+  lot1_status?: string;
   lot1_exit_price: number | null;
   lot2_exit_price: number;
   exit_reason: string;
@@ -657,6 +659,7 @@ export interface BatchBacktestPayload {
   simulate_fno_rollover?: boolean;
   rollover_basis_pct?: number;
   rollover_flat_inr_per_lot?: number | null;
+  risk_capital_mode?: RiskCapitalMode;
   cost_overrides?: {
     stt_sell_pct?: number | null;
     stt_buy_pct?: number | null;
@@ -745,6 +748,7 @@ export interface BacktestRunPayload {
   simulate_fno_rollover?: boolean;
   rollover_basis_pct?: number;
   rollover_flat_inr_per_lot?: number | null;
+  risk_capital_mode?: RiskCapitalMode;
   cost_overrides?: {
     stt_sell_pct?: number | null;
     stt_buy_pct?: number | null;

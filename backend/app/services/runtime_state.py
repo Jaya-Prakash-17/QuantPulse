@@ -50,6 +50,9 @@ class AppRuntimeState:
     credentials: CredentialService = field(default_factory=CredentialService)
     feed_worker: FeedWorker | None = None
     quote_poller: ActiveChartQuotePoller | None = None
+    paper_simulator: PaperTradingSimulator = field(
+        default_factory=PaperTradingSimulator, repr=False
+    )
     broker_mode: str = "MOCK"  # MOCK | GROWW
     broker_connected: bool = False
     broker_auth_status: str = "MOCK_MODE"
@@ -94,19 +97,11 @@ class AppRuntimeState:
         self._subscribed_keys = ()
 
         prev_poller = self.quote_poller
-        prev_enabled = prev_poller.enabled if prev_poller else None
-        prev_interval = prev_poller.interval_sec if prev_poller else None
-        self.quote_poller = ActiveChartQuotePoller(
-            self.adapter,
-            self.aggregator,
-            enabled=prev_enabled,
-            interval_sec=prev_interval,
-        )
-        if prev_poller is not None and prev_poller._active_target is not None:
-            exch, seg, iv, sym = prev_poller._active_target
-            self.quote_poller.set_active_chart_symbol(
-                exchange=exch, segment=seg, interval=iv, trading_symbol=sym
-            )
+        if prev_poller is not None:
+            # AUDIT2-05: Update adapter in-place so background run_forever() polls live Groww.
+            prev_poller.set_adapter(self.adapter)
+        else:
+            self.quote_poller = ActiveChartQuotePoller(self.adapter, self.aggregator)
 
     def refresh_credential_status(self) -> dict[str, bool]:
         """Refresh boolean-only credential presence flags from CredentialService."""
@@ -316,7 +311,7 @@ class AppRuntimeState:
             async with AsyncSessionLocal() as session:
                 stmt = (
                     select(PaperTrade.symbol)
-                    .where(PaperTrade.status.in_(("PENDING", "OPEN")))
+                    .where(PaperTrade.status.in_(("PENDING", "OPEN", "PARTIAL")))
                     .distinct()
                 )
                 active_symbols = set((await session.execute(stmt)).scalars().all())
@@ -325,9 +320,8 @@ class AppRuntimeState:
             relevant = [t for t in ticks if t.trading_symbol in active_symbols]
             if not relevant:
                 return
-            sim = PaperTradingSimulator()
             for tick in relevant:
-                await sim.process_tick(tick)
+                await self.paper_simulator.process_tick(tick)
         except Exception as exc:
             logger.warning("Paper tick evaluation error: %s", redact_secrets(str(exc)))
 
@@ -370,7 +364,7 @@ class AppRuntimeState:
                     if (now_mono - last_ttl_sweep) >= 30.0:
                         last_ttl_sweep = now_mono
                         try:
-                            await PaperTradingSimulator().expire_stale_pending_orders()
+                            await self.paper_simulator.expire_stale_pending_orders()
                         except Exception as exc:
                             logger.warning(
                                 "Silent-feed TTL sweep error: %s", redact_secrets(str(exc))

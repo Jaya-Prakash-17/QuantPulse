@@ -15,6 +15,7 @@ import type {
   Direction,
   Exchange,
   FnoLotSizeResponse,
+  RiskCapitalMode,
   SahilParamsPayload,
   Segment,
   StyleProfile,
@@ -116,6 +117,7 @@ export function BacktestLab({
   const [simulateRollover, setSimulateRollover] = useState<boolean>(segment === "FNO");
   const [rolloverBasisPctStr, setRolloverBasisPctStr] = useState<string>("0.55");
   const [rolloverFlatStr, setRolloverFlatStr] = useState<string>("0");
+  const [riskCapitalMode, setRiskCapitalMode] = useState<RiskCapitalMode>("CONSERVATIVE");
   const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
 
   function toggleDirection(dir: Direction) {
@@ -318,6 +320,7 @@ export function BacktestLab({
               const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
               return v > 0 ? v : null;
             })(),
+          risk_capital_mode: riskCapitalMode,
           cost_overrides: {
             stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
             brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
@@ -370,6 +373,7 @@ export function BacktestLab({
             const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
             return v > 0 ? v : null;
           })(),
+        risk_capital_mode: riskCapitalMode,
         cost_overrides: {
           stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
           brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
@@ -516,6 +520,18 @@ export function BacktestLab({
               <input type="number" value={mcRunsStr} onChange={(e) => setMcRunsStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
               <input type="number" value={randomSeedStr} onChange={(e) => setRandomSeedStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
             </div>
+          </label>
+          <label className="col-span-2 space-y-0.5">
+            <span className="font-sans text-[10px] text-slate-400">Risk Capital Mode (DEC-02)</span>
+            <select
+              data-testid="backtest-risk-capital-mode"
+              value={riskCapitalMode}
+              onChange={(e) => setRiskCapitalMode(e.target.value as RiskCapitalMode)}
+              className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+            >
+              <option value="CONSERVATIVE">CONSERVATIVE (1R = Capital / OAS)</option>
+              <option value="DEDICATED_RISK">DEDICATED_RISK (1R = Capital × OBS)</option>
+            </select>
           </label>
           {(segment === "FNO" || mode === "batch") && (
             <>

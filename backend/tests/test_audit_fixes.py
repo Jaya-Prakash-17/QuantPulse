@@ -17,10 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from backend.app.backtest.engine import BacktestEngine
 from backend.app.brokers.base import TickEvent
 from backend.app.core.config import settings
-from backend.app.journal.paper_simulator import PaperTradingSimulator
+from backend.app.journal.excel_exporter import export_journal_workbook
+from backend.app.journal.paper_simulator import PaperOrderStageRequest, PaperTradingSimulator
 from backend.app.models.database import ensure_database_schema
 from backend.app.models.tables import PaperTrade
+from backend.app.risk.circuit_breaker import RiskEngineService
+from backend.app.routers import risk as risk_router
 from backend.app.routers import screener as screener_router
+from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.parquet_store import write_candles
 from backend.app.strategy.sahil_5param import Sahil5ParamStrategy, SahilParams, StyleProfile
 from backend.app.strategy.swing_scanners import (
@@ -491,3 +495,375 @@ def test_daily_atr_floor_cached_per_day(
             trade=trade, exchange="NSE", daily_atr_cache=sim._daily_atr_cache
         )
     assert calls_1d <= 1
+
+
+@pytest.mark.asyncio
+async def test_close_trade_manually_rejects_pending_and_closed(tmp_path: Path) -> None:
+    """AUDIT2-01: close_trade_manually rejects PENDING & CLOSED without double-logging losses."""
+    db_file = tmp_path / "audit2_close_guard.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(engine)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    risk = RiskEngineService(session_factory=sf)
+    sim = PaperTradingSimulator(session_factory=sf, risk_engine=risk)
+
+    staged = await sim.stage_order(
+        PaperOrderStageRequest(
+            symbol="GUARD",
+            segment="CASH",
+            strategy_key="sahil_5param",
+            style_profile="swing_core",
+            direction="LONG",
+            order_type="BUY_STOP",
+            trigger_price=100.0,
+            initial_sl=90.0,
+            lot1_target=120.0,
+        ),
+        total_capital=1_000_000.0,
+    )
+    with pytest.raises(ValueError, match="PENDING"):
+        await sim.close_trade_manually(trade_id=staged.trade_id, exit_price=105.0)
+
+    # Fill to OPEN, close with a loss once, then verify second close rejects & doesn't double-log
+    t_fill = int(datetime(2026, 6, 15, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    await sim.process_tick(TickEvent("NSE", "CASH", "1", "GUARD", t_fill, 100.1))
+    await sim.close_trade_manually(trade_id=staged.trade_id, exit_price=92.0)
+    snap1 = await risk.get_or_create_state(
+        strategy_key="sahil_5param", style_profile="swing_core"
+    )
+    assert snap1.logged_losses_count == 1
+
+    with pytest.raises(ValueError, match="CLOSED"):
+        await sim.close_trade_manually(trade_id=staged.trade_id, exit_price=91.0)
+    snap2 = await risk.get_or_create_state(
+        strategy_key="sahil_5param", style_profile="swing_core"
+    )
+    assert snap2.logged_losses_count == 1
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_runtime_state_processes_partial_and_reuses_simulator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUDIT2-02: runtime._process_paper_ticks includes PARTIAL and reuses paper_simulator."""
+    db_file = tmp_path / "audit2_rt_partial.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(engine)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    monkeypatch.setattr("backend.app.services.runtime_state.AsyncSessionLocal", sf)
+    monkeypatch.setattr("backend.app.models.database.AsyncSessionLocal", sf)
+
+    async with sf() as session:
+        session.add(
+            PaperTrade(
+                symbol="RTPART",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="swing_core",
+                direction="LONG",
+                order_type="BUY_STOP",
+                entry_price=100.0,
+                initial_sl=90.0,
+                current_sl=95.0,
+                planned_r_rupees=1000.0,
+                total_qty=10,
+                lot1_qty=5,
+                lot2_qty=5,
+                lot1_status="CLOSED",
+                lot2_status="OPEN",
+                behavior_penalty=0,
+                status="PARTIAL",
+            )
+        )
+        await session.commit()
+
+    runtime = AppRuntimeState()
+    first_sim = runtime.paper_simulator
+    seen_syms: list[str] = []
+
+    async def _spy_process(tick: TickEvent, **_kw: Any) -> list[Any]:
+        seen_syms.append(tick.trading_symbol)
+        return []
+
+    monkeypatch.setattr(first_sim, "process_tick", _spy_process)
+    t_ms = int(datetime(2026, 6, 15, 5, 0, tzinfo=UTC).timestamp() * 1000)
+    await runtime._process_paper_ticks([TickEvent("NSE", "CASH", "1", "RTPART", t_ms, 99.0)])
+    await runtime._process_paper_ticks([TickEvent("NSE", "CASH", "1", "RTPART", t_ms + 1000, 98.0)])
+    assert runtime.paper_simulator is first_sim
+    assert seen_syms == ["RTPART", "RTPART"]
+    await engine.dispose()
+
+
+def test_mod_bb_pyramid_ready_levels_not_inverted() -> None:
+    """AUDIT2-03: mod_bb_pullback pyramid_ready emits valid non-inverted entry/SL/target."""
+    # Strong bull series ending with breakout close >= upper BB(20, 1.0 SD) at full ATH
+    bull_rows = []
+    px = 100.0
+    t0_base = datetime(2025, 1, 1, 3, 45, tzinfo=UTC)
+    for i in range(60):
+        step = 1.0 if i < 58 else 6.0
+        o, c = px, px + step
+        bull_rows.append(
+            {
+                "bar_open_time": t0_base + timedelta(days=i),
+                "bar_close_time": t0_base + timedelta(days=i, hours=6),
+                "open": o,
+                "high": c + 1.0,
+                "low": o - 0.5,
+                "close": c,
+                "volume": 100_000.0 + i * 2000.0,
+                "oi": 0.0,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            }
+        )
+        px = c
+    bull_df = pd.DataFrame(bull_rows)
+    row_long = _eval_mod_bb_pullback(
+        symbol="PYR",
+        segment="CASH",
+        style=StyleProfile.POSITIONAL,
+        direction="LONG",
+        exec_df=bull_df,
+        monthly_df=bull_df,
+        weekly_df=bull_df,
+        daily_df=bull_df,
+        ca_warning=None,
+    )
+    assert row_long["pyramid_ready"] is True
+    assert row_long["entry_price"] > row_long["stop_loss"]
+    assert row_long["lot1_target"] > row_long["entry_price"]
+
+    # BacktestEngine parity check + bar opening at entry fills without gap_chase_rejected
+    next_open = float(row_long["entry_price"])
+    ext_rows = list(bull_rows)
+    ext_rows.append(
+        {
+            "bar_open_time": t0_base + timedelta(days=60),
+            "bar_close_time": t0_base + timedelta(days=60, hours=6),
+            "open": next_open,
+            "high": next_open + 3.0,
+            "low": next_open - 1.0,
+            "close": next_open + 2.0,
+            "volume": 150_000.0,
+            "oi": 0.0,
+            "is_closed": True,
+            "source": "GROWW_HIST",
+        }
+    )
+    ext_df = pd.DataFrame(ext_rows)
+    rep = BacktestEngine().run(
+        symbol="PYR",
+        segment="CASH",
+        strategy_key="mod_bb_pullback",
+        style=StyleProfile.POSITIONAL,
+        trend_df=ext_df,
+        momentum_df=ext_df,
+        exec_df=ext_df,
+        warmup_bars=59,
+        run_mc=False,
+    )
+    assert rep.overview["diagnostic"]["gap_chase_rejected_count"] == 0
+    assert rep.open_position_mtm is not None or len(rep.list_of_trades) >= 1
+
+    # SHORT mirror check
+    bear_df = _bear_trend_df(60, start=300.0, step=-1.0)
+    bear_df.loc[59, "close"] = float(bear_df.loc[58, "close"]) - 8.0
+    bear_df.loc[59, "low"] = float(bear_df.loc[59, "close"]) - 1.0
+    row_short = _eval_mod_bb_pullback(
+        symbol="PYRS",
+        segment="CASH",
+        style=StyleProfile.POSITIONAL,
+        direction="SHORT",
+        exec_df=bear_df,
+        monthly_df=bear_df,
+        weekly_df=bear_df,
+        daily_df=bear_df,
+        ca_warning=None,
+    )
+    assert row_short["pyramid_ready"] is True
+    assert row_short["entry_price"] < row_short["stop_loss"]
+    assert row_short["lot1_target"] < row_short["entry_price"]
+
+
+def test_risk_size_preview_rejects_inverted_direction_sl() -> None:
+    """AUDIT2-04: /api/v1/risk/size-preview returns HTTP 422 on inverted direction vs SL."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(risk_router.router)
+    with TestClient(app) as client:
+        r_long = client.post(
+            "/api/v1/risk/size-preview",
+            json={
+                "direction": "LONG",
+                "entry_price": 100.0,
+                "stop_loss": 110.0,
+                "segment": "CASH",
+            },
+        )
+        r_short = client.post(
+            "/api/v1/risk/size-preview",
+            json={
+                "direction": "SHORT",
+                "entry_price": 100.0,
+                "stop_loss": 90.0,
+                "segment": "CASH",
+            },
+        )
+    assert r_long.status_code == 422
+    assert r_short.status_code == 422
+
+
+def test_rebuild_feed_and_poller_preserves_quote_poller_instance() -> None:
+    """AUDIT2-05: _rebuild_feed_and_poller mutates active quote_poller adapter in place."""
+    from backend.app.brokers.mock_adapter import MockBrokerAdapter
+
+    runtime = AppRuntimeState()
+    old_poller = runtime.quote_poller
+    assert old_poller is not None
+    new_adapter = MockBrokerAdapter()
+    runtime.adapter = new_adapter
+    runtime._rebuild_feed_and_poller()
+    assert runtime.quote_poller is old_poller
+    assert runtime.quote_poller._adapter is new_adapter
+
+
+@pytest.mark.asyncio
+async def test_paper_simulator_gap_chase_cancels_pending_order(tmp_path: Path) -> None:
+    """AUDIT2-06: Adverse gap > 0.5R cancels PENDING order with GAP_CHASE_REJECTED."""
+    db_file = tmp_path / "audit2_gap_chase.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(engine)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    risk = RiskEngineService(session_factory=sf)
+    sim = PaperTradingSimulator(session_factory=sf, risk_engine=risk)
+
+    staged = await sim.stage_order(
+        PaperOrderStageRequest(
+            symbol="GAPSYM",
+            segment="CASH",
+            strategy_key="sahil_5param",
+            style_profile="swing_core",
+            direction="LONG",
+            order_type="BUY_STOP",
+            trigger_price=100.0,
+            initial_sl=90.0,
+            lot1_target=120.0,
+        ),
+        total_capital=1_000_000.0,
+    )
+    t_ms = int(datetime(2026, 6, 15, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    ups = await sim.process_tick(TickEvent("NSE", "CASH", "1", "GAPSYM", t_ms, 106.0))
+    assert len(ups) == 1
+    assert ups[0].status == "CANCELLED"
+    async with sf() as session:
+        row = (
+            await session.execute(select(PaperTrade).where(PaperTrade.id == staged.trade_id))
+        ).scalar_one()
+    assert row.status == "CANCELLED"
+    assert "GAP_CHASE_REJECTED" in (row.capa_notes or "")
+    await engine.dispose()
+
+
+def test_lot2_trail_skips_redundant_exec_parquet_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUDIT2-07: Unchanged exec_tf Parquet mtime/size skips redundant read_candles calls."""
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "lake_sig"))
+    daily_df, hourly_df = _daily_and_1h_pair(tmp_path)
+    write_candles(daily_df, "NSE", "CASH", "1D", "SIGCACHE")
+    write_candles(hourly_df, "NSE", "CASH", "1H", "SIGCACHE")
+
+    from backend.app.journal import paper_simulator as ps_mod
+
+    orig_read = ps_mod.read_candles
+    calls_1h = 0
+
+    def _spy_read(exchange: str, segment: str, interval: str, symbol: str) -> pd.DataFrame:
+        nonlocal calls_1h
+        if interval == "1H":
+            calls_1h += 1
+        return orig_read(exchange, segment, interval, symbol)
+
+    trade = PaperTrade(
+        id=99,
+        symbol="SIGCACHE",
+        segment="CASH",
+        strategy_key="sahil_5param",
+        style_profile="swing_core",
+        direction="LONG",
+        order_type="BUY_STOP",
+        entry_price=1000.0,
+        initial_sl=990.0,
+        current_sl=990.0,
+        planned_r_rupees=1000.0,
+        total_qty=20,
+        lot1_qty=10,
+        lot2_qty=10,
+        lot1_status="CLOSED",
+        lot2_status="OPEN",
+        lot1_exit_time_utc=hourly_df["bar_close_time"].iloc[0].to_pydatetime(),
+        five_param_snapshot_json=json.dumps({"tick_size": 0.05}),
+        status="OPEN",
+    )
+    sim = PaperTradingSimulator()
+    with patch.object(ps_mod, "read_candles", side_effect=_spy_read):
+        PaperTradingSimulator._maybe_ratchet_lot2_sl(
+            trade=trade,
+            exchange="NSE",
+            daily_atr_cache=sim._daily_atr_cache,
+            exec_sig_cache=sim._exec_parquet_sig_cache,
+        )
+        PaperTradingSimulator._maybe_ratchet_lot2_sl(
+            trade=trade,
+            exchange="NSE",
+            daily_atr_cache=sim._daily_atr_cache,
+            exec_sig_cache=sim._exec_parquet_sig_cache,
+        )
+    assert calls_1h == 1
+
+
+def test_excel_monthly_heatmap_naive_utc_and_cv_formula(tmp_path: Path) -> None:
+    """AUDIT2-08: Naive UTC 2026-03-31 20:00 buckets into 2026-04 IST & CV formula fixed."""
+    import openpyxl
+
+    trade = PaperTrade(
+        id=1,
+        symbol="XLS",
+        segment="CASH",
+        strategy_key="sahil_5param",
+        style_profile="positional",
+        direction="LONG",
+        order_type="BUY_STOP",
+        entry_time_utc=datetime(2026, 3, 25, 4, 0, 0),
+        entry_price=100.0,
+        initial_sl=90.0,
+        current_sl=90.0,
+        planned_r_rupees=1000.0,
+        total_qty=10,
+        lot1_qty=5,
+        lot2_qty=5,
+        lot2_exit_price=110.0,
+        lot2_exit_time_utc=datetime(2026, 3, 31, 20, 0, 0),  # naive UTC -> 2026-04-01 01:30 IST
+        gross_pnl=100.0,
+        total_charges=10.0,
+        net_pnl=90.0,
+        realized_r=0.09,
+        behavior_penalty=0,
+        status="CLOSED",
+    )
+    out = export_journal_workbook(
+        trades=[trade],
+        risk_states=[],
+        risk_audit_logs=[],
+        output_path=tmp_path / "journal_audit2.xlsx",
+    )
+    wb = openpyxl.load_workbook(out, data_only=False)
+    heat = wb["Monthly_Heatmap"]
+    assert heat["A2"].value == "2026-04"
+    audit = wb["12_Metric_Audit"]
+    assert str(audit["B14"].value).startswith('=IF(B2<2,"Insufficient Data",')

@@ -444,9 +444,15 @@ def _eval_mod_bb_pullback(
             adx_ok and is_full_ath and close_px >= upper
         )
         touch_mid = low_px <= mid + 0.25 * sd and close_px >= lower
-        entry = round_to_tick(mid, tick_size)
-        sl = round_to_tick(lower, tick_size)
-        tgt = round_to_tick(upper, tick_size)
+        if pyramid_ready:
+            entry = round_to_tick(close_px, tick_size)
+            sl = round_to_tick(mid, tick_size)
+            risk = max(tick_size, entry - sl)
+            tgt = round_to_tick(entry + 1.5 * risk, tick_size)
+        else:
+            entry = round_to_tick(mid, tick_size)
+            sl = round_to_tick(lower, tick_size)
+            tgt = round_to_tick(upper, tick_size)
     else:
         is_full_ath = recent_lo <= full_lo * 1.005
         is_52w_hi = recent_lo <= lo_52w * 1.005
@@ -458,9 +464,15 @@ def _eval_mod_bb_pullback(
             adx_ok and is_full_ath and close_px <= lower
         )
         touch_mid = high_px >= mid - 0.25 * sd and close_px <= upper
-        entry = round_to_tick(mid, tick_size)
-        sl = round_to_tick(upper, tick_size)
-        tgt = round_to_tick(lower, tick_size)
+        if pyramid_ready:
+            entry = round_to_tick(close_px, tick_size)
+            sl = round_to_tick(mid, tick_size)
+            risk = max(tick_size, sl - entry)
+            tgt = round_to_tick(entry - 1.5 * risk, tick_size)
+        else:
+            entry = round_to_tick(mid, tick_size)
+            sl = round_to_tick(upper, tick_size)
+            tgt = round_to_tick(lower, tick_size)
 
     if (near_ath and adx_ok and touch_mid and obv_ok and sd > 0) or (
         pyramid_ready and obv_ok

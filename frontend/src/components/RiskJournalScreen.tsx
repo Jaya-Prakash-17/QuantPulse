@@ -419,7 +419,9 @@ export function RiskJournalScreen({
                 <tbody className="divide-y divide-[#1F2937]/70">
                   {filteredTrades.map((tr) => {
                     const isBreakevenTrailed =
-                      tr.lot1_exit_price !== null &&
+                      (tr.lot1_exit_price !== null ||
+                        tr.lot1_status === "MILESTONE_HIT" ||
+                        tr.lot1_status === "CLOSED") &&
                       tr.entry_price !== null &&
                       tr.current_sl !== null &&
                       (tr.direction === "LONG"
@@ -489,7 +491,8 @@ export function RiskJournalScreen({
 
         {/* Right 4 cols: Selected Trade Actions + Guided CAPA Unlock Form (UI-006 #4) */}
         <aside className="space-y-4 xl:col-span-4">
-          {selectedTrade && (selectedTrade.status === "OPEN" || selectedTrade.status === "PENDING") && (
+          {selectedTrade &&
+            (selectedTrade.status === "OPEN" || selectedTrade.status === "PARTIAL") && (
             <div className="bento-card space-y-2.5 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
                 Close Trade #{selectedTrade.id} ({selectedTrade.symbol})

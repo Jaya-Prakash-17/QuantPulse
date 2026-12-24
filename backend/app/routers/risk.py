@@ -107,6 +107,17 @@ async def get_risk_state(
 
 @router.post("/size-preview")
 async def preview_position_size(payload: SizePreviewRequest) -> dict[str, Any]:
+    # AUDIT2-04: Reject inverted direction vs stop_loss before sizing.
+    if (payload.direction == "LONG" and payload.stop_loss >= payload.entry_price) or (
+        payload.direction == "SHORT" and payload.stop_loss <= payload.entry_price
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid stop_loss ({payload.stop_loss}) for "
+                f"{payload.direction} entry ({payload.entry_price})."
+            ),
+        )
     svc = RiskEngineService()
     snap = await svc.get_or_create_state(
         strategy_key=payload.strategy_key,

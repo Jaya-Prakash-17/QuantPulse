@@ -1746,14 +1746,22 @@ class BacktestEngine:
                 if (near_ext and touch) or pyramid_ready:
                     obv_ok, _ = check_obv_divergence(exec_win, direction=d)
                     if obv_ok:
-                        entry = round_to_tick(mid, tick_size)
-                        sl = round_to_tick(lo if d == "LONG" else up, tick_size)
-                        tgt = round_to_tick(up if d == "LONG" else lo, tick_size)
-                        tag = (
-                            ("PYRAMID_FULL_ATH" if d == "LONG" else "PYRAMID_FULL_ATL")
-                            if pyramid_ready
-                            else "MOD_BB_MID_TOUCH"
-                        )
+                        if pyramid_ready:
+                            entry = round_to_tick(c_px, tick_size)
+                            sl = round_to_tick(mid, tick_size)
+                            if d == "LONG":
+                                risk = max(tick_size, entry - sl)
+                                tgt = round_to_tick(entry + 1.5 * risk, tick_size)
+                                tag = "PYRAMID_FULL_ATH"
+                            else:
+                                risk = max(tick_size, sl - entry)
+                                tgt = round_to_tick(entry - 1.5 * risk, tick_size)
+                                tag = "PYRAMID_FULL_ATL"
+                        else:
+                            entry = round_to_tick(mid, tick_size)
+                            sl = round_to_tick(lo if d == "LONG" else up, tick_size)
+                            tgt = round_to_tick(up if d == "LONG" else lo, tick_size)
+                            tag = "MOD_BB_MID_TOUCH"
                         return _make_sig(d, entry, sl, tgt, tag), None
                     return None, "obv_divergence"
             return None, "momentum_no_pullback"

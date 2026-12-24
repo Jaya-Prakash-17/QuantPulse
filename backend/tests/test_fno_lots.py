@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.core.config import settings
 from backend.app.main import create_app
+from backend.app.models.database import get_async_engine
 from backend.app.storage.csv_importer import resample_1d_to_htf
 from backend.app.storage.parquet_store import write_candles
 from backend.data.fno_lots import (
@@ -196,7 +199,24 @@ class TestFnoLotEndToEndPnlAndApis:
         assert staged_trade["lot_size"] == 500
         assert staged_trade["total_qty"] == 500  # 1 lot = 500 contracts
 
-        # Simulate +10 INR move -> Gross P&L MUST be 10 * 500 = +5,000 INR (not +10!)
+        # Closing a PENDING order must be rejected (AUDIT2-01)
+        pending_close = client.post(
+            f"/api/v1/paper/trades/{trade_id}/close",
+            json={"exit_price": 1210.0, "is_gap_event": False},
+            headers=headers,
+        )
+        assert pending_close.status_code == 409
+
+        # Simulate trigger fill at 1200.0, then +10 INR move -> Gross P&L = 10 * 500 = +5,000 INR
+        actual_db = str(get_async_engine().url.database)
+        with closing(sqlite3.connect(actual_db)) as conn:
+            conn.execute(
+                "UPDATE paper_trades SET status='OPEN', lot2_status='OPEN', entry_price=1200.0 "
+                "WHERE id=?",
+                (trade_id,),
+            )
+            conn.commit()
+
         closed = client.post(
             f"/api/v1/paper/trades/{trade_id}/close",
             json={"exit_price": 1210.0, "is_gap_event": False},

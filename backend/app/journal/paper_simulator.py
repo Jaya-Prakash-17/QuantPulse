@@ -36,7 +36,7 @@ from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
 from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
-from backend.app.storage.parquet_store import read_candles
+from backend.app.storage.parquet_store import parquet_path, read_candles
 from backend.app.strategy.runner_trail import compute_runner_trail_stop
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
 
@@ -46,6 +46,8 @@ _IST = ZoneInfo("Asia/Kolkata")
 _INTRADAY_STYLES = frozenset({"day_trading", "scalping"})
 # Keyed by (data_dir, exchange, segment, symbol) -> (as_of_date_utc_iso, daily_atr5_floor)
 _DAILY_ATR5_CACHE: dict[tuple[str, str, str, str], tuple[str, float | None]] = {}
+# Keyed by (data_dir, trade_id, exchange, segment, exec_tf, symbol) -> (st_mtime_ns, st_size)
+_EXEC_PARQUET_SIG_CACHE: dict[tuple[str, int | None, str, str, str, str], tuple[int, int]] = {}
 
 SIMULATED_FILLS_BADGE = "PAPER TRADING — SIMULATED FILLS"
 
@@ -106,6 +108,9 @@ class PaperTradingSimulator:
         self._cost_engine = cost_engine or IndianCostEngine()
         self._alerts = alert_service or AlertService()
         self._daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] = {}
+        self._exec_parquet_sig_cache: dict[
+            tuple[int | None, str, str, str, str], tuple[int, int]
+        ] = {}
 
     async def stage_order(
         self,
@@ -327,7 +332,7 @@ class PaperTradingSimulator:
                             )
                         )
                         continue
-                    fill_px = self._check_trigger_fill(
+                    fill_px, fill_reject = self._evaluate_trigger_fill(
                         order_type=trade.order_type,
                         trigger_price=trade.entry_price,
                         ltp=tick.ltp,
@@ -336,6 +341,28 @@ class PaperTradingSimulator:
                             float(trade.initial_sl) if trade.initial_sl is not None else None
                         ),
                     )
+                    if fill_reject == "GAP_CHASE_REJECTED":
+                        trade.status = "CANCELLED"
+                        trade.lot1_status = "CANCELLED"
+                        trade.lot2_status = "CANCELLED"
+                        note = str(trade.capa_notes or "").strip()
+                        trade.capa_notes = (
+                            f"{note} | GAP_CHASE_REJECTED" if note else "GAP_CHASE_REJECTED"
+                        )
+                        updates.append(
+                            PaperTradeUpdate(
+                                trade_id=trade.id,
+                                symbol=trade.symbol,
+                                status="CANCELLED",
+                                fill_badge=SIMULATED_FILLS_BADGE,
+                                entry_price=trade.entry_price,
+                                net_pnl=None,
+                                realized_r=None,
+                                behavior_penalty=0,
+                                warning="Pending order cancelled: adverse gap exceeded 0.5R.",
+                            )
+                        )
+                        continue
                     if fill_px is not None:
                         trade.status = "OPEN"
                         trade.entry_time_utc = tick_dt
@@ -412,7 +439,12 @@ class PaperTradingSimulator:
                         trade.lot1_status = "CLOSED"
                         trade.lot1_exit_price = l1_fill
                         trade.lot1_exit_time_utc = tick_dt
-                        self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
+                        self._maybe_ratchet_lot2_sl(
+                            trade=trade,
+                            exchange=tick.exchange,
+                            daily_atr_cache=self._daily_atr_cache,
+                            exec_sig_cache=self._exec_parquet_sig_cache,
+                        )
                         lot1_alerts.append(trade.symbol)
                         updates.append(
                             PaperTradeUpdate(
@@ -441,6 +473,7 @@ class PaperTradingSimulator:
                             trade=trade,
                             exchange=tick.exchange,
                             daily_atr_cache=self._daily_atr_cache,
+                            exec_sig_cache=self._exec_parquet_sig_cache,
                         )
                         lot1_alerts.append(trade.symbol)
                         updates.append(
@@ -460,6 +493,7 @@ class PaperTradingSimulator:
                             trade=trade,
                             exchange=tick.exchange,
                             daily_atr_cache=self._daily_atr_cache,
+                            exec_sig_cache=self._exec_parquet_sig_cache,
                         )
 
         for sym in lot1_alerts:
@@ -530,6 +564,10 @@ class PaperTradingSimulator:
             ).scalar_one_or_none()
             if trade is None:
                 raise ValueError(f"PaperTrade {trade_id} not found.")
+            if trade.status not in ("OPEN", "PARTIAL"):
+                raise ValueError(
+                    f"PaperTrade {trade_id} cannot be closed from status={trade.status!r}."
+                )
             if trade.entry_price is None:
                 raise ValueError(f"PaperTrade {trade_id} has not filled yet.")
             if capa_notes is not None:
@@ -573,6 +611,7 @@ class PaperTradingSimulator:
         trade: PaperTrade,
         exchange: str,
         daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] | None = None,
+        exec_sig_cache: dict[tuple[int | None, str, str, str, str], tuple[int, int]] | None = None,
     ) -> bool:
         """Ratchet & continuously trail Lot 2 SL via shared runner_trail.py (P1-2, RISK-006)."""
         if (
@@ -592,7 +631,35 @@ class PaperTradingSimulator:
         except ValueError:
             exec_tf = "1H"
 
+        # AUDIT2-07: Skip redundant exec_tf Parquet reads when file mtime_ns/size is unchanged.
+        exec_path = parquet_path(exchange, trade.segment, exec_tf, trade.symbol)
+        try:
+            st = exec_path.stat()
+            file_sig = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return False
+        sig_inst_key = (trade.id, exchange, trade.segment, exec_tf, trade.symbol)
+        sig_glob_key = (
+            str(settings.storage.data_dir),
+            trade.id,
+            exchange,
+            trade.segment,
+            exec_tf,
+            trade.symbol,
+        )
+        prev_sig = (
+            exec_sig_cache.get(sig_inst_key)
+            if exec_sig_cache is not None
+            else _EXEC_PARQUET_SIG_CACHE.get(sig_glob_key)
+        )
+        if prev_sig is not None and prev_sig == file_sig:
+            return False
+
         df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
+        if exec_sig_cache is not None:
+            exec_sig_cache[sig_inst_key] = file_sig
+        else:
+            _EXEC_PARQUET_SIG_CACHE[sig_glob_key] = file_sig
         if df.empty:
             return False
         closed = (
@@ -687,6 +754,32 @@ class PaperTradingSimulator:
         return False
 
     @staticmethod
+    def _evaluate_trigger_fill(
+        *,
+        order_type: str,
+        trigger_price: float,
+        ltp: float,
+        slippage: float,
+        initial_sl: float | None = None,
+        max_gap_r: float = 0.5,
+    ) -> tuple[float | None, str | None]:
+        # AUDIT2-06: Distinguish GAP_CHASE_REJECTED from non-triggered ticks.
+        risk = abs(trigger_price - initial_sl) if initial_sl is not None else 0.0
+        if order_type == "BUY_STOP" and ltp >= trigger_price:
+            if risk > 0.0 and (ltp - trigger_price) > max_gap_r * risk:
+                return None, "GAP_CHASE_REJECTED"
+            return max(trigger_price, ltp) + slippage, None
+        if order_type == "SELL_STOP" and ltp <= trigger_price:
+            if risk > 0.0 and (trigger_price - ltp) > max_gap_r * risk:
+                return None, "GAP_CHASE_REJECTED"
+            return min(trigger_price, ltp) - slippage, None
+        if order_type == "BUY_LIMIT" and ltp <= trigger_price:
+            return min(trigger_price, ltp), None
+        if order_type == "SELL_LIMIT" and ltp >= trigger_price:
+            return max(trigger_price, ltp), None
+        return None, None
+
+    @staticmethod
     def _check_trigger_fill(
         *,
         order_type: str,
@@ -696,21 +789,15 @@ class PaperTradingSimulator:
         initial_sl: float | None = None,
         max_gap_r: float = 0.5,
     ) -> float | None:
-        # BUG-04: Reject adverse gap-chase fills beyond trigger_price by > max_gap_r * risk.
-        risk = abs(trigger_price - initial_sl) if initial_sl is not None else 0.0
-        if order_type == "BUY_STOP" and ltp >= trigger_price:
-            if risk > 0.0 and (ltp - trigger_price) > max_gap_r * risk:
-                return None
-            return max(trigger_price, ltp) + slippage
-        if order_type == "SELL_STOP" and ltp <= trigger_price:
-            if risk > 0.0 and (trigger_price - ltp) > max_gap_r * risk:
-                return None
-            return min(trigger_price, ltp) - slippage
-        if order_type == "BUY_LIMIT" and ltp <= trigger_price:
-            return min(trigger_price, ltp)
-        if order_type == "SELL_LIMIT" and ltp >= trigger_price:
-            return max(trigger_price, ltp)
-        return None
+        fill_px, _ = PaperTradingSimulator._evaluate_trigger_fill(
+            order_type=order_type,
+            trigger_price=trigger_price,
+            ltp=ltp,
+            slippage=slippage,
+            initial_sl=initial_sl,
+            max_gap_r=max_gap_r,
+        )
+        return fill_px
 
     def _close_trade_in_session(
         self,

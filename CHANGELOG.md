@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added & Fixed
+- **[Antigravity]** **Second Audit Remediation — `AUDIT2-01` through `AUDIT2-10` (Branch `fix/audit2-fixes` off `75d4fbc`, `AGENT-013`, `AGENT-014`, `AGENT-016`):**
+  - **Paper Trading Lifecycle & Safety (`backend/app/journal/paper_simulator.py`, `backend/app/routers/paper.py`, `backend/app/services/runtime_state.py`, `backend/app/services/reconciler.py`, `frontend/src/components/RiskJournalScreen.tsx`):**
+    - `AUDIT2-01`: Rejected `close_trade_manually()` for non-`OPEN`/`PARTIAL` statuses (`ValueError` → HTTP `409`; `404` when not found) and restricted the `RiskJournalScreen` close panel to `OPEN`/`PARTIAL`. Updated `backend/tests/test_fno_lots.py` to assert `409` on `PENDING` close and simulate trigger fill via `get_async_engine().url.database` before closing.
+    - `AUDIT2-02`: Persisted `paper_simulator` on `AppRuntimeState` (reused in `_process_paper_ticks()` and `run_live_pump()`), queried `("PENDING", "OPEN", "PARTIAL")` in `_process_paper_ticks()`, and passed `daily_atr_cache` + `exec_sig_cache` across all 3 `_maybe_ratchet_lot2_sl()` call sites.
+    - `AUDIT2-05`: Added `ActiveChartQuotePoller.set_adapter()` and mutated the running poller in place inside `AppRuntimeState._rebuild_feed_and_poller()` so late Groww credential setup reaches the live polling loop.
+    - `AUDIT2-06`: Added `PaperTradingSimulator._evaluate_trigger_fill()` (preserving `_check_trigger_fill()` compatibility) so `GAP_CHASE_REJECTED` cancels the pending order with `CANCELLED` status and warning.
+    - `AUDIT2-07`: Added `(st_mtime_ns, st_size)` Parquet signature caching (`_exec_parquet_sig_cache`) inside `_maybe_ratchet_lot2_sl()` to avoid redundant `read_candles()` calls on unchanged files.
+    - `AUDIT2-09`: Exposed `"lot1_status"` on `list_paper_trades()` / `PaperTradeRow` and updated `isBreakevenTrailed` to recognize `MILESTONE_HIT` / `CLOSED` virtual T1 milestones.
+  - **Strategy, Risk, Excel & Backtest UI (`backend/app/backtest/engine.py`, `backend/app/strategy/swing_scanners.py`, `backend/app/routers/risk.py`, `backend/app/journal/excel_exporter.py`, `frontend/src/types/api.ts`, `frontend/src/components/BacktestLab.tsx`):**
+    - `AUDIT2-03`: Fixed `mod_bb_pullback` `pyramid_ready` levels in both `engine.py` and `swing_scanners.py` so `entry = close`, `sl = mid`, `tgt = entry ± 1.5 * risk` (pullback branch retains `mid` / `lower`/`upper`).
+    - `AUDIT2-04`: Rejected inverted `direction`/`stop_loss` combinations in `preview_position_size()` with HTTP `422`.
+    - `AUDIT2-08`: Normalized naive timestamps to UTC before IST conversion in `Monthly_Heatmap` and guarded `12_Metric_Audit` CV formula (`B14`) with `=IF(B2<2,"Insufficient Data",IF(B10<=0,"Negative Mean",B12/B10))`.
+    - `AUDIT2-10`: Added `risk_capital_mode` selector (`DEC-02`) to `BacktestLab.tsx`, `BatchBacktestPayload`, and `BacktestRunPayload` forwarded to both single and batch runs.
+  - **Verified (`backend/tests/test_audit_fixes.py` [+8 tests], `backend/tests/test_fno_lots.py`):** `ruff check backend scripts` (clean), `mypy` (`71` files clean), `pytest backend/tests -v` (`207 passed, 1 warning in 26.71s`), `npm --prefix frontend run typecheck` (`0` errors), `npm --prefix frontend test -- --run` (`7 passed`), and `npm --prefix frontend run build` (`326ms`).
 - **[Antigravity]** **Verified Audit Fixes — `BUG-01` through `BUG-15` (`da7c600` → `main`, `AGENT-013`, `AGENT-014`):**
   - **Backtest & Risk Math (`backend/app/backtest/engine.py`, `backend/app/routers/backtest.py`):**
     - `BUG-01`: Updated `_record_cb_close` to increment `cb_logged_losses`/`cb_wins` FIRST so breakeven (`== 0`) trades never inflate `total_c` / `emp_acc`.
