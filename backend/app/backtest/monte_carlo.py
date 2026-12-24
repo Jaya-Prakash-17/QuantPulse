@@ -128,7 +128,11 @@ def run_monte_carlo(
         pnl_steps = sampled * one_r_rupees
         equity[:, 1:] = initial_capital + np.cumsum(pnl_steps, axis=1)
     else:
-        obs_frac = 1.0 / max(1, oas)
+        obs_frac = (
+            (one_r_rupees / initial_capital)
+            if (one_r_rupees > 0.0 and initial_capital > 0.0)
+            else (1.0 / max(1, oas))
+        )
         cur: npt.NDArray[np.float64] = np.full(n_runs, initial_capital, dtype=np.float64)
         for col in range(horizon):
             cur = np.maximum(0.0, cur * (1.0 + obs_frac * sampled[:, col])).astype(np.float64)

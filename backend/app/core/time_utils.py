@@ -8,6 +8,7 @@ prepare orders ahead of the next trading session.
 
 from __future__ import annotations
 
+import calendar
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -47,6 +48,41 @@ def next_nse_weekday(d: date) -> date:
     while nxt.weekday() >= 5:
         nxt += timedelta(days=1)
     return nxt
+
+
+def compute_nse_bar_close_time(
+    open_dt_utc: datetime,
+    interval: str,
+    duration_mins: int,
+) -> datetime:
+    """Compute NSE session-clamped bar close time in UTC (AUDIT3-01)."""
+    aware_utc = (
+        open_dt_utc.replace(tzinfo=UTC)
+        if open_dt_utc.tzinfo is None
+        else open_dt_utc.astimezone(UTC)
+    )
+    open_ist = aware_utc.astimezone(IST)
+    session_close_ist = open_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+
+    if interval == "1D":
+        return session_close_ist.astimezone(UTC)
+    if interval == "1W":
+        days_to_fri = max(0, 4 - open_ist.weekday())
+        fri_date = open_ist.date() + timedelta(days=days_to_fri)
+        return datetime.combine(fri_date, time(15, 30), tzinfo=IST).astimezone(UTC)
+    if interval == "1M":
+        last_day = calendar.monthrange(open_ist.year, open_ist.month)[1]
+        last_weekday = date(open_ist.year, open_ist.month, last_day)
+        while last_weekday.weekday() >= 5:
+            last_weekday -= timedelta(days=1)
+        return datetime.combine(last_weekday, time(15, 30), tzinfo=IST).astimezone(UTC)
+
+    naive_close_ist = open_ist + timedelta(minutes=duration_mins)
+    if open_ist.time() < time(15, 30):
+        close_ist = min(naive_close_ist, session_close_ist)
+    else:
+        close_ist = naive_close_ist
+    return close_ist.astimezone(UTC)
 
 
 def build_trigger_date_meta(

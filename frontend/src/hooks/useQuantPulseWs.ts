@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { buildWsUrl } from "../api/client";
 import type { LiveTickBatchMessage, LiveTickItem } from "../types/api";
@@ -12,13 +12,21 @@ export interface LiveFeedState {
   connectionError: string | null;
 }
 
-export function useQuantPulseWs(csrfToken: string | null): LiveFeedState {
+export function useQuantPulseWs(
+  csrfToken: string | null,
+  onAuthRejected?: () => void | Promise<void>
+): LiveFeedState {
   const [wsConnected, setWsConnected] = useState(false);
   const [isFeedStale, setIsFeedStale] = useState(true);
   const [lastTickBatchAtUtc, setLastTickBatchAtUtc] = useState<string | null>(null);
   const [latestTicks, setLatestTicks] = useState<Record<string, LiveTickItem>>({});
   const [ticksPerBatch, setTicksPerBatch] = useState(0);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const onAuthRejectedRef = useRef(onAuthRejected);
+
+  useEffect(() => {
+    onAuthRejectedRef.current = onAuthRejected;
+  }, [onAuthRejected]);
 
   useEffect(() => {
     if (!csrfToken || typeof WebSocket === "undefined") {
@@ -76,12 +84,20 @@ export function useQuantPulseWs(csrfToken: string | null): LiveFeedState {
         setConnectionError("Feed socket error");
       };
 
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
         if (disposed) return;
         setWsConnected(false);
         setIsFeedStale(true);
         const delayMs = Math.min(15_000, 1_000 * Math.pow(2, attempt));
         attempt += 1;
+        if (ev.code === 1008 && onAuthRejectedRef.current) {
+          reconnectTimer = window.setTimeout(() => {
+            if (!disposed) {
+              void onAuthRejectedRef.current?.();
+            }
+          }, delayMs);
+          return;
+        }
         reconnectTimer = window.setTimeout(connect, delayMs);
       };
     };

@@ -33,6 +33,7 @@ from backend.app.brokers.base import (
 from backend.app.core.config import settings
 from backend.app.core.credentials import CredentialService, generate_totp_code
 from backend.app.core.rate_limiter import RateCategory, RateLimiterRegistry
+from backend.app.core.time_utils import compute_nse_bar_close_time
 
 logger = logging.getLogger(__name__)
 
@@ -237,8 +238,16 @@ class GrowwBrokerAdapter(BaseBrokerAdapter):
 
         groww_interval, max_days, duration_mins = INTERVAL_MAP[interval]
         api = self._ensure_api()
-        start_utc = start_time_utc.astimezone(UTC)
-        end_utc = end_time_utc.astimezone(UTC)
+        start_utc = (
+            start_time_utc.replace(tzinfo=UTC)
+            if start_time_utc.tzinfo is None
+            else start_time_utc.astimezone(UTC)
+        )
+        end_utc = (
+            end_time_utc.replace(tzinfo=UTC)
+            if end_time_utc.tzinfo is None
+            else end_time_utc.astimezone(UTC)
+        )
 
         if end_utc <= start_utc:
             return []
@@ -259,17 +268,20 @@ class GrowwBrokerAdapter(BaseBrokerAdapter):
                 end_time=_to_ist_string(chunk_end),
                 candle_interval=groww_interval,
             )
-            for bar in self._parse_candles_payload(raw, duration_mins):
+            for bar in self._parse_candles_payload(raw, duration_mins, interval=interval):
                 deduped[bar.bar_open_time] = bar
             cursor = chunk_end
 
         return [deduped[k] for k in sorted(deduped)]
 
     @staticmethod
-    def _parse_candles_payload(raw: dict[str, Any], duration_mins: int) -> list[CandleBar]:
+    def _parse_candles_payload(
+        raw: dict[str, Any],
+        duration_mins: int,
+        interval: str = "15m",
+    ) -> list[CandleBar]:
         candles = raw.get("candles") or []
         bars: list[CandleBar] = []
-        delta = timedelta(minutes=duration_mins)
         for item in candles:
             if isinstance(item, dict):
                 open_dt = _parse_groww_timestamp(item["timestamp"])
@@ -292,7 +304,9 @@ class GrowwBrokerAdapter(BaseBrokerAdapter):
             bars.append(
                 CandleBar(
                     bar_open_time=open_dt,
-                    bar_close_time=open_dt + delta,
+                    bar_close_time=compute_nse_bar_close_time(
+                        open_dt, interval, duration_mins
+                    ),
                     open=o,
                     high=h,
                     low=low_px,
@@ -356,7 +370,11 @@ class GrowwBrokerAdapter(BaseBrokerAdapter):
             exchange=exchange,
             segment=segment,
         )
-        ts_ms = int(raw.get("last_trade_time") or int(datetime.now(UTC).timestamp() * 1000))
+        raw_ltt = raw.get("last_trade_time")
+        if raw_ltt not in (None, ""):
+            ts_ms = int(_parse_groww_timestamp(raw_ltt).timestamp() * 1000)
+        else:
+            ts_ms = int(datetime.now(UTC).timestamp() * 1000)
         return QuoteSnapshot(
             trading_symbol=trading_symbol,
             exchange=exchange,

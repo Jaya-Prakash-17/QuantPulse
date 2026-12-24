@@ -92,8 +92,6 @@ export function App({ apiClient }: AppProps) {
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
-  const wsState = useQuantPulseWs(csrfToken);
-
   const bootstrapSession = useCallback(async () => {
     setSessionError(null);
     try {
@@ -104,6 +102,8 @@ export function App({ apiClient }: AppProps) {
       setSessionError(err instanceof ApiError ? err.detail : "Unable to reach QuantPulse API");
     }
   }, [api]);
+
+  const wsState = useQuantPulseWs(csrfToken, bootstrapSession);
 
   useEffect(() => {
     void bootstrapSession();

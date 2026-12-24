@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.33] - 2026-12-24
+### Fixed & Added
+- **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT3-01`–`AUDIT3-05` remediation on `fix/audit2-fixes` off `d0323f0` (`compute_nse_bar_close_time()` NSE `15:30 IST` clamping for Groww `1H`/`1D`/`1W`/`1M`, naive-UTC & epoch-second normalization in `GrowwBrokerAdapter`, `DEDICATED_RISK` `obs_frac` in Monte Carlo `compounded_OBS`, WS `1008` session refresh in `useQuantPulseWs`, and `csv_importer` `1H` pre-open drop + close clamp; `214/214` pytest, `8/8` vitest, `mypy` `71` files clean, `vite build` `331ms`).
+
 ## [2.0.32] - 2026-12-24
 ### Fixed & Added
 - **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT2-01`–`AUDIT2-10` remediation on branch `fix/audit2-fixes` off `75d4fbc` (strict `OPEN`/`PARTIAL` manual close `409`/`404`, persistent `paper_simulator` + `PARTIAL` pump, `mod_bb_pullback` `pyramid_ready` non-inverted levels, `size-preview` `422` SL direction guard, in-place `ActiveChartQuotePoller.set_adapter()`, `GAP_CHASE_REJECTED` pending cancellation, exec Parquet `(mtime_ns, size)` cache, Excel naive-UTC + `CV` formula guard, `lot1_status` BE badge parity, `BacktestLab` `risk_capital_mode` selector; `207/207` pytest, `7/7` vitest, `mypy` `71` files clean, `vite build` `326ms`).

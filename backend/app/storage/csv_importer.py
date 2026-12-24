@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import time
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -120,6 +121,13 @@ def resample_15m_to_htf(
     open_ist = pd.to_datetime(work["bar_open_time"], utc=True).dt.tz_convert(IST)
 
     if target_interval == "1H":
+        # AUDIT3-05: Drop pre-open / post-close bars so no phantom 08:15 IST bucket forms.
+        ist_times = open_ist.dt.time
+        in_session = (ist_times >= time(9, 15)) & (ist_times < time(15, 30))
+        work = work.loc[in_session].copy()
+        if work.empty:
+            return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
+        open_ist = open_ist.loc[in_session]
         session_open = open_ist.dt.normalize() + pd.Timedelta(hours=9, minutes=15)
         elapsed_min = ((open_ist - session_open).dt.total_seconds() // 60).astype("int64")
         hour_idx = elapsed_min // 60
@@ -150,6 +158,14 @@ def resample_15m_to_htf(
             "source": grouped["source"].last().astype(str),
         }
     ).reset_index(drop=True)
+    if target_interval == "1H" and not resampled.empty:
+        close_ist = resampled["bar_close_time"].dt.tz_convert(IST)
+        open_bucket_ist = resampled["bar_open_time"].dt.tz_convert(IST)
+        session_close_ist = open_bucket_ist.dt.normalize() + pd.Timedelta(
+            hours=15, minutes=30
+        )
+        clamped_ist = close_ist.where(close_ist <= session_close_ist, session_close_ist)
+        resampled["bar_close_time"] = clamped_ist.dt.tz_convert("UTC")
     return resampled
 
 
