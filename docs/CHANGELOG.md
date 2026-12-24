@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.35] - 2026-12-24
+### Fixed & Added
+- **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT5-01`–`AUDIT5-03` remediation on `main` (`math.isfinite()` + `std_dev > 1e-12` skewness guard in `metrics.py`, `asyncio.to_thread(backup_sqlite_db)` + `.db.tmp` cleanup on error, and concurrent `asyncio.gather(asyncio.to_thread(...))` SQLite offloading in `/api/v1/risk/size-preview`; `223/223` pytest, `9/9` vitest, `mypy` `71` files clean, `vite build` `467ms`).
+
 ## [2.0.34] - 2026-12-24
 ### Fixed & Added
 - **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT4-01`–`AUDIT4-06` remediation on `main` (normalized `bar_open_time` Parquet dedup, pre-open/post-close/weekend tick filter + naive-UTC guard in `CandleAggregator`, `FeedWorker` clean-return backoff, recursive WS `1008` refresh retry, chart duplicate forming-bar guard, `deque(maxlen=500)` bounded `pending_reconciliations`; `220/220` pytest, `9/9` vitest, `mypy` `71` files clean, `vite build` `463ms`).

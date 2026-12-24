@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -134,14 +135,18 @@ async def preview_position_size(payload: SizePreviewRequest) -> dict[str, Any]:
         tier=tier,
         risk_capital_mode=payload.risk_capital_mode,
     )
-    resolved_lot, lot_src, lot_meta = resolve_contract_lot_size(
-        symbol=payload.symbol,
-        segment=payload.segment,
-        explicit_lot_size=payload.lot_size,
-    )
-    margin_rate = resolve_symbol_margin_rate(
-        symbol=payload.symbol,
-        segment=payload.segment,
+    (resolved_lot, lot_src, lot_meta), margin_rate = await asyncio.gather(
+        asyncio.to_thread(
+            resolve_contract_lot_size,
+            symbol=payload.symbol,
+            segment=payload.segment,
+            explicit_lot_size=payload.lot_size,
+        ),
+        asyncio.to_thread(
+            resolve_symbol_margin_rate,
+            symbol=payload.symbol,
+            segment=payload.segment,
+        ),
     )
     sized = calculate_position_size(
         segment=payload.segment,

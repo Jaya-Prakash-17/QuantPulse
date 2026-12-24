@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added & Fixed
+- **[Antigravity]** **Fifth Audit Remediation — `AUDIT5-01` through `AUDIT5-03` (`main`, `AGENT-013`, `AGENT-014`):**
+  - `AUDIT5-01` (`backend/app/backtest/metrics.py`): Tightened `std_dev` guard from `> 0.0` to `> 1e-12` and added `math.isfinite()` check on `scipy.stats.skew(..., bias=False)` so near-constant trade PnL arrays emit `None` (`null`) instead of `NaN` (preventing FastAPI HTTP 500 JSON errors).
+  - `AUDIT5-02` (`backend/app/routers/system.py`, `backend/app/models/database.py`): Offloaded `backup_sqlite_db()` via `asyncio.to_thread()` inside `trigger_sqlite_backup()` and cleaned up `quantpulse_*.db.tmp` on backup or replace failure after closing SQLite handles.
+  - `AUDIT5-03` (`backend/app/routers/risk.py`): Offloaded synchronous `resolve_contract_lot_size()` and `resolve_symbol_margin_rate()` concurrently via `asyncio.gather(asyncio.to_thread(...), asyncio.to_thread(...))` inside `preview_position_size()`.
+  - **Verified (`backend/tests/test_audit5_fixes.py` [New, 3 tests]):** `ruff check backend scripts` (clean), `mypy` (`71` files clean), `pytest backend/tests -v` (`223 passed, 1 warning in 35.61s`), `npm --prefix frontend run typecheck` (`0` errors), `npm --prefix frontend test -- --run` (`9 passed` across 2 files), and `npm --prefix frontend run build` (`467ms`).
 - **[Antigravity]** **Fourth Audit Remediation — `AUDIT4-01` through `AUDIT4-06` (`main`, `AGENT-012`, `AGENT-013`, `AGENT-014`):**
   - `AUDIT4-01` (`backend/app/storage/parquet_store.py`): Normalized incoming batches before concatenation in `append_candles()` and deduplicated strictly on `subset=["bar_open_time"]` (`keep="last"`), including single-batch inserts, eliminating duplicate rows when `bar_close_time` changes across `AUDIT3-01` or mixed sources.
   - `AUDIT4-02` (`backend/app/services/candle_aggregator.py`): Ignored weekend, pre-open (`< 09:15 IST`), and post-close (`>= 15:30 IST`) ticks during provisional bar aggregation (preventing phantom `08:15 IST` `1H` bars while still updating tick/staleness metrics), and guarded naive UTC inputs in `is_market_hours_ist()` and `is_feed_stale()`.

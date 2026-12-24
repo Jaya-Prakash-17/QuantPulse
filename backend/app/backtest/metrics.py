@@ -10,6 +10,7 @@ Single Responsibility: Pure statistical trade audit calculation.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -109,8 +110,9 @@ def compute_12_metric_audit(trades: list[TradeRecordForAudit]) -> TwelveMetricAu
 
     std_dev: float | None = float(np.std(nets, ddof=1)) if n >= 2 else None
 
-    if n >= 3 and std_dev is not None and std_dev > 0.0:
-        skew_val: float | None = float(skew(nets, bias=False))
+    if n >= 3 and std_dev is not None and std_dev > 1e-12:
+        raw_skew = float(skew(nets, bias=False))
+        skew_val: float | None = raw_skew if math.isfinite(raw_skew) else None
     else:
         skew_val = None
 

@@ -151,11 +151,20 @@ def backup_sqlite_db(
     dst_conn = sqlite3.connect(str(tmp_backup))
     try:
         src_conn.backup(dst_conn)
-    finally:
+    except Exception:
+        dst_conn.close()
+        src_conn.close()
+        tmp_backup.unlink(missing_ok=True)
+        raise
+    else:
         dst_conn.close()
         src_conn.close()
 
-    tmp_backup.replace(backup_path)
+    try:
+        tmp_backup.replace(backup_path)
+    except Exception:
+        tmp_backup.unlink(missing_ok=True)
+        raise
 
     snapshots = sorted(dest_dir.glob("quantpulse_*.db"))
     if retain >= 0 and len(snapshots) > retain:

@@ -309,7 +309,7 @@ async def connect_groww_broker(
 async def trigger_sqlite_backup() -> dict[str, str]:
     """Create an immediate sqlite3.backup hot snapshot (ARCH-003)."""
     try:
-        path: Path = backup_sqlite_db()
+        path: Path = await asyncio.to_thread(backup_sqlite_db)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "ok", "backup_file": path.name}
