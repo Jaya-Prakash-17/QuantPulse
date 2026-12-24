@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added & Fixed
+- **[Antigravity]** **Backtest Slippage Scaling, P&L Math Transparency, Stale-Style Badge & Comprehensive README (`main`, `AGENT-013`, `AGENT-014`):**
+  - `frontend/src/components/BacktestLab.tsx`:
+    - Fixed `percent` slippage 100× scaling bug in both `executeSingleBacktest()` and `executeBatchBacktest()` via shared `computeSlippageOverride()` (divides `%` input by `100` to match `cost_engine.py`'s decimal fraction and clamps `[0, 5]`).
+    - Added `handleSlippageModeChange()` resetting safe defaults (`"2"` ticks, `"0.10"` ₹/sh, `"0.05"` %) on mode change.
+    - Clarified option labels (`Ticks (× ₹0.05/sh)`, `INR / share`, `% of price`), dynamic value labels, live helper hint (`slippage-hint`), and toolbar summary pill (`toolbar-slippage-pill` alongside `Rollover:`).
+    - Added `Gross` subtext and exact reconciliation tooltip (`Price Gross - Rollover Slip - Total Charges = Net P&L`) on every `List of Trades` Net P&L cell.
+    - Added amber `stale-style-badge` (`Results from {style_profile} — click Run Backtest to refresh`) when `styleProfile` changes after a run.
+  - `frontend/src/App.test.tsx`: Added regression test asserting `percent` `0.05` sends `cost_overrides.slippage_value === 0.0005`, resets defaults on mode change, renders `Gross` + reconciliation tooltip, and displays `stale-style-badge`.
+  - `README.md`: Rewrote into a complete end-to-end user & operator guide covering architecture, resource budgets, quick start, ₹0 Bhavcopy/healing/daily sync workflow, optional Groww BYOK setup, all 5 screens, slippage unit guide, April 1, 2026 Indian cost table, expiry rollover, 13-tier risk engine, built-in strategies, testing commands, and troubleshooting.
+  - **Verified:** `pytest backend/tests -v` (`223 passed, 1 warning`), `npm --prefix frontend run typecheck` (`0` errors), `npm --prefix frontend test -- --run` (`10 passed` across 2 files), and `npm --prefix frontend run build` (`1.34s`).
 - **[Antigravity]** **Fifth Audit Remediation — `AUDIT5-01` through `AUDIT5-03` (`main`, `AGENT-013`, `AGENT-014`):**
   - `AUDIT5-01` (`backend/app/backtest/metrics.py`): Tightened `std_dev` guard from `> 0.0` to `> 1e-12` and added `math.isfinite()` check on `scipy.stats.skew(..., bias=False)` so near-constant trade PnL arrays emit `None` (`null`) instead of `NaN` (preventing FastAPI HTTP 500 JSON errors).
   - `AUDIT5-02` (`backend/app/routers/system.py`, `backend/app/models/database.py`): Offloaded `backup_sqlite_db()` via `asyncio.to_thread()` inside `trigger_sqlite_backup()` and cleaned up `quantpulse_*.db.tmp` on backup or replace failure after closing SQLite handles.

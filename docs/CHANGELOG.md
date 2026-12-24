@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.36] - 2026-12-24
+### Fixed & Changed
+- **[Antigravity]** `README.md` & `docs/SESSION_STATE.md`: Logged `BacktestLab.tsx` `percent` slippage ÷100 fix (`0.05%` -> `0.0005`), safe mode-switch defaults, `Slip:` toolbar pill, `Gross` + reconciliation tooltip in `List of Trades`, stale-style warning badge, regression test in `App.test.tsx`, and comprehensive end-to-end user guide rewrite in `README.md` (`223/223` pytest, `10/10` vitest, `vite build` `1.34s`).
+
 ## [2.0.35] - 2026-12-24
 ### Fixed & Added
 - **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT5-01`–`AUDIT5-03` remediation on `main` (`math.isfinite()` + `std_dev > 1e-12` skewness guard in `metrics.py`, `asyncio.to_thread(backup_sqlite_db)` + `.db.tmp` cleanup on error, and concurrent `asyncio.gather(asyncio.to_thread(...))` SQLite offloading in `/api/v1/risk/size-preview`; `223/223` pytest, `9/9` vitest, `mypy` `71` files clean, `vite build` `467ms`).

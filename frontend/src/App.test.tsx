@@ -83,6 +83,7 @@ function createMockFetch(options?: {
   const settingsPatches: unknown[] = [];
   const capaUnlocks: unknown[] = [];
   const sizePreviewBodies: Array<Record<string, unknown>> = [];
+  const backtestRunBodies: Array<Record<string, unknown>> = [];
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (options?.delayMs) {
@@ -556,6 +557,9 @@ function createMockFetch(options?: {
     }
 
     if (url.endsWith("/api/v1/backtest/run")) {
+      if (init?.body) {
+        backtestRunBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      }
       const auditSample = {
         total_trades: 12,
         win_rate_pct: 58.33,
@@ -708,7 +712,14 @@ function createMockFetch(options?: {
     return jsonResp({ detail: `Unhandled URL in mock: ${url}` }, 404);
   });
 
-  return { fetchMock, stageCalls, settingsPatches, capaUnlocks, sizePreviewBodies };
+  return {
+    fetchMock,
+    stageCalls,
+    settingsPatches,
+    capaUnlocks,
+    sizePreviewBodies,
+    backtestRunBodies,
+  };
 }
 
 describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
@@ -985,5 +996,49 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     await waitFor(() =>
       expect(screen.getByText(/Synced 18929 NSE Clearing margins/i)).toBeTruthy(),
     );
+  });
+
+  it("scales percent slippage by 1/100, resets defaults on mode change, reconciles P&L tooltip, and flags stale style", async () => {
+    const { fetchMock, backtestRunBodies } = createMockFetch({ withSignals: true });
+    const api = new QuantPulseApiClient("", fetchMock as unknown as typeof fetch);
+
+    render(<App apiClient={api} />);
+    await waitFor(() => expect(screen.getByLabelText("Backtest")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    await waitFor(() => expect(screen.getByTestId("toggle-global-properties-btn")).toBeTruthy());
+
+    // Open global Properties and switch slippage mode ticks -> percent (resets to "0.05")
+    fireEvent.click(screen.getByTestId("toggle-global-properties-btn"));
+    expect((screen.getByTestId("slippage-value-input") as HTMLInputElement).value).toBe("2");
+    fireEvent.change(screen.getByTestId("slippage-mode-select"), {
+      target: { value: "percent" },
+    });
+    expect((screen.getByTestId("slippage-value-input") as HTMLInputElement).value).toBe("0.05");
+    expect(screen.getByTestId("slippage-hint").textContent).toContain("0.0005");
+    expect(screen.getByTestId("toolbar-slippage-pill").textContent).toContain("0.05%");
+
+    fireEvent.change(screen.getByTestId("slippage-value-input"), {
+      target: { value: "0.05" },
+    });
+    fireEvent.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(backtestRunBodies.length).toBeGreaterThanOrEqual(1));
+
+    const overrides = backtestRunBodies[0].cost_overrides as Record<string, unknown>;
+    expect(overrides.slippage_mode).toBe("percent");
+    expect(overrides.slippage_value).toBeCloseTo(0.0005, 8);
+
+    // List of Trades shows Gross subtext + reconciliation formula tooltip
+    await waitFor(() => expect(screen.getByRole("tab", { name: "List of Trades" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: "List of Trades" }));
+    const netCell = await screen.findByTestId("bt-trade-net-1");
+    expect(netCell.textContent).toContain("Gross");
+    expect(netCell.getAttribute("title")).toContain("Price Gross");
+    expect(netCell.getAttribute("title")).toContain("Rollover Slip");
+    expect(netCell.getAttribute("title")).toContain("Total Charges");
+
+    // Changing style profile after run triggers stale-style amber badge
+    fireEvent.click(screen.getByRole("tab", { name: "Positional" }));
+    await waitFor(() => expect(screen.getByTestId("stale-style-badge")).toBeTruthy());
+    expect(screen.getByTestId("stale-style-badge").textContent).toContain("swing_core");
   });
 });

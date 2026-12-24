@@ -70,6 +70,12 @@ const AUDIT_METRICS: ReadonlyArray<{
   { key: "net_profit", label: "Net Profit After Costs", format: (r) => formatInr(r.net_profit) },
 ];
 
+const DEFAULT_SLIPPAGE_BY_MODE: Record<"ticks" | "rupees" | "percent", string> = {
+  ticks: "2",
+  rupees: "0.10",
+  percent: "0.05",
+};
+
 const DEFAULT_SAHIL_PARAMS: SahilParamsPayload = {
   adx_min: 25,
   adx_max: 75,
@@ -251,6 +257,51 @@ export function BacktestLab({
     return Math.min(max, Math.max(min, n));
   }
 
+  function computeSlippageOverride(
+    modeVal: "ticks" | "rupees" | "percent",
+    rawVal: string,
+  ): number {
+    if (modeVal === "percent") {
+      // Input is percent (e.g. "0.05" = 0.05%); backend expects decimal fraction (0.0005).
+      return safeNumber(rawVal, 0.05, 0, 5) / 100;
+    }
+    return safeNumber(rawVal, modeVal === "ticks" ? 2 : 0.1, 0, 100);
+  }
+
+  function formatSlippageHint(
+    modeVal: "ticks" | "rupees" | "percent",
+    rawVal: string,
+  ): string {
+    if (modeVal === "ticks") {
+      const v = safeNumber(rawVal, 2, 0, 100);
+      return `${v} ticks = ₹${(v * 0.05).toFixed(2)}/sh per leg`;
+    }
+    if (modeVal === "rupees") {
+      const v = safeNumber(rawVal, 0.1, 0, 100);
+      return `₹${v.toFixed(2)}/sh per leg (NOT per order)`;
+    }
+    const v = safeNumber(rawVal, 0.05, 0, 5);
+    return `${v}% = ${(v / 100).toFixed(4)} fraction per leg`;
+  }
+
+  function formatSlippagePill(
+    modeVal: "ticks" | "rupees" | "percent",
+    rawVal: string,
+  ): string {
+    if (modeVal === "ticks") {
+      return `Slip: ${safeNumber(rawVal, 2, 0, 100)} ticks`;
+    }
+    if (modeVal === "rupees") {
+      return `Slip: ₹${safeNumber(rawVal, 0.1, 0, 100)}/sh`;
+    }
+    return `Slip: ${safeNumber(rawVal, 0.05, 0, 5)}%`;
+  }
+
+  function handleSlippageModeChange(nextMode: "ticks" | "rupees" | "percent") {
+    setSlippageMode(nextMode);
+    setSlippageValStr(DEFAULT_SLIPPAGE_BY_MODE[nextMode]);
+  }
+
   function sanitizeSahilParams(p: SahilParamsPayload): SahilParamsPayload {
     const clamp = (v: number, fb: number, min: number, max: number) =>
       Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fb;
@@ -288,7 +339,7 @@ export function BacktestLab({
     const parsedLotSize = safeInt(lotSizeStr, 1, 1, 1_000_000);
     const parsedSttRatio = safeNumber(sttSellPctStr, effSeg === "FNO" ? 0.05 : 0.1, 0, 5) / 100;
     const parsedBrokerage = safeNumber(brokerageStr, 20, 0, 500);
-    const parsedSlippage = safeNumber(slippageValStr, 2, 0, 100);
+    const parsedSlippage = computeSlippageOverride(slippageMode, slippageValStr);
     const parsedMcRuns = safeInt(mcRunsStr, 10_000, 1_000, 25_000);
     const parsedSeed = safeInt(randomSeedStr, 42, 0, 2_147_483_647);
     const safeSahil = sanitizeSahilParams(sahilParams);
@@ -352,7 +403,7 @@ export function BacktestLab({
     const parsedCapital = safeNumber(initialCapitalStr, 1_000_000, 10_000, 1_000_000_000);
     const parsedSttRatio = safeNumber(sttSellPctStr, 0.05, 0, 5) / 100;
     const parsedBrokerage = safeNumber(brokerageStr, 20, 0, 500);
-    const parsedSlippage = safeNumber(slippageValStr, 2, 0, 100);
+    const parsedSlippage = computeSlippageOverride(slippageMode, slippageValStr);
     const safeSahil = sanitizeSahilParams(sahilParams);
     try {
       const res = await api.runBatchBacktest({
@@ -392,6 +443,10 @@ export function BacktestLab({
 
   const selectedTrade =
     report?.list_of_trades.find((t) => t.trade_id === selectedTradeId) ?? null;
+  const expectedStyleProfile =
+    styleProfile === "day_trading" ? "positional" : styleProfile;
+  const isStaleStyle =
+    report !== null && report.overview.style_profile !== expectedStyleProfile;
 
   function handleTradeListKeyDown(event: KeyboardEvent<HTMLTableSectionElement>) {
     if (!report || report.list_of_trades.length === 0) return;
@@ -497,15 +552,43 @@ export function BacktestLab({
           </label>
           <label className="space-y-0.5">
             <span className="font-sans text-[10px] text-slate-400">Slippage Mode</span>
-            <select value={slippageMode} onChange={(e) => setSlippageMode(e.target.value as "ticks" | "rupees" | "percent")} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white">
-              <option value="ticks">Ticks</option>
-              <option value="rupees">INR</option>
-              <option value="percent">%</option>
+            <select
+              data-testid="slippage-mode-select"
+              value={slippageMode}
+              onChange={(e) =>
+                handleSlippageModeChange(e.target.value as "ticks" | "rupees" | "percent")
+              }
+              className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+            >
+              <option value="ticks">Ticks (× ₹0.05/sh)</option>
+              <option value="rupees">INR / share</option>
+              <option value="percent">% of price</option>
             </select>
           </label>
           <label className="space-y-0.5">
-            <span className="font-sans text-[10px] text-slate-400">Slippage Val</span>
-            <input type="number" step="0.5" value={slippageValStr} onChange={(e) => setSlippageValStr(e.target.value)} className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+            <span className="font-sans text-[10px] text-slate-400">
+              {slippageMode === "ticks"
+                ? "Slippage (ticks)"
+                : slippageMode === "rupees"
+                  ? "Slippage (₹ / share)"
+                  : "Slippage (% / leg)"}
+            </span>
+            <input
+              type="number"
+              data-testid="slippage-value-input"
+              min="0"
+              max={slippageMode === "percent" ? "5" : "100"}
+              step={slippageMode === "percent" ? "0.01" : slippageMode === "rupees" ? "0.05" : "0.5"}
+              value={slippageValStr}
+              onChange={(e) => setSlippageValStr(e.target.value)}
+              className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+            />
+            <span
+              data-testid="slippage-hint"
+              className="block font-sans text-[9px] text-slate-400"
+            >
+              {formatSlippageHint(slippageMode, slippageValStr)}
+            </span>
           </label>
           <label className="space-y-0.5">
             <span className="font-sans text-[10px] text-slate-400">MC Mode / Runs</span>
@@ -756,6 +839,14 @@ export function BacktestLab({
               className="tabular-mono w-14 bg-transparent text-xs font-semibold text-white outline-none"
             />
           </label>
+          <button
+            type="button"
+            data-testid="toolbar-slippage-pill"
+            onClick={() => setShowGlobalProps(true)}
+            className="tabular-mono rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:border-cyan-500/40"
+          >
+            {formatSlippagePill(slippageMode, slippageValStr)}
+          </button>
           {(segment === "FNO" || mode === "batch") && (
             <button
               type="button"
@@ -994,27 +1085,37 @@ export function BacktestLab({
                   </button>
                 ))}
               </div>
-              {report?.overview.diagnostic && (
-                <span
-                  data-testid="backtest-diagnostic-banner"
-                  className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200"
-                >
-                  <strong className="mr-1.5 text-cyan-100">
-                    {report.overview.style_profile.toUpperCase()} •{" "}
-                    {report.overview.exec_tf ?? (report.overview.data_mode === "POSITIONAL_EOD_FALLBACK" ? "1D" : "—")}
-                  </strong>
-                  {report.overview.diagnostic.summary_note}
-                  {report.overview.diagnostic.cash_fallback_used_count > 0
-                    ? " • Cash-Equivalent Sizing"
-                    : ""}
-                  {report.overview.data_mode === "POSITIONAL_EOD_FALLBACK"
-                    ? " • POSITIONAL_EOD_FALLBACK (1W/1D/1D)"
-                    : ""}
-                  {report.properties.cost_schedule_applied
-                    ? ` • ${String(report.properties.cost_schedule_applied)}`
-                    : ""}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isStaleStyle && report && (
+                  <span
+                    data-testid="stale-style-badge"
+                    className="rounded border border-amber-500/40 bg-amber-950/35 px-2 py-0.5 text-[10px] font-medium text-amber-200"
+                  >
+                    Results from {report.overview.style_profile} — click Run Backtest to refresh
+                  </span>
+                )}
+                {report?.overview.diagnostic && (
+                  <span
+                    data-testid="backtest-diagnostic-banner"
+                    className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200"
+                  >
+                    <strong className="mr-1.5 text-cyan-100">
+                      {report.overview.style_profile.toUpperCase()} •{" "}
+                      {report.overview.exec_tf ?? (report.overview.data_mode === "POSITIONAL_EOD_FALLBACK" ? "1D" : "—")}
+                    </strong>
+                    {report.overview.diagnostic.summary_note}
+                    {report.overview.diagnostic.cash_fallback_used_count > 0
+                      ? " • Cash-Equivalent Sizing"
+                      : ""}
+                    {report.overview.data_mode === "POSITIONAL_EOD_FALLBACK"
+                      ? " • POSITIONAL_EOD_FALLBACK (1W/1D/1D)"
+                      : ""}
+                    {report.properties.cost_schedule_applied
+                      ? ` • ${String(report.properties.cost_schedule_applied)}`
+                      : ""}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 text-xs">
@@ -1218,8 +1319,15 @@ export function BacktestLab({
                               <td className="tabular-mono py-1.5 pr-2 text-[#F59E0B]">
                                 {formatInr(tr.total_charges)}
                               </td>
-                              <td className={`tabular-mono py-1.5 pr-2 font-semibold ${tr.net_pnl >= 0 ? "text-[#10B981]" : "text-[#EF4444]"}`}>
-                                {formatInr(tr.net_pnl)}
+                              <td
+                                data-testid={`bt-trade-net-${tr.trade_id}`}
+                                title={`Price Gross (${formatInr(tr.gross_pnl + (tr.rollover_slippage ?? 0))}) - Rollover Slip (${formatInr(tr.rollover_slippage ?? 0)}) - Total Charges (${formatInr(tr.total_charges)}) = Net P&L (${formatInr(tr.net_pnl)})`}
+                                className={`tabular-mono py-1.5 pr-2 font-semibold ${tr.net_pnl >= 0 ? "text-[#10B981]" : "text-[#EF4444]"}`}
+                              >
+                                <div>{formatInr(tr.net_pnl)}</div>
+                                <div className="text-[9px] font-normal text-slate-400">
+                                  Gross {formatInr(tr.gross_pnl)}
+                                </div>
                               </td>
                               <td className="tabular-mono py-1.5 text-slate-100">
                                 {formatNum(tr.realized_r)}R
