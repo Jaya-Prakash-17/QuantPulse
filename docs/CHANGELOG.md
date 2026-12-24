@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.25] - 2026-12-24
+### Added
+- **[Antigravity]** `AGENTS.md`: Added `AGENT-016` (**Feature-Branch Push Policy**) requiring agents to create and push a separate `feat/*` / `fix/*` branch and never push directly to `main` / `master` unless explicitly instructed.
+
 ## [2.0.24] - 2026-12-24
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md` & `config/cost_schedules.yaml`: Logged End-to-End Audit P0/P1/P2 fixes (`SINGLE_LOT_FALLBACK` T1 milestone/trail, pending TTL + SL invalidation, `GAP_CHASE_REJECTED` + re-anchoring, causal `daily_atr5` floor, pure `lot1_rr` Sahil target, 3-TF `ema_score_leader`, `POSITIONAL_EOD_FALLBACK` `1W/1D/1D`, DP `13.50` pre-GST = `₹15.93`, split-leg brokerage/slippage, persisted `react_consecutive_wins` via `0006_risk_react_wins`, backtest circuit-breaker sim, downward-only SPOS demerger guard, `END_OF_SERIES_MTM` separation, pre-`start_date` warmup, `plus_di`/`minus_di` persistence, and `BacktestLab` lot-size loading race).

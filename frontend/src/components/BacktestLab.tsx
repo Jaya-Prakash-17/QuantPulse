@@ -198,13 +198,18 @@ export function BacktestLab({
     };
   }, [api, symbol, segment]);
 
-  async function loadChartForSymbol(sym: string, intervalOverride?: ChartInterval) {
+  async function loadChartForSymbol(
+    sym: string,
+    intervalOverride?: ChartInterval,
+    segmentOverride?: Segment,
+  ) {
     const iv: ChartInterval = intervalOverride ?? chartInterval;
+    const effSeg: Segment = segmentOverride ?? segment;
     setIsChartLoading(true);
     try {
       const series = await api.fetchChartSeries({
         exchange,
-        segment,
+        segment: effSeg,
         interval: iv,
         symbol: sym,
         limit: 5000,
@@ -222,38 +227,78 @@ export function BacktestLab({
   function handleChartIntervalChange(nextInterval: ChartInterval) {
     setChartInterval(nextInterval);
     const activeSym = (report?.overview.symbol ?? symbol).trim().toUpperCase();
+    const activeSeg = report?.overview.segment ?? segment;
     if (activeSym) {
-      void loadChartForSymbol(activeSym, nextInterval);
+      void loadChartForSymbol(activeSym, nextInterval, activeSeg);
     }
   }
 
-  async function executeSingleBacktest(symOverride?: string) {
+  function safeNumber(raw: string, fallback: number, min: number, max: number): number {
+    const n = Number.parseFloat(raw);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function safeInt(raw: string, fallback: number, min: number, max: number): number {
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function sanitizeSahilParams(p: SahilParamsPayload): SahilParamsPayload {
+    const clamp = (v: number, fb: number, min: number, max: number) =>
+      Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fb;
+    return {
+      ...p,
+      adx_min: clamp(p.adx_min, 25, 5, 60),
+      adx_max: clamp(p.adx_max, 75, 30, 100),
+      di_dom_min: clamp(p.di_dom_min, 25, 0, 60),
+      di_opp_max: clamp(p.di_opp_max, 20, 0, 50),
+      rsi_period: Math.round(clamp(p.rsi_period, 5, 2, 30)),
+      rsi_oversold: clamp(p.rsi_oversold, 30, 5, 50),
+      rsi_overbought: clamp(p.rsi_overbought, 70, 50, 95),
+      reclaim_lookback: Math.round(clamp(p.reclaim_lookback, 3, 1, 10)),
+      reclaim_min_rsi: clamp(p.reclaim_min_rsi, 32, 5, 50),
+      reclaim_max_rsi: clamp(p.reclaim_max_rsi, 45, 20, 65),
+      atr_period: Math.round(clamp(p.atr_period, 5, 2, 30)),
+      lot1_rr: clamp(p.lot1_rr, 1.5, 0.5, 5.0),
+    };
+  }
+
+  async function executeSingleBacktest(symOverride?: string, segmentOverride?: Segment) {
     const cleanSym = (symOverride ?? symbol).trim().toUpperCase();
     if (!cleanSym) return;
+    const effSeg: Segment = segmentOverride ?? segment;
+    const fromBatchRow = Boolean(symOverride);
     setSymbol(cleanSym);
     setMode("single");
     setIsRunning(true);
     setError(null);
+    if (fromBatchRow) {
+      setLotSizeEdited(false);
+    }
 
-    const parsedCapital = Math.max(10_000, Number.parseFloat(initialCapitalStr || "1000000"));
-    const parsedLotSize = Math.max(1, Number.parseInt(lotSizeStr || "1", 10));
-    const parsedSttRatio = Number.parseFloat(sttSellPctStr || "0.05") / 100;
-    const parsedBrokerage = Number.parseFloat(brokerageStr || "20");
-    const parsedSlippage = Number.parseFloat(slippageValStr || "2");
-    const parsedMcRuns = Math.min(25_000, Math.max(1_000, Number.parseInt(mcRunsStr || "10000", 10)));
-    const parsedSeed = Math.max(0, Number.parseInt(randomSeedStr || "42", 10));
+    const parsedCapital = safeNumber(initialCapitalStr, 1_000_000, 10_000, 1_000_000_000);
+    const parsedLotSize = safeInt(lotSizeStr, 1, 1, 1_000_000);
+    const parsedSttRatio = safeNumber(sttSellPctStr, effSeg === "FNO" ? 0.05 : 0.1, 0, 5) / 100;
+    const parsedBrokerage = safeNumber(brokerageStr, 20, 0, 500);
+    const parsedSlippage = safeNumber(slippageValStr, 2, 0, 100);
+    const parsedMcRuns = safeInt(mcRunsStr, 10_000, 1_000, 25_000);
+    const parsedSeed = safeInt(randomSeedStr, 42, 0, 2_147_483_647);
+    const safeSahil = sanitizeSahilParams(sahilParams);
+    const execIv: ChartInterval = styleMeta.execTf === "1H" ? "1H" : "1D";
 
     try {
       const [res] = await Promise.all([
         api.runBacktest({
           symbol: cleanSym,
           exchange,
-          segment,
+          segment: effSeg,
           strategy_key: strategyKey,
           style_profile: styleProfile,
           initial_capital: parsedCapital,
           tick_size: 0.05,
-          lot_size: lotSizeEdited ? parsedLotSize : null,
+          lot_size: fromBatchRow || !lotSizeEdited ? null : parsedLotSize,
           start_date: startDate.trim() || null,
           end_date: endDate.trim() || null,
           cash_fallback_on_oversized: cashFallbackOnOversized,
@@ -261,7 +306,7 @@ export function BacktestLab({
           random_seed: parsedSeed,
           mc_runs: parsedMcRuns,
           mc_mode: mcMode,
-          sahil_params: sahilParams,
+          sahil_params: safeSahil,
           cost_overrides: {
             stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
             brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
@@ -270,9 +315,9 @@ export function BacktestLab({
             include_dp_charges: includeDp,
           },
         }),
-        loadChartForSymbol(cleanSym, styleMeta.execTf === "1H" ? "1H" : "1D"),
+        loadChartForSymbol(cleanSym, execIv, effSeg),
       ]);
-      setChartInterval(styleMeta.execTf === "1H" ? "1H" : "1D");
+      setChartInterval(execIv);
       setReport(res);
       setSelectedTradeId(res.list_of_trades[0]?.trade_id ?? null);
       api
@@ -290,7 +335,8 @@ export function BacktestLab({
     setIsBatchRunning(true);
     setError(null);
     setMode("batch");
-    const parsedCapital = Math.max(10_000, Number.parseFloat(initialCapitalStr || "1000000"));
+    const parsedCapital = safeNumber(initialCapitalStr, 1_000_000, 10_000, 1_000_000_000);
+    const safeSahil = sanitizeSahilParams(sahilParams);
     try {
       const res = await api.runBatchBacktest({
         exchange,
@@ -300,9 +346,9 @@ export function BacktestLab({
         initial_capital: parsedCapital,
         start_date: startDate.trim() || null,
         end_date: endDate.trim() || null,
-        directions,
+        directions: directions.length > 0 ? directions : ["LONG", "SHORT"],
         cash_fallback_on_oversized: cashFallbackOnOversized,
-        sahil_params: sahilParams,
+        sahil_params: safeSahil,
       });
       setBatchReport(res);
     } catch (err) {
@@ -480,7 +526,10 @@ export function BacktestLab({
             <button
               type="button"
               data-testid="bt-mode-single"
-              onClick={() => setMode("single")}
+              onClick={() => {
+                setError(null);
+                setMode("single");
+              }}
               className={`rounded px-2.5 py-1 font-semibold ${
                 mode === "single" ? "bg-[#06B6D4] text-slate-950" : "text-slate-400 hover:text-white"
               }`}
@@ -490,7 +539,10 @@ export function BacktestLab({
             <button
               type="button"
               data-testid="bt-mode-batch"
-              onClick={() => setMode("batch")}
+              onClick={() => {
+                setError(null);
+                setMode("batch");
+              }}
               className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
                 mode === "batch" ? "bg-[#06B6D4] text-slate-950" : "text-slate-400 hover:text-white"
               }`}
@@ -708,7 +760,7 @@ export function BacktestLab({
                   {batchReport.results.map((r) => (
                     <tr
                       key={r.symbol}
-                      onClick={() => void executeSingleBacktest(r.symbol)}
+                      onClick={() => void executeSingleBacktest(r.symbol, "FNO")}
                       className="cursor-pointer hover:bg-[#161F30]/70"
                     >
                       <td className="py-1.5 px-2 font-sans font-bold text-cyan-300">{r.symbol}</td>

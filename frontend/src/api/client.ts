@@ -415,9 +415,18 @@ export class QuantPulseApiClient {
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
       try {
-        const parsed = (await response.json()) as { detail?: string };
+        const parsed = (await response.json()) as {
+          detail?: string | Array<{ loc?: Array<string | number>; msg?: string }>;
+        };
         if (parsed && typeof parsed.detail === "string") {
           detail = parsed.detail;
+        } else if (parsed && Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+          detail = `HTTP ${response.status}: ${parsed.detail
+            .map((item) => {
+              const loc = Array.isArray(item.loc) ? item.loc.join(".") : "field";
+              return `${loc} (${item.msg ?? "invalid"})`;
+            })
+            .join(" • ")}`;
         }
       } catch {
         // Leave fallback status string if body is not JSON

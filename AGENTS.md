@@ -14,7 +14,7 @@
 - **`AGENT-005` (V1 Paper-Only Hard Lock):** MUST keep `EXECUTION_MODE=PAPER_ONLY` enforced in V1. MUST NOT call live broker order endpoints, place real-money orders, or prompt the user to enable live execution during V1 build phases.
 - **`AGENT-006` (Secrets Hygiene):** MUST NOT read `.env`, OS credential stores, or private keys, and MUST NOT print tokens or personal account data to logs or summaries.
 
-## 2. Engineering, SOLID, Context & Changelog Rules (`AGENT-007` to `AGENT-015`)
+## 2. Engineering, SOLID, Context & Changelog Rules (`AGENT-007` to `AGENT-016`)
 - **`AGENT-007` (Minimal Context Loading):** Load ONLY `AGENTS.md`, `docs/MEMORY_CONTEXT.md`, `docs/SESSION_STATE.md`, `docs/INDEX.md`, and the 1–2 volume files specified for the current phase. Use targeted search and line-range reads rather than dumping the whole repo.
 - **`AGENT-008` (Inspect Before Writing):** Inspect existing directory layout and interfaces before creating files; do not duplicate existing modules.
 - **`AGENT-009` (Small Diffs & Test-First Gates):** Run the narrowest relevant `pytest` / typecheck / build suite first, then the full phase gate. MUST NOT weaken or delete tests to force a green gate.
@@ -35,3 +35,4 @@
   2. Update [`CHANGELOG.md`](./CHANGELOG.md) (and `docs/` + [`docs/CHANGELOG.md`](./docs/CHANGELOG.md) when contracts, specs, or architecture change — or return exact entries to the parent coordinator if working read-only/isolated),
   3. Update [`docs/SESSION_STATE.md`](./docs/SESSION_STATE.md) at phase/session boundaries (`AGENT-011`), and
   4. Verify changes with targeted tests and report only directly observed results (`AGENT-010`).
+- **`AGENT-016` (Feature-Branch Push Policy):** When asked to commit and push changes, MUST create a separate descriptive feature/fix branch (e.g., `feat/...` or `fix/...`) and push **only** that branch to `origin` (`git push -u origin <branch>`). MUST NOT push directly to `main` / `master` or force-push unless the user explicitly instructs otherwise.

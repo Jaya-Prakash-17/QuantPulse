@@ -193,6 +193,7 @@ export function BacktestTradeChart({
           position: tr.direction === "LONG" ? "belowBar" : "aboveBar",
           color: isSelected ? "#FACC15" : tr.direction === "LONG" ? "#10B981" : "#EF4444",
           shape: tr.direction === "LONG" ? "arrowUp" : "arrowDown",
+          size: isSelected ? 2 : 1,
           text: `${tr.direction === "LONG" ? "L" : "S"}#${tr.trade_id}`,
         });
       }
@@ -362,6 +363,17 @@ export function BacktestTradeChart({
           <span className="rounded bg-[#161F30] px-1.5 py-0.5 text-[10px] text-slate-300">
             {trades.length} trade(s)
           </span>
+
+          {candles.length > 0 && trades.length > 0 && (
+            <button
+              type="button"
+              data-testid="bt-fit-all-trades"
+              onClick={() => chartRef.current?.timeScale().fitContent()}
+              className="rounded border border-[#2A3142] bg-[#111827] px-2 py-0.5 text-[10px] font-semibold text-cyan-300 hover:border-cyan-400 hover:text-white"
+            >
+              Fit All Trades
+            </button>
+          )}
           {selectedTrade && (
             <>
               <span
