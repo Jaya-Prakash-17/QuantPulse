@@ -61,6 +61,7 @@ export function RiskJournalScreen({
   // Delete confirmation modal state
   const [pendingDeleteIds, setPendingDeleteIds] = useState<number[] | null>(null);
   const [recalcRiskOnDelete, setRecalcRiskOnDelete] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // CAPA Unlock state (UI-006 #4: strictly empty guided input)
   const [capaNote, setCapaNote] = useState<string>("");
@@ -162,6 +163,7 @@ export function RiskJournalScreen({
   async function handleConfirmDelete() {
     if (!pendingDeleteIds || pendingDeleteIds.length === 0) return;
     setIsDeleting(true);
+    setDeleteError(null);
     setError(null);
     setActionMsg(null);
     try {
@@ -176,9 +178,12 @@ export function RiskJournalScreen({
       setCheckedIds((prev) => prev.filter((id) => !res.deleted_ids.includes(id)));
       setPendingDeleteIds(null);
       setRecalcRiskOnDelete(false);
+      setDeleteError(null);
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to delete paper trade(s)");
+      const msg = err instanceof ApiError ? err.detail : "Failed to delete paper trade(s)";
+      setDeleteError(msg);
+      setError(msg);
     } finally {
       setIsDeleting(false);
     }
@@ -492,7 +497,10 @@ export function RiskJournalScreen({
                 <button
                   type="button"
                   data-testid="bulk-delete-btn"
-                  onClick={() => setPendingDeleteIds(checkedIds)}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setPendingDeleteIds(checkedIds);
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -672,7 +680,10 @@ export function RiskJournalScreen({
                             data-testid={`delete-trade-btn-${tr.id}`}
                             aria-label={`Delete trade ${tr.id}`}
                             title={`Delete ${tr.symbol} #${tr.id}`}
-                            onClick={() => setPendingDeleteIds([tr.id])}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setPendingDeleteIds([tr.id]);
+                            }}
                             className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -842,6 +853,15 @@ export function RiskJournalScreen({
                 Recalculate risk state / loss streak from remaining closed trades
               </label>
             )}
+            {deleteError && (
+              <div
+                role="alert"
+                data-testid="delete-modal-error"
+                className="mt-3 rounded-lg border border-rose-500/50 bg-rose-950/60 px-3 py-2 text-xs text-rose-200"
+              >
+                {deleteError}
+              </div>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -850,6 +870,7 @@ export function RiskJournalScreen({
                 onClick={() => {
                   setPendingDeleteIds(null);
                   setRecalcRiskOnDelete(false);
+                  setDeleteError(null);
                 }}
                 className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-slate-500"
               >

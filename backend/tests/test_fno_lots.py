@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -11,10 +12,17 @@ import httpx
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.app.core.config import settings
 from backend.app.main import create_app
-from backend.app.models.database import get_async_engine
+from backend.app.models import database as database_mod
+from backend.app.models.database import ensure_database_schema
+from backend.app.routers import backtest as backtest_mod
+from backend.app.routers import paper as paper_mod
+from backend.app.routers import risk as risk_mod
+from backend.app.routers import screener as screener_mod
+from backend.app.services import runtime_state as runtime_state_mod
 from backend.app.storage.csv_importer import resample_1d_to_htf
 from backend.app.storage.parquet_store import write_candles
 from backend.data.fno_lots import (
@@ -112,7 +120,23 @@ class TestFnoLotEndToEndPnlAndApis:
     ) -> None:
         monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
         db_file = tmp_path / "data" / "quantpulse.db"
+        db_file.parent.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(settings.sqlite, "db_path", str(db_file))
+
+        # Isolate SQLAlchemy engine/sessionmaker so tests never write to live data/quantpulse.db
+        iso_engine = create_async_engine(
+            f"sqlite+aiosqlite:///{db_file}",
+            echo=False,
+            pool_size=1,
+            max_overflow=0,
+            pool_pre_ping=True,
+        )
+        iso_sf = async_sessionmaker(iso_engine, class_=AsyncSession, expire_on_commit=False)
+        monkeypatch.setattr(database_mod, "_async_engine", iso_engine)
+        monkeypatch.setattr(database_mod, "AsyncSessionLocal", iso_sf)
+        for mod in (backtest_mod, paper_mod, risk_mod, screener_mod, runtime_state_mod):
+            monkeypatch.setattr(mod, "AsyncSessionLocal", iso_sf)
+        asyncio.run(ensure_database_schema(iso_engine))
 
         # Populate NSE lot sizes in isolated test DB
         upsert_fno_lot_sizes(parse_nse_fo_mktlots_csv(SAMPLE_NSE_CSV), db_path=db_file)
@@ -208,8 +232,7 @@ class TestFnoLotEndToEndPnlAndApis:
         assert pending_close.status_code == 409
 
         # Simulate trigger fill at 1200.0, then +10 INR move -> Gross P&L = 10 * 500 = +5,000 INR
-        actual_db = str(get_async_engine().url.database)
-        with closing(sqlite3.connect(actual_db)) as conn:
+        with closing(sqlite3.connect(str(db_file))) as conn:
             conn.execute(
                 "UPDATE paper_trades SET status='OPEN', lot2_status='OPEN', entry_price=1200.0 "
                 "WHERE id=?",
