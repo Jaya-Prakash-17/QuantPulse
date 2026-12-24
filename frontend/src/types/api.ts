@@ -702,6 +702,9 @@ export interface BatchBacktestRow {
   profit_factor: number | null;
   net_profit: number;
   net_profit_pct: number;
+  gross_pnl?: number;
+  total_charges?: number;
+  rollover_count?: number;
   max_drawdown_pct: number;
   expectancy_r: number;
   skewness: number | null;

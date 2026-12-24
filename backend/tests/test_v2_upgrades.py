@@ -18,12 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from backend.app.backtest.exporter import export_batch_backtest, export_single_backtest
 from backend.app.core.config import settings
+from backend.app.journal import paper_simulator as paper_sim_mod
 from backend.app.journal.paper_simulator import PaperOrderStageRequest, PaperTradingSimulator
 from backend.app.models.database import ensure_database_schema
-from backend.app.models.tables import PaperTrade
+from backend.app.models.tables import PaperTrade, RiskState
 from backend.app.risk.circuit_breaker import RiskEngineService
+from backend.app.routers import backtest as backtest_router
 from backend.app.routers import catalog as catalog_router
 from backend.app.routers import paper as paper_router
+from backend.app.routers import screener as screener_router
 from backend.app.storage.parquet_store import write_candles
 
 
@@ -358,3 +361,442 @@ def test_master_branding_preserves_sahil_5param_key() -> None:
     strategies = res.json()["strategies"]
     core = next(s for s in strategies if s["key"] == "sahil_5param")
     assert "MASTER" in core["name"]
+
+
+@pytest.mark.asyncio
+async def test_audit6_01_multi_bar_causal_lot2_trailing_no_lookahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    engine, sf, sim = await _make_isolated_sim(tmp_path)
+    paper_sim_mod._EXEC_PARQUET_SIG_CACHE.clear()
+    try:
+        base_d = datetime(2026, 6, 1, 3, 45, tzinfo=UTC)
+        bar_rows: list[tuple[datetime, float, float, float, float]] = []
+        # 10 calm warmup bars (range ~2.0)
+        for i in range(10):
+            o = 100.0 + i * 0.5
+            bar_rows.append((base_d + timedelta(days=i), o, o + 1.5, o - 0.5, o + 0.8))
+        # Day 10: Lot 1 exit bar
+        exit_d = base_d + timedelta(days=10)
+        exit_close = exit_d + timedelta(hours=6, minutes=15)
+        bar_rows.append((exit_d, 108.0, 111.0, 107.0, 110.0))
+        # 7 subsequent bars where Bar 3 spikes massively (range 18.0) and later bars hold high
+        bar_rows.extend(
+            [
+                (base_d + timedelta(days=11), 110.0, 112.0, 109.0, 111.0),  # bar 1 calm
+                (base_d + timedelta(days=12), 111.0, 113.0, 110.0, 112.0),  # bar 2 calm
+                (base_d + timedelta(days=13), 112.0, 130.0, 112.0, 128.0),  # bar 3 spike
+                (base_d + timedelta(days=14), 128.0, 130.0, 126.0, 129.0),  # bar 4 high
+                (base_d + timedelta(days=15), 129.0, 132.0, 128.0, 131.0),  # bar 5 high
+                (base_d + timedelta(days=16), 131.0, 134.0, 130.0, 133.0),  # bar 6 high
+                (base_d + timedelta(days=17), 133.0, 136.0, 132.0, 135.0),  # bar 7 trail > 100
+            ]
+        )
+        write_candles(_daily_bar_df(bar_rows), "NSE", "CASH", "1D", "CAUSALTEST")
+
+        async with sf() as session:
+            trade = PaperTrade(
+                symbol="CAUSALTEST",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="positional",
+                direction="LONG",
+                order_type="BUY_STOP",
+                entry_time_utc=base_d + timedelta(days=8),
+                entry_price=100.0,
+                initial_sl=95.0,
+                current_sl=95.0,
+                planned_r_rupees=500.0,
+                total_qty=100,
+                lot1_qty=50,
+                lot2_qty=50,
+                lot1_status="CLOSED",
+                lot1_exit_price=110.0,
+                lot1_exit_time_utc=exit_close,
+                lot2_status="OPEN",
+                status="PARTIAL",
+                five_param_snapshot_json=(
+                    '{"exec_tf":"1D","tick_size":0.05,'
+                    f'"last_simulated_bar_utc":"{exit_close.isoformat()}"}}'
+                ),
+            )
+            session.add(trade)
+            await session.commit()
+            await session.refresh(trade)
+            tid = trade.id
+
+        observed_calls: list[tuple[int, float | None]] = []
+        orig_trail = paper_sim_mod.compute_runner_trail_stop
+
+        def _spy_trail(**kwargs: Any) -> Any:
+            observed_calls.append(
+                (len(kwargs["bars_since_lot1"]), kwargs.get("exec_atr5"))
+            )
+            return orig_trail(**kwargs)
+
+        monkeypatch.setattr(paper_sim_mod, "compute_runner_trail_stop", _spy_trail)
+
+        await sim.simulate_from_parquet_candles(
+            exchange="NSE", as_of_utc=base_d + timedelta(days=20)
+        )
+
+        # Every bar after Lot 1 exit evaluated (NOT frozen by _EXEC_PARQUET_SIG_CACHE)
+        assert len(observed_calls) == 7
+        # Bar 1 ATR(5) must NOT reflect Bar 3's 18-point range spike
+        bar1_atr = observed_calls[0][1]
+        bar3_atr = observed_calls[2][1]
+        assert bar1_atr is not None and bar1_atr < 3.0
+        assert bar3_atr is not None and bar3_atr > 4.5
+        # Global signature cache untouched during historical replay
+        assert all(key[1] != tid for key in paper_sim_mod._EXEC_PARQUET_SIG_CACHE)
+
+        async with sf() as session:
+            done = (
+                await session.execute(select(PaperTrade).where(PaperTrade.id == tid))
+            ).scalar_one()
+            assert done.current_sl is not None and done.current_sl > 100.0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_audit6_02_opening_bell_sl_breach_invalidates_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    engine, sf, sim = await _make_isolated_sim(tmp_path)
+    try:
+        staged = await sim.stage_order(
+            PaperOrderStageRequest(
+                symbol="OPENGAP",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="positional",
+                direction="LONG",
+                order_type="BUY_STOP",
+                trigger_price=100.0,
+                initial_sl=95.0,
+                lot1_target=110.0,
+                lot_size=1,
+            ),
+            total_capital=1_000_000.0,
+        )
+        t_next = datetime.now(UTC) + timedelta(days=1)
+        write_candles(
+            _daily_bar_df([(t_next, 94.0, 102.0, 93.0, 101.0)]),
+            "NSE",
+            "CASH",
+            "1D",
+            "OPENGAP",
+        )
+        res = await sim.simulate_from_parquet_candles(
+            exchange="NSE", as_of_utc=t_next + timedelta(days=1)
+        )
+        assert res["triggered_count"] == 0
+        assert res["closed_count"] == 0
+        assert res["expired_count"] == 1
+        assert res["updates"][0]["event"] == "INVALIDATED_SL"
+
+        async with sf() as session:
+            row = (
+                await session.execute(
+                    select(PaperTrade).where(PaperTrade.id == staged.trade_id)
+                )
+            ).scalar_one()
+            assert row.status == "CANCELLED"
+            assert "SETUP_INVALIDATED_SL" in str(row.capa_notes or "")
+    finally:
+        await engine.dispose()
+
+
+def test_audit6_03_batch_backtest_populates_financial_export_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    dummy_df = _daily_bar_df(
+        [(datetime(2026, 1, 1, 3, 45, tzinfo=UTC) + timedelta(days=i), 100, 101, 99, 100)
+         for i in range(10)]
+    )
+    monkeypatch.setattr(
+        backtest_router,
+        "_load_mtf_frames",
+        lambda *_a, **_kw: (dummy_df, dummy_df, dummy_df, False, dummy_df, dummy_df, dummy_df),
+    )
+    monkeypatch.setattr(
+        backtest_router,
+        "resolve_contract_lot_size",
+        lambda **_kw: (100, "MOCK", None),
+    )
+
+    fake_report = SimpleNamespace(
+        overview={
+            "total_trades": 2,
+            "win_rate_pct": 50.0,
+            "profit_factor": 6.0,
+            "net_profit": 4350.0,
+            "net_profit_pct": 0.435,
+            "max_drawdown_pct": 0.12,
+            "data_mode": "MTF",
+        },
+        performance_summary={"all": SimpleNamespace(skewness=0.5)},
+        open_position_mtm=None,
+        list_of_trades=[
+            SimpleNamespace(
+                gross_pnl=6000.0, total_charges=450.0, rollover_count=1, realized_r=2.0
+            ),
+            SimpleNamespace(
+                gross_pnl=-1000.0, total_charges=200.0, rollover_count=0, realized_r=-0.5
+            ),
+        ],
+        properties={"cost_schedule_version": "2026-04-01"},
+        cost_schedule_version="2026-04-01",
+    )
+    monkeypatch.setattr(backtest_router.BacktestEngine, "run", lambda self, **_kw: fake_report)
+
+    batch_out = backtest_router._run_batch_backtest_sync(
+        symbols=["RELIANCE"],
+        exchange="NSE",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style=backtest_router.StyleProfile.POSITIONAL,
+        initial_capital=1_000_000.0,
+        start_date=None,
+        end_date=None,
+        directions=("LONG",),
+        cash_fallback_on_oversized=True,
+        sahil_params=None,
+    )
+    row = batch_out["results"][0]
+    assert row["gross_pnl"] == 5000.0
+    assert row["total_charges"] == 650.0
+    assert row["rollover_count"] == 1
+
+    xlsx = export_batch_backtest(batch_out, fmt="xlsx", output_path=tmp_path / "batch_audit6.xlsx")
+    wb = load_workbook(xlsx)
+    ws = wb["Per-Symbol Breakdown"]
+    hdr = [c.value for c in ws[1]]
+    vals = [c.value for c in ws[2]]
+    mapped = dict(zip(hdr, vals, strict=True))
+    assert mapped["Gross P&L"] == 5000.0
+    assert mapped["Total Charges"] == 650.0
+    assert mapped["Rollovers"] == 1
+
+
+@pytest.mark.asyncio
+async def test_audit6_04_overnight_gap_through_sl_waives_behavior_penalty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    engine, sf, sim = await _make_isolated_sim(tmp_path)
+    try:
+        t0 = datetime(2026, 7, 1, 3, 45, tzinfo=UTC)
+        t1 = t0 + timedelta(days=1)
+        write_candles(
+            _daily_bar_df([(t1, 88.0, 90.0, 87.0, 89.0)]),
+            "NSE",
+            "CASH",
+            "1D",
+            "GAPSL",
+        )
+        async with sf() as session:
+            trade = PaperTrade(
+                symbol="GAPSL",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="positional",
+                direction="LONG",
+                order_type="BUY_STOP",
+                entry_time_utc=t0,
+                entry_price=100.0,
+                initial_sl=95.0,
+                current_sl=95.0,
+                planned_r_rupees=500.0,
+                total_qty=100,
+                lot1_qty=0,
+                lot2_qty=100,
+                lot1_status="OPEN",
+                lot2_status="OPEN",
+                status="OPEN",
+                five_param_snapshot_json='{"exec_tf":"1D","tick_size":0.05}',
+            )
+            session.add(trade)
+            await session.commit()
+            await session.refresh(trade)
+            tid = trade.id
+
+        res = await sim.simulate_from_parquet_candles(
+            exchange="NSE", as_of_utc=t1 + timedelta(days=1)
+        )
+        assert res["closed_count"] == 1
+
+        async with sf() as session:
+            done = (
+                await session.execute(select(PaperTrade).where(PaperTrade.id == tid))
+            ).scalar_one()
+            assert done.status == "CLOSED"
+            assert done.behavior_penalty == 0
+    finally:
+        await engine.dispose()
+
+
+def test_audit6_05_sync_endpoints_survive_paper_simulation_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    async def _fake_sync_date_range(self: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(
+            dates_attempted=1,
+            dates_skipped_checkpoint=0,
+            dates_holiday_or_404=0,
+            dates_failed=0,
+            rows_written_cm=10,
+            rows_written_fo=5,
+        )
+
+    async def _boom(self: Any, **_kw: Any) -> dict[str, Any]:
+        raise RuntimeError("corrupt parquet")
+
+    async def _fake_backfill(self: Any, **_kw: Any) -> int:
+        return 5
+
+    async def _fake_resolve(**_kw: Any) -> str:
+        return "RELIANCE"
+
+    monkeypatch.setattr(screener_router.NSEBhavcopyClient, "sync_date_range", _fake_sync_date_range)
+    monkeypatch.setattr(PaperTradingSimulator, "simulate_from_parquet_candles", _boom)
+    monkeypatch.setattr(
+        screener_router.HistoricalBackfillService, "backfill_symbol", _fake_backfill
+    )
+
+    mini = FastAPI()
+    mini.state.runtime = SimpleNamespace(
+        broker_mode="MOCK",
+        broker_connected=True,
+        adapter=object(),
+        credentials=SimpleNamespace(has_groww_credentials=lambda: False),
+        resolve_groww_symbol=_fake_resolve,
+    )
+    mini.include_router(screener_router.router)
+    client = TestClient(mini)
+
+    r1 = client.post("/api/v1/screener/sync-bhavcopy", json={"days_back": 1})
+    assert r1.status_code == 200
+    assert r1.json()["paper_simulation"] is None
+    assert "corrupt parquet" in r1.json()["paper_simulation_error"]
+
+    r2 = client.post(
+        "/api/v1/screener/backfill",
+        json={"symbols": ["RELIANCE"], "intervals": ["1D"]},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["paper_simulation"] is None
+    assert "corrupt parquet" in r2.json()["paper_simulation_error"]
+
+
+@pytest.mark.asyncio
+async def test_audit6_06_recalculate_risk_state_uses_chronological_exit_order(
+    tmp_path: Path,
+) -> None:
+    engine, sf, sim = await _make_isolated_sim(tmp_path)
+    try:
+        async with sf() as session:
+            session.add(
+                RiskState(
+                    strategy_key="sahil_5param",
+                    style_profile="positional",
+                    total_capital=1_000_000.0,
+                    risk_mode="CONSERVATIVE",
+                    logged_losses_count=2,
+                    system_accuracy_pct=21.0,
+                    current_loss_streak=0,
+                    circuit_state="INDIFFERENT",
+                    current_obs_pct=0.19,
+                    current_oas=520,
+                    size_multiplier=1.0,
+                    react_consecutive_wins=0,
+                )
+            )
+            # id=1 (loss) exited AFTER id=2 (win)
+            session.add_all(
+                [
+                    PaperTrade(
+                        id=1,
+                        symbol="LOSS_LATER",
+                        segment="CASH",
+                        strategy_key="sahil_5param",
+                        style_profile="positional",
+                        direction="LONG",
+                        order_type="BUY_STOP",
+                        entry_price=100.0,
+                        initial_sl=95.0,
+                        current_sl=95.0,
+                        planned_r_rupees=500.0,
+                        total_qty=100,
+                        lot1_qty=0,
+                        lot2_qty=100,
+                        lot2_exit_time_utc=datetime(2026, 6, 10, 10, 0, tzinfo=UTC),
+                        net_pnl=-500.0,
+                        status="CLOSED",
+                    ),
+                    PaperTrade(
+                        id=2,
+                        symbol="WIN_EARLIER",
+                        segment="CASH",
+                        strategy_key="sahil_5param",
+                        style_profile="positional",
+                        direction="LONG",
+                        order_type="BUY_STOP",
+                        entry_price=100.0,
+                        initial_sl=95.0,
+                        current_sl=95.0,
+                        planned_r_rupees=500.0,
+                        total_qty=100,
+                        lot1_qty=0,
+                        lot2_qty=100,
+                        lot2_exit_time_utc=datetime(2026, 6, 5, 10, 0, tzinfo=UTC),
+                        net_pnl=1000.0,
+                        status="CLOSED",
+                    ),
+                    PaperTrade(
+                        id=3,
+                        symbol="TO_DELETE",
+                        segment="CASH",
+                        strategy_key="sahil_5param",
+                        style_profile="positional",
+                        direction="LONG",
+                        order_type="BUY_STOP",
+                        entry_price=100.0,
+                        initial_sl=95.0,
+                        current_sl=95.0,
+                        planned_r_rupees=500.0,
+                        total_qty=100,
+                        lot1_qty=0,
+                        lot2_qty=100,
+                        lot2_exit_time_utc=datetime(2026, 6, 11, 10, 0, tzinfo=UTC),
+                        net_pnl=-200.0,
+                        status="CLOSED",
+                    ),
+                ]
+            )
+            await session.commit()
+
+        deleted = await sim.delete_trades([3], recalculate_risk_state=True)
+        assert deleted == [3]
+
+        async with sf() as session:
+            rs = (
+                await session.execute(
+                    select(RiskState).where(
+                        RiskState.strategy_key == "sahil_5param",
+                        RiskState.style_profile == "positional",
+                    )
+                )
+            ).scalar_one()
+            assert rs.logged_losses_count == 1
+            assert rs.current_loss_streak == 1
+    finally:
+        await engine.dispose()

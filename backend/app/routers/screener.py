@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
@@ -53,6 +54,7 @@ from backend.data.fno_lots import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
+logger = logging.getLogger(__name__)
 
 _SAFE_SYMBOL_RE = r"^[A-Za-z0-9._&-]{1,64}$"
 _MAX_INTRADAY_LOOKBACK_DAYS: dict[str, int] = {
@@ -583,7 +585,13 @@ async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
         symbols_filter=symbols_filter,
         rebuild_htf=payload.rebuild_htf,
     )
-    paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(exchange="NSE")
+    paper_sim: dict[str, Any] | None = None
+    paper_sim_error: str | None = None
+    try:
+        paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(exchange="NSE")
+    except Exception as exc:
+        paper_sim_error = redact_secrets(str(exc))[:200]
+        logger.warning("Post-Bhavcopy paper simulation failed: %s", paper_sim_error)
     return {
         "status": "ok",
         "start_date": start_dt.isoformat(),
@@ -595,6 +603,7 @@ async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
         "rows_written_cm": report.rows_written_cm,
         "rows_written_fo": report.rows_written_fo,
         "paper_simulation": paper_sim,
+        "paper_simulation_error": paper_sim_error,
     }
 
 
@@ -666,15 +675,22 @@ async def backfill_screener_candles(
                     }
                 )
 
-    paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(
-        exchange=payload.exchange
-    )
+    paper_sim: dict[str, Any] | None = None
+    paper_sim_error: str | None = None
+    try:
+        paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(
+            exchange=payload.exchange
+        )
+    except Exception as exc:
+        paper_sim_error = redact_secrets(str(exc))[:200]
+        logger.warning("Post-backfill paper simulation failed: %s", paper_sim_error)
     return {
         "status": "ok",
         "broker_mode": runtime.broker_mode,
         "total_bars_saved": total_bars,
         "results": results,
         "paper_simulation": paper_sim,
+        "paper_simulation_error": paper_sim_error,
     }
 
 

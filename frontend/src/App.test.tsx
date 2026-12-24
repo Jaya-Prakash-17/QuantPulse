@@ -1159,4 +1159,73 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     expect(screen.getByText("Duration")).toBeTruthy();
     expect(container.textContent).not.toMatch(/\bsahil\b/i);
   });
+
+  it("refreshes In Paper Book badge immediately after staging a trade in ScreenerDashboard", async () => {
+    const { fetchMock } = createMockFetch({ withSignals: true, approveSize: true });
+    let staged = false;
+    const dynamicFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/paper/stage")) {
+        staged = true;
+      }
+      if (
+        staged &&
+        url.includes("/api/v1/paper/trades") &&
+        (!init?.method || init.method === "GET")
+      ) {
+        return new Response(
+          JSON.stringify({
+            fill_badge: "PAPER TRADING — SIMULATED FILLS",
+            trades: [
+              {
+                id: 101,
+                symbol: "CUMMINSIND",
+                segment: "CASH",
+                strategy_key: "sahil_5param",
+                style_profile: "swing_core",
+                direction: "LONG",
+                order_type: "BUY_STOP",
+                entry_time_utc: null,
+                entry_price: 3341.7,
+                initial_sl: 3141.0,
+                current_sl: 3141.0,
+                planned_r_rupees: 1923.08,
+                lot_size: 1,
+                total_qty: 10,
+                lot1_qty: 5,
+                lot2_qty: 5,
+                lot1_status: "PENDING",
+                lot1_exit_price: null,
+                lot2_exit_price: null,
+                gross_pnl: null,
+                total_charges: null,
+                net_pnl: null,
+                realized_r: null,
+                behavior_penalty: 0,
+                capa_notes: null,
+                status: "PENDING",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", dynamicFetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    await waitFor(() => expect(screen.getByTestId("stage-paper-trade-btn")).toBeTruthy());
+    expect(screen.queryByText(/In Paper Book: PENDING/i)).toBeNull();
+
+    await waitFor(() => {
+      expect((screen.getByTestId("stage-paper-trade-btn") as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+    });
+    fireEvent.click(screen.getByTestId("stage-paper-trade-btn"));
+
+    await waitFor(() => expect(screen.getByText(/In Paper Book: PENDING/i)).toBeTruthy());
+  });
 });

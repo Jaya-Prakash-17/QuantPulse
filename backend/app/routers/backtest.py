@@ -11,6 +11,7 @@ import asyncio
 import concurrent.futures
 import functools
 import json
+import re
 from dataclasses import asdict
 from datetime import date
 from typing import Any, Literal
@@ -492,6 +493,11 @@ def _run_batch_backtest_sync(
                     "profit_factor": ov["profit_factor"],
                     "net_profit": float(ov["net_profit"]),
                     "net_profit_pct": float(ov["net_profit_pct"]),
+                    "gross_pnl": round(sum(t.gross_pnl for t in rep.list_of_trades), 2),
+                    "total_charges": round(
+                        sum(t.total_charges for t in rep.list_of_trades), 2
+                    ),
+                    "rollover_count": sum(t.rollover_count for t in rep.list_of_trades),
                     "max_drawdown_pct": float(ov["max_drawdown_pct"]),
                     "expectancy_r": round(exp_r, 3),
                     "skewness": all_m.skewness if all_m else None,
@@ -616,21 +622,37 @@ async def export_single_backtest_endpoint(
             raise HTTPException(
                 status_code=404, detail=f"BacktestRun {payload.run_id} not found."
             )
+        raw_summary = (
+            json.loads(row.summary_metrics_json) if row.summary_metrics_json else {}
+        )
+        perf_summary = (
+            raw_summary
+            if isinstance(raw_summary, dict) and "all" in raw_summary
+            else {"all": raw_summary if isinstance(raw_summary, dict) else {}}
+        )
+        raw_all = perf_summary.get("all")
+        all_m: dict[str, Any] = raw_all if isinstance(raw_all, dict) else {}
+        props = json.loads(row.properties_json) if row.properties_json else {}
         report_dict = {
             "overview": {
                 "symbol": row.universe_name,
+                "segment": props.get("segment", ""),
                 "style_profile": row.style_profile,
+                "total_trades": all_m.get("total_trades", 0),
+                "win_rate_pct": all_m.get("win_rate_pct", 0.0),
+                "profit_factor": all_m.get("profit_factor"),
+                "gross_profit_total": all_m.get("gross_profit_total"),
+                "total_charges": all_m.get("total_charges"),
+                "net_profit": all_m.get("net_profit"),
+                "max_drawdown_pct": all_m.get("max_drawdown_pct"),
             },
-            "performance_summary": {
-                "all": json.loads(row.summary_metrics_json)
-                if row.summary_metrics_json
-                else {}
-            },
+            "performance_summary": perf_summary,
             "list_of_trades": [],
             "monte_carlo": json.loads(row.monte_carlo_json)
             if row.monte_carlo_json
             else {},
-            "properties": {
+            "properties": props
+            or {
                 "start_date": row.start_date,
                 "end_date": row.end_date,
             },
@@ -644,12 +666,13 @@ async def export_single_backtest_endpoint(
     out_path = await asyncio.to_thread(
         export_single_backtest, report_dict, fmt=payload.format
     )
+    download_name = re.sub(r"_[0-9a-f]{6}(\.[^.]+)$", r"\1", out_path.name)
     media = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if payload.format == "xlsx"
         else "text/csv; charset=utf-8"
     )
-    return FileResponse(path=str(out_path), filename=out_path.name, media_type=media)
+    return FileResponse(path=str(out_path), filename=download_name, media_type=media)
 
 
 @router.post("/batch/export")
@@ -660,12 +683,13 @@ async def export_batch_backtest_endpoint(
     out_path = await asyncio.to_thread(
         export_batch_backtest, payload.batch_report, fmt=payload.format
     )
+    download_name = re.sub(r"_[0-9a-f]{6}(\.[^.]+)$", r"\1", out_path.name)
     media = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if payload.format == "xlsx"
         else "text/csv; charset=utf-8"
     )
-    return FileResponse(path=str(out_path), filename=out_path.name, media_type=media)
+    return FileResponse(path=str(out_path), filename=download_name, media_type=media)
 
 
 @router.get("/runs")

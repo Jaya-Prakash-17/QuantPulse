@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.39] - 2026-12-25
+### Fixed & Added
+- **[Antigravity]** `AGENTS.md` (`AGENT-016`), `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Switched `AGENT-016` to push directly to `main` with mandatory `CHANGELOG.md` **Revert / Rollback** steps per owner instruction. Logged `AUDIT6-01`–`AUDIT6-09` remediation + `ab72690` fast-forward merge onto `main` (off `2ffb95e`): causal `as_of_utc` EOD Lot-2 SL trailing bypassing global caches, opening-bell `SETUP_INVALIDATED_SL` + conservative same-bar SL fill, batch `gross_pnl`/`total_charges`/`rollover_count` export fields, overnight gap-through SL `behavior_penalty` waiver, sync endpoint simulation error isolation + `asyncio.to_thread(read_candles)`, chronological `coalesce(lot2_exit_time_utc, lot1_exit_time_utc)` risk recalculation with `running_losses`, immediate `onTradeStaged`/backfill Paper Book badge refresh, `entry_ist_d <= roll_d` rollover parity, and UUID-suffixed export paths + `run_id` overview hydration (`233/233` pytest, `15/15` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `461ms`).
+
 ## [2.0.38] - 2026-12-24
 ### Added & Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged all 9 V2 UX/simulation/export upgrades on `main` (paper delete/bulk-delete + confirmation modal, IST Entry/Exit dates & holding duration + chart details strip, docked ChartInspector ticket + screener `In Paper Book` badge, reusable `ChartZoomControls`, user-facing `Sahil` -> `MASTER` rebrand preserving `strategy_key="sahil_5param"`, idempotent EOD Parquet paper simulation + live MTM fields, formula-safe `.xlsx`/`.csv` single & batch backtest export, and Risk Journal KPI strip/tabs; `227/227` pytest, `14/14` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `1.15s`).

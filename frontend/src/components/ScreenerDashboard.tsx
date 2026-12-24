@@ -215,6 +215,21 @@ export function ScreenerDashboard({
 
   const selectedSourceValue = activeWatchlist || `universe:${universePreset}`;
 
+  const refreshActivePaperTrades = useCallback(() => {
+    return api
+      .fetchPaperTrades(200)
+      .then((res) => {
+        const map: Record<string, PaperTradeRow> = {};
+        for (const t of res.trades) {
+          if (t.status === "PENDING" || t.status === "OPEN" || t.status === "PARTIAL") {
+            map[t.symbol.toUpperCase()] = t;
+          }
+        }
+        setActivePaperBySymbol(map);
+      })
+      .catch(() => {});
+  }, [api]);
+
   // Load watchlists & initial signals only when no preserved scan exists in session store
   useEffect(() => {
     let cancelled = false;
@@ -225,19 +240,7 @@ export function ScreenerDashboard({
       })
       .catch(() => {});
 
-    api
-      .fetchPaperTrades(200)
-      .then((res) => {
-        if (cancelled) return;
-        const map: Record<string, PaperTradeRow> = {};
-        for (const t of res.trades) {
-          if (t.status === "PENDING" || t.status === "OPEN" || t.status === "PARTIAL") {
-            map[t.symbol.toUpperCase()] = t;
-          }
-        }
-        setActivePaperBySymbol(map);
-      })
-      .catch(() => {});
+    void refreshActivePaperTrades();
 
     if (screenerSignals.length === 0 && lastScanTimestamp === null) {
       setIsLoadingSignals(true);
@@ -463,24 +466,13 @@ export function ScreenerDashboard({
       setSyncMessage(
         `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}.`,
       );
-      api
-        .fetchPaperTrades(200)
-        .then((pRes) => {
-          const map: Record<string, PaperTradeRow> = {};
-          for (const t of pRes.trades) {
-            if (t.status === "PENDING" || t.status === "OPEN" || t.status === "PARTIAL") {
-              map[t.symbol.toUpperCase()] = t;
-            }
-          }
-          setActivePaperBySymbol(map);
-        })
-        .catch(() => {});
+      void refreshActivePaperTrades();
     } catch (err) {
       setScanError(err instanceof ApiError ? err.detail : "NSE Bhavcopy EOD sync failed");
     } finally {
       setIsSyncingEod(false);
     }
-  }, [api]);
+  }, [api, refreshActivePaperTrades]);
 
   const handleSyncGrowwCandles = useCallback(async () => {
     const cleanQuery = screenerSearch.trim().toUpperCase();
@@ -505,13 +497,14 @@ export function ScreenerDashboard({
         : "";
       const doneMsg = `Synced ${res.total_bars_saved} Groww candles (${res.broker_mode})${simNote}.`;
       await handleRunScan();
+      void refreshActivePaperTrades();
       setSyncMessage(doneMsg);
     } catch (err) {
       setScanError(err instanceof ApiError ? err.detail : "Groww candle sync failed");
     } finally {
       setIsSyncingCandles(false);
     }
-  }, [activeScanSymbols, api, exchange, handleRunScan, screenerSearch, segment]);
+  }, [activeScanSymbols, api, exchange, handleRunScan, refreshActivePaperTrades, screenerSearch, segment]);
 
   async function handleCreateDefaultWatchlist() {
     const name = newWatchlistName.trim() || `NSE ${segment} Core`;
@@ -1259,6 +1252,7 @@ export function ScreenerDashboard({
         circuitState={circuitState}
         drawerRef={ticketDrawerRef}
         onDirectionChange={setTicketDirectionOverride}
+        onTradeStaged={() => void refreshActivePaperTrades()}
       />
     </aside>
   );

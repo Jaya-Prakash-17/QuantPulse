@@ -14,6 +14,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
@@ -197,7 +198,9 @@ def export_single_backtest(
     sym = _safe_slug(str(overview.get("symbol") or "SYMBOL").upper())
     stamp = datetime.now(IST).strftime("%Y%m%d")
     ext = "xlsx" if fmt == "xlsx" else "csv"
-    target = output_path or (_exports_dir() / f"quantpulse_backtest_{sym}_{stamp}.{ext}")
+    target = output_path or (
+        _exports_dir() / f"quantpulse_backtest_{sym}_{stamp}_{uuid4().hex[:6]}.{ext}"
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
 
     trades = list(report.get("list_of_trades") or [])
@@ -335,7 +338,9 @@ def export_batch_backtest(
     """Export F&O batch backtest report to .xlsx or UTF-8-BOM .csv."""
     stamp = datetime.now(IST).strftime("%Y%m%d")
     ext = "xlsx" if fmt == "xlsx" else "csv"
-    target = output_path or (_exports_dir() / f"quantpulse_batch_fno_{stamp}.{ext}")
+    target = output_path or (
+        _exports_dir() / f"quantpulse_batch_fno_{stamp}_{uuid4().hex[:6]}.{ext}"
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
 
     results = list(batch_report.get("results") or [])

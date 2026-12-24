@@ -12,6 +12,7 @@ Enforces:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -665,18 +666,28 @@ class PaperTradingSimulator:
                 PaperTrade.style_profile == style_profile,
                 PaperTrade.status == "CLOSED",
             )
-            .order_by(PaperTrade.id.asc())
+            .order_by(
+                func.coalesce(
+                    PaperTrade.lot2_exit_time_utc,
+                    PaperTrade.lot1_exit_time_utc,
+                )
+                .asc()
+                .nullslast(),
+                PaperTrade.id.asc(),
+            )
         )
         remaining = list((await session.execute(closed_stmt)).scalars().all())
-        logged_losses = sum(1 for t in remaining if float(t.net_pnl or 0.0) < 0.0)
+        running_losses = 0
         loss_streak = 0
         react_wins = 0
         state = CircuitState.INDIFFERENT
         for t in remaining:
             pnl = float(t.net_pnl or 0.0)
+            if pnl < 0.0:
+                running_losses += 1
             tier = resolve_risk_tier(
                 empirical_accuracy_pct=rs_row.system_accuracy_pct,
-                logged_losses_count=logged_losses,
+                logged_losses_count=running_losses,
                 min_losses_to_unlock=settings.risk.min_losses_to_unlock,
             )
             if pnl < 0.0:
@@ -696,10 +707,10 @@ class PaperTradingSimulator:
                         state = CircuitState.ALERT
         final_tier = resolve_risk_tier(
             empirical_accuracy_pct=rs_row.system_accuracy_pct,
-            logged_losses_count=logged_losses,
+            logged_losses_count=running_losses,
             min_losses_to_unlock=settings.risk.min_losses_to_unlock,
         )
-        rs_row.logged_losses_count = logged_losses
+        rs_row.logged_losses_count = running_losses
         rs_row.current_loss_streak = loss_streak
         rs_row.react_consecutive_wins = react_wins
         rs_row.circuit_state = state.value
@@ -739,6 +750,7 @@ class PaperTradingSimulator:
         updates: list[dict[str, Any]] = []
         closed_events: list[tuple[str, str, float, str]] = []
         lot1_alerts: list[str] = []
+        replay_daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] = {}
 
         async with write_session(self._session_factory) as session:
             stmt = (
@@ -759,10 +771,14 @@ class PaperTradingSimulator:
                 except ValueError:
                     exec_tf = "1D"
 
-                df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
+                df = await asyncio.to_thread(
+                    read_candles, exchange, trade.segment, exec_tf, trade.symbol
+                )
                 if df.empty and exec_tf != "1D":
                     exec_tf = "1D"
-                    df = read_candles(exchange, trade.segment, "1D", trade.symbol)
+                    df = await asyncio.to_thread(
+                        read_candles, exchange, trade.segment, "1D", trade.symbol
+                    )
                 if df.empty:
                     continue
 
@@ -821,6 +837,33 @@ class PaperTradingSimulator:
                         init_sl = (
                             float(trade.initial_sl) if trade.initial_sl is not None else None
                         )
+                        # AUDIT6-02: Opening-bell SL breach invalidates before trigger check.
+                        open_breached_sl = init_sl is not None and (
+                            (trade.direction == "LONG" and bar_o <= init_sl)
+                            or (trade.direction == "SHORT" and bar_o >= init_sl)
+                        )
+                        if open_breached_sl:
+                            trade.status = "CANCELLED"
+                            trade.lot1_status = "CANCELLED"
+                            trade.lot2_status = "CANCELLED"
+                            note = str(trade.capa_notes or "").strip()
+                            trade.capa_notes = (
+                                f"{note} | SETUP_INVALIDATED_SL"
+                                if note
+                                else "SETUP_INVALIDATED_SL"
+                            )
+                            expired_count += 1
+                            snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                            updates.append(
+                                {
+                                    "trade_id": trade.id,
+                                    "symbol": trade.symbol,
+                                    "event": "INVALIDATED_SL",
+                                    "status": trade.status,
+                                }
+                            )
+                            break
+
                         # Conservative SL-first invalidation if SL touched before stop trigger
                         triggered = _bar_hits_trigger(
                             trade.order_type, trig, bar_o, bar_h, bar_lo
@@ -908,11 +951,11 @@ class PaperTradingSimulator:
                                     float(trade.current_sl),
                                 )
                             ):
-                                stop_px = _sl_fill_price(
-                                    trade.direction,
-                                    float(trade.current_sl),
-                                    bar_o,
-                                    slip,
+                                cur_sl = float(trade.current_sl)
+                                stop_px = (
+                                    round(cur_sl - slip, 4)
+                                    if trade.direction == "LONG"
+                                    else round(cur_sl + slip, 4)
                                 )
                                 trade.five_param_snapshot_json = json.dumps(snap)
                                 self._close_trade_in_session(
@@ -965,7 +1008,11 @@ class PaperTradingSimulator:
                             if trade.entry_time_utc.tzinfo is None
                             else trade.entry_time_utc.astimezone(UTC)
                         ).astimezone(_IST).date()
-                        if bar_ist_d >= roll_d and entry_ist_d < roll_d and ym not in rolled_months:
+                        if (
+                            bar_ist_d >= roll_d
+                            and entry_ist_d <= roll_d
+                            and ym not in rolled_months
+                        ):
                             rem_qty = (
                                 int(trade.lot2_qty or 0)
                                 if trade.lot1_status in ("CLOSED", "MILESTONE_HIT")
@@ -997,8 +1044,12 @@ class PaperTradingSimulator:
                     if trade.current_sl is not None and _bar_hits_sl(
                         trade.direction, bar_o, bar_h, bar_lo, float(trade.current_sl)
                     ):
+                        sl_val = float(trade.current_sl)
+                        is_gap_through = (
+                            (bar_o < sl_val) if trade.direction == "LONG" else (bar_o > sl_val)
+                        )
                         stop_px = _sl_fill_price(
-                            trade.direction, float(trade.current_sl), bar_o, slip
+                            trade.direction, sl_val, bar_o, slip
                         )
                         trade.five_param_snapshot_json = json.dumps(snap)
                         self._close_trade_in_session(
@@ -1007,7 +1058,7 @@ class PaperTradingSimulator:
                             exit_time_utc=bar_close_dt,
                             exchange=exchange,
                             tick_size=eff_tick,
-                            is_gap_event=False,
+                            is_gap_event=is_gap_through,
                         )
                         closed_count += 1
                         closed_events.append(
@@ -1067,8 +1118,9 @@ class PaperTradingSimulator:
                         self._maybe_ratchet_lot2_sl(
                             trade=trade,
                             exchange=exchange,
-                            daily_atr_cache=self._daily_atr_cache,
+                            daily_atr_cache=replay_daily_atr_cache,
                             exec_sig_cache=None,
+                            as_of_utc=bar_close_dt,
                         )
                     snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
 
@@ -1145,6 +1197,7 @@ class PaperTradingSimulator:
         exchange: str,
         daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] | None = None,
         exec_sig_cache: dict[tuple[int | None, str, str, str, str], tuple[int, int]] | None = None,
+        as_of_utc: datetime | None = None,
     ) -> bool:
         """Ratchet & continuously trail Lot 2 SL via shared runner_trail.py (P1-2, RISK-006)."""
         if (
@@ -1164,15 +1217,9 @@ class PaperTradingSimulator:
         except ValueError:
             exec_tf = "1H"
 
-        # AUDIT2-07: Skip redundant exec_tf Parquet reads when file mtime_ns/size is unchanged.
-        exec_path = parquet_path(exchange, trade.segment, exec_tf, trade.symbol)
-        try:
-            st = exec_path.stat()
-            file_sig = (int(st.st_mtime_ns), int(st.st_size))
-        except OSError:
-            return False
-        sig_inst_key = (trade.id, exchange, trade.segment, exec_tf, trade.symbol)
-        sig_glob_key = (
+        # AUDIT6-01: Bypass global/instance parquet sig caches during causal historical replay.
+        exec_sig_key_inst = (trade.id, exchange, trade.segment, exec_tf, trade.symbol)
+        exec_sig_key_glob = (
             str(settings.storage.data_dir),
             trade.id,
             exchange,
@@ -1180,19 +1227,28 @@ class PaperTradingSimulator:
             exec_tf,
             trade.symbol,
         )
-        prev_sig = (
-            exec_sig_cache.get(sig_inst_key)
-            if exec_sig_cache is not None
-            else _EXEC_PARQUET_SIG_CACHE.get(sig_glob_key)
-        )
-        if prev_sig is not None and prev_sig == file_sig:
-            return False
+        file_sig: tuple[int, int] | None = None
+        if as_of_utc is None:
+            exec_path = parquet_path(exchange, trade.segment, exec_tf, trade.symbol)
+            try:
+                st = exec_path.stat()
+                file_sig = (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                return False
+            prev_sig = (
+                exec_sig_cache.get(exec_sig_key_inst)
+                if exec_sig_cache is not None
+                else _EXEC_PARQUET_SIG_CACHE.get(exec_sig_key_glob)
+            )
+            if prev_sig is not None and prev_sig == file_sig:
+                return False
 
         df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
-        if exec_sig_cache is not None:
-            exec_sig_cache[sig_inst_key] = file_sig
-        else:
-            _EXEC_PARQUET_SIG_CACHE[sig_glob_key] = file_sig
+        if as_of_utc is None and file_sig is not None:
+            if exec_sig_cache is not None:
+                exec_sig_cache[exec_sig_key_inst] = file_sig
+            else:
+                _EXEC_PARQUET_SIG_CACHE[exec_sig_key_glob] = file_sig
         if df.empty:
             return False
         closed = (
@@ -1200,6 +1256,16 @@ class PaperTradingSimulator:
             if "is_closed" in df.columns
             else df
         )
+        as_of_ts: pd.Timestamp | None = None
+        if as_of_utc is not None:
+            as_of_ts = pd.Timestamp(as_of_utc)
+            if as_of_ts.tzinfo is None:
+                as_of_ts = as_of_ts.tz_localize("UTC")
+            else:
+                as_of_ts = as_of_ts.tz_convert("UTC")
+            if "bar_close_time" in closed.columns:
+                c_closes = pd.to_datetime(closed["bar_close_time"], utc=True)
+                closed = closed[c_closes <= as_of_ts]
         if closed.empty:
             return False
 
@@ -1212,23 +1278,28 @@ class PaperTradingSimulator:
 
         daily_atr5_floor: float | None = None
         if exec_tf != "1D":
-            as_of_ts = (
-                pd.to_datetime(closed["bar_close_time"], utc=True).max()
-                if "bar_close_time" in closed.columns
-                else None
+            eff_as_of_ts = (
+                as_of_ts
+                if as_of_ts is not None
+                else (
+                    pd.to_datetime(closed["bar_close_time"], utc=True).max()
+                    if "bar_close_time" in closed.columns
+                    else None
+                )
             )
             as_of_day = (
-                as_of_ts.date().isoformat()
-                if as_of_ts is not None
+                eff_as_of_ts.date().isoformat()
+                if eff_as_of_ts is not None
                 else datetime.now(UTC).date().isoformat()
             )
             inst_key = (exchange, trade.segment, trade.symbol)
             glob_key = (str(settings.storage.data_dir), exchange, trade.segment, trade.symbol)
-            cached = (
-                daily_atr_cache.get(inst_key)
-                if daily_atr_cache is not None
-                else _DAILY_ATR5_CACHE.get(glob_key)
-            )
+            if daily_atr_cache is not None:
+                cached = daily_atr_cache.get(inst_key)
+            elif as_of_utc is None:
+                cached = _DAILY_ATR5_CACHE.get(glob_key)
+            else:
+                cached = None
             if cached is not None and cached[0] == as_of_day:
                 daily_atr5_floor = cached[1]
             else:
@@ -1240,9 +1311,9 @@ class PaperTradingSimulator:
                         else daily_df
                     )
                     if len(d_closed) >= 5:
-                        if as_of_ts is not None and "bar_close_time" in d_closed.columns:
+                        if eff_as_of_ts is not None and "bar_close_time" in d_closed.columns:
                             d_closes = pd.to_datetime(d_closed["bar_close_time"], utc=True)
-                            d_closed = d_closed[d_closes <= as_of_ts]
+                            d_closed = d_closed[d_closes <= eff_as_of_ts]
                         if len(d_closed) >= 5:
                             d_atr_s = atr(d_closed, period=5)
                             d_last = (
@@ -1252,7 +1323,7 @@ class PaperTradingSimulator:
                                 daily_atr5_floor = d_last
                 if daily_atr_cache is not None:
                     daily_atr_cache[inst_key] = (as_of_day, daily_atr5_floor)
-                else:
+                elif as_of_utc is None:
                     _DAILY_ATR5_CACHE[glob_key] = (as_of_day, daily_atr5_floor)
 
         if trade.lot1_exit_time_utc is not None and "bar_close_time" in closed.columns:
