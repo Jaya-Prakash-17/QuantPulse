@@ -71,7 +71,7 @@ class SahilParams:
     rsi_overbought: float = 70.0
     reclaim_enabled: bool = True
     reclaim_lookback: int = 3
-    reclaim_min_rsi: float = 32.0
+    reclaim_min_rsi: float = 30.0
     reclaim_max_rsi: float = 45.0
     atr_period: int = 5
     require_r5_candle: bool = False
@@ -283,6 +283,30 @@ def compute_3tf_ema_bear_score(
     )
 
 
+def compute_directional_3tf_ema_score(
+    *,
+    direction: str,
+    as_of_close_time: pd.Timestamp,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+) -> EMAScoreResult:
+    """BUG-06: Shared directional dispatcher (LONG bull score, SHORT bear score)."""
+    if direction == "SHORT":
+        return compute_3tf_ema_bear_score(
+            as_of_close_time=as_of_close_time,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+        )
+    return compute_3tf_ema_score(
+        as_of_close_time=as_of_close_time,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+    )
+
+
 def evaluate_options_regime_alert(trend_df: pd.DataFrame) -> OptionsRegimeAlert:
     """STRAT-006 / DEC-06: Surface 1H/2H ADX < 20 vs > 25 strictly as regime alert."""
     closed = (
@@ -388,7 +412,8 @@ class Sahil5ParamStrategy:
             else exec_df.reset_index(drop=True)
         )
 
-        tf_score = compute_3tf_ema_score(
+        tf_score = compute_directional_3tf_ema_score(
+            direction=direction,
             as_of_close_time=bar_close_ts,
             monthly_df=monthly_df,
             weekly_df=weekly_df,

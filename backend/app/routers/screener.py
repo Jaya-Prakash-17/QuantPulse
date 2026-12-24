@@ -53,7 +53,7 @@ from backend.data.fno_lots import (
 
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
 
-_SAFE_SYMBOL_RE = r"^[A-Za-z0-9._-]{1,50}$"
+_SAFE_SYMBOL_RE = r"^[A-Za-z0-9._&-]{1,64}$"
 _MAX_INTRADAY_LOOKBACK_DAYS: dict[str, int] = {
     "1m": 7,
     "5m": 30,

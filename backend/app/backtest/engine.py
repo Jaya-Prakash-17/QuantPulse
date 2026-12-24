@@ -45,7 +45,7 @@ from backend.app.indicators.technical import (
     stoch_rsi,
     stochastic_k,
 )
-from backend.app.risk.matrix import resolve_risk_tier
+from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
 from backend.app.strategy.price_action import evaluate_price_action
@@ -265,6 +265,7 @@ class BacktestEngine:
         rollover_basis_pct: float = 0.0055,
         rollover_flat_inr_per_lot: float | None = None,
         run_mc: bool = True,
+        risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         cfg = sahil_params or SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
@@ -400,7 +401,11 @@ class BacktestEngine:
 
         tier = resolve_risk_tier(empirical_accuracy_pct=21.0, logged_losses_count=0)
         initial_tier = copy.deepcopy(tier)
-        one_r = initial_capital / initial_tier.oas
+        one_r = compute_one_r(
+            total_capital=initial_capital,
+            tier=initial_tier,
+            risk_capital_mode=risk_capital_mode,
+        )
         margin_rate = resolve_symbol_margin_rate(symbol=symbol, segment=segment)
         equity = initial_capital
         peak_equity = initial_capital
@@ -437,6 +442,7 @@ class BacktestEngine:
             "price_action_wait": 0,
             "scope_guard": 0,
             "quit_lock": 0,
+            "missing_htf_data": 0,
         }
 
         cost_sched_version = str(
@@ -463,7 +469,7 @@ class BacktestEngine:
             nonlocal cb_react_wins, cb_size_mult, cb_quit_until_idx
             if not simulate_circuit_breaker:
                 return
-            total_c = cb_logged_losses + cb_wins + 1
+            # BUG-01: Increment wins/losses FIRST; breakeven (== 0) must NOT inflate total_c.
             if net_pnl_val < 0:
                 cb_logged_losses += 1
                 cb_loss_streak += 1
@@ -482,6 +488,7 @@ class BacktestEngine:
                         cb_loss_streak = max(0, tier.alert_at)
                         cb_react_wins = 0
                         cb_size_mult = 1.0
+            total_c = cb_logged_losses + cb_wins
             emp_acc = (cb_wins / total_c * 100.0) if total_c > 0 else 21.0
             tier = resolve_risk_tier(
                 empirical_accuracy_pct=emp_acc,
@@ -691,7 +698,11 @@ class BacktestEngine:
                                     )
                                     eff_target = min(eff_target, min_t)
 
-                        cur_r = equity / tier.oas
+                        cur_r = compute_one_r(
+                            total_capital=equity,
+                            tier=tier,
+                            risk_capital_mode=risk_capital_mode,
+                        )
                         eff_mult = cb_size_mult if simulate_circuit_breaker else 1.0
                         sized = calculate_position_size(
                             segment=segment,
@@ -1564,6 +1575,11 @@ class BacktestEngine:
             else np.full(e_len, np.nan)
         )
 
+        e_high_arr = exec_closed["high"].to_numpy(dtype=float)
+        e_low_arr = exec_closed["low"].to_numpy(dtype=float)
+        e_full_hi = np.maximum.accumulate(e_high_arr) if e_len > 0 else np.empty(0, dtype=float)
+        e_full_lo = np.minimum.accumulate(e_low_arr) if e_len > 0 else np.empty(0, dtype=float)
+
         return {
             "exec_closed": exec_closed,
             "t_len": t_len,
@@ -1597,9 +1613,11 @@ class BacktestEngine:
             "e_e20": e_e20,
             "e_e50": e_e50,
             "e_open": exec_closed["open"].to_numpy(dtype=float),
-            "e_high": exec_closed["high"].to_numpy(dtype=float),
-            "e_low": exec_closed["low"].to_numpy(dtype=float),
+            "e_high": e_high_arr,
+            "e_low": e_low_arr,
             "e_close": exec_closed["close"].to_numpy(dtype=float),
+            "e_full_hi": e_full_hi,
+            "e_full_lo": e_full_lo,
         }
 
     @staticmethod
@@ -1701,27 +1719,42 @@ class BacktestEngine:
             sd = max(0.0, up - mid)
             if sd <= 0 or not np.isfinite(mid):
                 return None, "trend_adx_lt_20"
+            full_hi = float(cache["e_full_hi"][bar_idx])
+            full_lo = float(cache["e_full_lo"][bar_idx])
             look_hi = float(np.max(cache["e_high"][max(0, bar_idx - 119) : bar_idx + 1]))
             look_lo = float(np.min(cache["e_low"][max(0, bar_idx - 119) : bar_idx + 1]))
             rec_hi = float(np.max(cache["e_high"][max(0, bar_idx - 24) : bar_idx + 1]))
             rec_lo = float(np.min(cache["e_low"][max(0, bar_idx - 24) : bar_idx + 1]))
             exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
             for d in directions:
+                is_full_ath = (
+                    (rec_hi >= full_hi * 0.995) if d == "LONG" else (rec_lo <= full_lo * 1.005)
+                )
                 near_ext = (
                     (rec_hi >= look_hi * 0.995) if d == "LONG" else (rec_lo <= look_lo * 1.005)
+                )
+                pyramid_ready = bool(
+                    adx_curr_bb >= 20.0
+                    and is_full_ath
+                    and (c_px >= up if d == "LONG" else c_px <= lo)
                 )
                 touch = (
                     (l_px <= mid + 0.25 * sd and c_px >= lo)
                     if d == "LONG"
                     else (h_px >= mid - 0.25 * sd and c_px <= up)
                 )
-                if near_ext and touch:
+                if (near_ext and touch) or pyramid_ready:
                     obv_ok, _ = check_obv_divergence(exec_win, direction=d)
                     if obv_ok:
                         entry = round_to_tick(mid, tick_size)
                         sl = round_to_tick(lo if d == "LONG" else up, tick_size)
                         tgt = round_to_tick(up if d == "LONG" else lo, tick_size)
-                        return _make_sig(d, entry, sl, tgt, "MOD_BB_MID_TOUCH"), None
+                        tag = (
+                            ("PYRAMID_FULL_ATH" if d == "LONG" else "PYRAMID_FULL_ATL")
+                            if pyramid_ready
+                            else "MOD_BB_MID_TOUCH"
+                        )
+                        return _make_sig(d, entry, sl, tgt, tag), None
                     return None, "obv_divergence"
             return None, "momentum_no_pullback"
 
@@ -1757,32 +1790,30 @@ class BacktestEngine:
             if bar_idx < 50 or not np.isfinite(e_atr14) or e_atr14 <= 0:
                 return None, "trend_adx_lt_20"
             adx_v = float(cache["e_adx"][bar_idx])
-            e20_v = float(cache["e_e20"][bar_idx])
-            e50_v = float(cache["e_e50"][bar_idx])
             if not np.isfinite(adx_v) or adx_v <= 25.0:
                 return None, "trend_adx_lt_20"
-            exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
+            # BUG-07: Never silently fall back to exec-TF EMA when M/W/D frames are absent.
             ema3_avail = bool(cache.get("ema3_available", False))
+            if not ema3_avail:
+                return None, "missing_htf_data"
+            exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
             for d in directions:
-                if ema3_avail:
-                    # P1-1: True causal 3-TF EMA scoring (Monthly=1 required for Cash; 3/3 for F&O)
-                    if d == "LONG":
-                        m_ok = bool(cache["m_bull"][bar_idx])
-                        score = (
-                            int(m_ok)
-                            + int(bool(cache["w_bull"][bar_idx]))
-                            + int(bool(cache["d_bull"][bar_idx]))
-                        )
-                    else:
-                        m_ok = bool(cache["m_bear"][bar_idx])
-                        score = (
-                            int(m_ok)
-                            + int(bool(cache["w_bear"][bar_idx]))
-                            + int(bool(cache["d_bear"][bar_idx]))
-                        )
-                    aligned = score == 3 if segment == "FNO" else (m_ok and score >= 1)
+                # True causal 3-TF EMA scoring (Monthly=1 required for Cash; 3/3 for F&O)
+                if d == "LONG":
+                    m_ok = bool(cache["m_bull"][bar_idx])
+                    score = (
+                        int(m_ok)
+                        + int(bool(cache["w_bull"][bar_idx]))
+                        + int(bool(cache["d_bull"][bar_idx]))
+                    )
                 else:
-                    aligned = (c_px > e20_v > e50_v) if d == "LONG" else (c_px < e20_v < e50_v)
+                    m_ok = bool(cache["m_bear"][bar_idx])
+                    score = (
+                        int(m_ok)
+                        + int(bool(cache["w_bear"][bar_idx]))
+                        + int(bool(cache["d_bear"][bar_idx]))
+                    )
+                aligned = score == 3 if segment == "FNO" else (m_ok and score >= 1)
                 if aligned:
                     obv_ok, _ = check_obv_divergence(exec_win, direction=d)
                     if obv_ok:

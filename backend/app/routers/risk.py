@@ -37,6 +37,7 @@ class SizePreviewRequest(BaseModel):
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     open_positions_count: int = Field(default=0, ge=0)
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
+    direction: Literal["LONG", "SHORT"] | None = None
 
 
 class CapaUnlockRequest(BaseModel):

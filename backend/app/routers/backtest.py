@@ -20,10 +20,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from backend.app.backtest.cost_engine import CostOverrides
+from backend.app.backtest.cost_engine import CostOverrides, IndianCostEngine
 from backend.app.backtest.engine import BacktestEngine, BacktestReport
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
+from backend.app.risk.matrix import RiskCapitalMode
 from backend.app.storage.parquet_store import read_candles
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, SahilParams, StyleProfile
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
@@ -44,7 +45,7 @@ class SahilParamsSchema(BaseModel):
     rsi_overbought: float = Field(default=70.0, ge=50.0, le=95.0)
     reclaim_enabled: bool = True
     reclaim_lookback: int = Field(default=3, ge=1, le=10)
-    reclaim_min_rsi: float = Field(default=32.0, ge=5.0, le=50.0)
+    reclaim_min_rsi: float = Field(default=30.0, ge=5.0, le=50.0)
     reclaim_max_rsi: float = Field(default=45.0, ge=20.0, le=65.0)
     atr_period: int = Field(default=5, ge=2, le=30)
     require_r5_candle: bool = False
@@ -83,6 +84,7 @@ class BacktestRunRequest(BaseModel):
     simulate_fno_rollover: bool = True
     rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
     rollover_flat_inr_per_lot: float | None = Field(default=None, ge=0.0, le=50_000.0)
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
 
 
 class BatchBacktestRequest(BaseModel):
@@ -103,6 +105,7 @@ class BatchBacktestRequest(BaseModel):
     simulate_fno_rollover: bool = True
     rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
     rollover_flat_inr_per_lot: float | None = Field(default=None, ge=0.0, le=50_000.0)
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
 
 
 def _load_mtf_frames(
@@ -218,6 +221,7 @@ def _run_backtest_subprocess(
     simulate_fno_rollover: bool = True,
     rollover_basis_pct: float = 0.0055,
     rollover_flat_inr_per_lot: float | None = None,
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
     engine = BacktestEngine()
@@ -251,6 +255,7 @@ def _run_backtest_subprocess(
         simulate_fno_rollover=simulate_fno_rollover,
         rollover_basis_pct=rollover_basis_pct,
         rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
+        risk_capital_mode=risk_capital_mode,
     )
 
 
@@ -344,6 +349,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 simulate_fno_rollover=payload.simulate_fno_rollover,
                 rollover_basis_pct=payload.rollover_basis_pct,
                 rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+                risk_capital_mode=payload.risk_capital_mode,
             )
             report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
@@ -393,10 +399,12 @@ def _run_batch_backtest_sync(
     simulate_fno_rollover: bool = True,
     rollover_basis_pct: float = 0.0055,
     rollover_flat_inr_per_lot: float | None = None,
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
 ) -> dict[str, Any]:
     engine = BacktestEngine()
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    cost_schedule_applied: str | None = None
     diag_totals: dict[str, int] = {
         "signals_fired": 0,
         "pending_expired": 0,
@@ -441,8 +449,18 @@ def _run_batch_backtest_sync(
                 simulate_fno_rollover=simulate_fno_rollover,
                 rollover_basis_pct=rollover_basis_pct,
                 rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
+                risk_capital_mode=risk_capital_mode,
             )
             ov = rep.overview
+            rep_sched = str(rep.properties.get("cost_schedule_applied") or "")
+            if rep_sched and (
+                cost_schedule_applied is None
+                or (
+                    rep_sched.endswith("_STRESS_TEST")
+                    and not cost_schedule_applied.endswith("_STRESS_TEST")
+                )
+            ):
+                cost_schedule_applied = rep_sched
             diag = ov.get("diagnostic") or {}
             sig_fired = int(diag.get("signals_fired", 0))
             has_open_mtm = rep.open_position_mtm is not None
@@ -488,12 +506,24 @@ def _run_batch_backtest_sync(
             -int(r["total_trades"]),
         )
     )
+    if cost_schedule_applied is None:
+        sched_ver = str(
+            IndianCostEngine().resolve_schedule(
+                trade_date=start_date or date.today(), exchange=exchange
+            )["effective_from"]
+        )
+        cost_schedule_applied = (
+            f"{sched_ver}_STRESS_TEST"
+            if start_date is not None and start_date.isoformat() < sched_ver
+            else sched_ver
+        )
     return {
         "strategy_key": strategy_key,
         "style_profile": style.value,
         "symbols_tested": len(rows),
         "symbols_failed": len(errors),
         "total_trades": sum(int(r["total_trades"]) for r in rows),
+        "cost_schedule_applied": cost_schedule_applied,
         "diagnostics": diag_totals,
         "results": rows,
         "errors": errors[:20],
@@ -551,6 +581,7 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             simulate_fno_rollover=payload.simulate_fno_rollover,
             rollover_basis_pct=payload.rollover_basis_pct,
             rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+            risk_capital_mode=payload.risk_capital_mode,
         )
         return await loop.run_in_executor(pool, fn)
 

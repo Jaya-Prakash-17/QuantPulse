@@ -102,16 +102,14 @@ export function PaperTradeTicket({
     setSubmitError(null);
   }, [symbol, direction, entryPrice, stopLoss, lot1Target]);
 
-  // Sync official NSE F&O lot size when symbol or segment changes
+  // Sync official NSE F&O lot size when symbol or segment changes (BUG-13: always clear stale meta)
   useEffect(() => {
+    setLotMeta(null);
     if (ticketSegment !== "FNO" || !symbol) {
       setLotSizeStr("1");
-      setLotMeta(null);
       return;
     }
-    if (lotSize && lotSize > 0) {
-      setLotSizeStr(String(lotSize));
-    }
+    setLotSizeStr(lotSize && lotSize > 0 ? String(lotSize) : "1");
     let cancelled = false;
     api
       .fetchFnoLotSize(symbol, "FNO")
@@ -124,7 +122,7 @@ export function PaperTradeTicket({
         }
       })
       .catch(() => {
-        // Keep passed/existing lot size cleanly when offline/mocked
+        // Keep cleared lotMeta so prior symbol metadata is never shown on error.
       });
     return () => {
       cancelled = true;
@@ -162,6 +160,7 @@ export function PaperTradeTicket({
         style_profile: styleProfile,
         segment: ticketSegment,
         symbol: symbol || undefined,
+        direction,
         entry_price: parsedEntry,
         stop_loss: parsedSl,
         lot_size: ticketSegment === "FNO" ? parsedLotSize : 1,
@@ -192,6 +191,7 @@ export function PaperTradeTicket({
     symbol,
     strategyKey,
     styleProfile,
+    direction,
     parsedEntry,
     parsedSl,
     parsedLotSize,

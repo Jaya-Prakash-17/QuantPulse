@@ -80,7 +80,7 @@ const DEFAULT_SAHIL_PARAMS: SahilParamsPayload = {
   rsi_overbought: 70,
   reclaim_enabled: true,
   reclaim_lookback: 3,
-  reclaim_min_rsi: 32,
+  reclaim_min_rsi: 30,
   reclaim_max_rsi: 45,
   atr_period: 5,
   require_r5_candle: false,
@@ -262,7 +262,7 @@ export function BacktestLab({
       rsi_oversold: clamp(p.rsi_oversold, 30, 5, 50),
       rsi_overbought: clamp(p.rsi_overbought, 70, 50, 95),
       reclaim_lookback: Math.round(clamp(p.reclaim_lookback, 3, 1, 10)),
-      reclaim_min_rsi: clamp(p.reclaim_min_rsi, 32, 5, 50),
+      reclaim_min_rsi: clamp(p.reclaim_min_rsi, 30, 5, 50),
       reclaim_max_rsi: clamp(p.reclaim_max_rsi, 45, 20, 65),
       atr_period: Math.round(clamp(p.atr_period, 5, 2, 30)),
       lot1_rr: clamp(p.lot1_rr, 1.5, 0.5, 5.0),
@@ -418,15 +418,15 @@ export function BacktestLab({
           <label className="space-y-0.5">
             <span className="text-[10px] text-slate-400">ADX Min / Max</span>
             <div className="flex gap-1">
-              <input type="number" value={sahilParams.adx_min} onChange={(e) => setSahilParams((p) => ({ ...p, adx_min: Number(e.target.value) || 25 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-              <input type="number" value={sahilParams.adx_max} onChange={(e) => setSahilParams((p) => ({ ...p, adx_max: Number(e.target.value) || 75 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.adx_min} onChange={(e) => { const v = Number(e.target.value); setSahilParams((p) => ({ ...p, adx_min: Number.isFinite(v) ? v : 25 })); }} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.adx_max} onChange={(e) => { const v = Number(e.target.value); setSahilParams((p) => ({ ...p, adx_max: Number.isFinite(v) ? v : 75 })); }} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
             </div>
           </label>
           <label className="space-y-0.5">
             <span className="text-[10px] text-slate-400">+DI &gt; / -DI &lt;</span>
             <div className="flex gap-1">
-              <input type="number" value={sahilParams.di_dom_min} onChange={(e) => setSahilParams((p) => ({ ...p, di_dom_min: Number(e.target.value) || 25 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-              <input type="number" value={sahilParams.di_opp_max} onChange={(e) => setSahilParams((p) => ({ ...p, di_opp_max: Number(e.target.value) || 20 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.di_dom_min} onChange={(e) => { const v = Number(e.target.value); setSahilParams((p) => ({ ...p, di_dom_min: Number.isFinite(v) ? v : 25 })); }} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.di_opp_max} onChange={(e) => { const v = Number(e.target.value); setSahilParams((p) => ({ ...p, di_opp_max: Number.isFinite(v) ? v : 20 })); }} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
             </div>
           </label>
           <label className="space-y-0.5">
@@ -440,8 +440,8 @@ export function BacktestLab({
           <label className="space-y-0.5">
             <span className="text-[10px] text-slate-400">ATR / Reclaim Bars</span>
             <div className="flex gap-1">
-              <input type="number" value={sahilParams.atr_period} onChange={(e) => setSahilParams((p) => ({ ...p, atr_period: Number(e.target.value) || 5 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
-              <input type="number" value={sahilParams.reclaim_lookback} onChange={(e) => setSahilParams((p) => ({ ...p, reclaim_lookback: Number(e.target.value) || 3 }))} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.atr_period} onChange={(e) => { const v = Number(e.target.value); setSahilParams((p) => ({ ...p, atr_period: Number.isFinite(v) ? v : 5 })); }} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
+              <input type="number" value={sahilParams.reclaim_lookback} onChange={(e) => { const v = Number(e.target.value); setSahilParams((p) => ({ ...p, reclaim_lookback: Number.isFinite(v) ? v : 3 })); }} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
             </div>
           </label>
         </div>
@@ -517,7 +517,7 @@ export function BacktestLab({
               <input type="number" value={randomSeedStr} onChange={(e) => setRandomSeedStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
             </div>
           </label>
-          {segment === "FNO" && (
+          {(segment === "FNO" || mode === "batch") && (
             <>
               <label className="col-span-2 flex items-center gap-2 pt-1 font-sans text-[11px] text-slate-300">
                 <input
@@ -740,7 +740,7 @@ export function BacktestLab({
               className="tabular-mono w-14 bg-transparent text-xs font-semibold text-white outline-none"
             />
           </label>
-          {segment === "FNO" && (
+          {(segment === "FNO" || mode === "batch") && (
             <button
               type="button"
               data-testid="toolbar-rollover-pill"
@@ -849,6 +849,14 @@ export function BacktestLab({
                     {batchReport.diagnostics.pending_expired} expired •{" "}
                     {batchReport.diagnostics.blocked_by_capital_sizing} sized-out •{" "}
                     {batchReport.diagnostics.open_mtm_count} open MTM
+                  </span>
+                )}
+                {batchReport.cost_schedule_applied && (
+                  <span
+                    data-testid="batch-cost-schedule-badge"
+                    className="tabular-mono rounded border border-slate-600/50 bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-300"
+                  >
+                    {batchReport.cost_schedule_applied}
                   </span>
                 )}
               </div>

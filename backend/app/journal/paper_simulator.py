@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 
 _IST = ZoneInfo("Asia/Kolkata")
 _INTRADAY_STYLES = frozenset({"day_trading", "scalping"})
+# Keyed by (data_dir, exchange, segment, symbol) -> (as_of_date_utc_iso, daily_atr5_floor)
+_DAILY_ATR5_CACHE: dict[tuple[str, str, str, str], tuple[str, float | None]] = {}
 
 SIMULATED_FILLS_BADGE = "PAPER TRADING — SIMULATED FILLS"
 
@@ -103,6 +105,7 @@ class PaperTradingSimulator:
         self._risk_engine = risk_engine or RiskEngineService(session_factory=session_factory)
         self._cost_engine = cost_engine or IndianCostEngine()
         self._alerts = alert_service or AlertService()
+        self._daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] = {}
 
     async def stage_order(
         self,
@@ -279,7 +282,7 @@ class PaperTradingSimulator:
         async with write_session(self._session_factory) as session:
             stmt = select(PaperTrade).where(
                 PaperTrade.symbol == tick.trading_symbol,
-                PaperTrade.status.in_(("PENDING", "OPEN")),
+                PaperTrade.status.in_(("PENDING", "OPEN", "PARTIAL")),
             )
             trades = list((await session.execute(stmt)).scalars().all())
 
@@ -329,6 +332,9 @@ class PaperTradingSimulator:
                         trigger_price=trade.entry_price,
                         ltp=tick.ltp,
                         slippage=slip,
+                        initial_sl=(
+                            float(trade.initial_sl) if trade.initial_sl is not None else None
+                        ),
                     )
                     if fill_px is not None:
                         trade.status = "OPEN"
@@ -351,7 +357,7 @@ class PaperTradingSimulator:
                         )
                     continue
 
-                if trade.status == "OPEN" and trade.entry_price is not None:
+                if trade.status in ("OPEN", "PARTIAL") and trade.entry_price is not None:
                     lot1_target = snap.get("lot1_target")
                     # Conservative check: Stop-Loss checked BEFORE Lot 1 Target
                     if trade.current_sl is not None and _is_sl_hit(
@@ -431,7 +437,11 @@ class PaperTradingSimulator:
                         trade.lot1_status = "MILESTONE_HIT"
                         trade.lot1_exit_price = None
                         trade.lot1_exit_time_utc = tick_dt
-                        self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
+                        self._maybe_ratchet_lot2_sl(
+                            trade=trade,
+                            exchange=tick.exchange,
+                            daily_atr_cache=self._daily_atr_cache,
+                        )
                         lot1_alerts.append(trade.symbol)
                         updates.append(
                             PaperTradeUpdate(
@@ -446,7 +456,11 @@ class PaperTradingSimulator:
                             )
                         )
                     elif trade.lot1_status in ("CLOSED", "MILESTONE_HIT"):
-                        self._maybe_ratchet_lot2_sl(trade=trade, exchange=tick.exchange)
+                        self._maybe_ratchet_lot2_sl(
+                            trade=trade,
+                            exchange=tick.exchange,
+                            daily_atr_cache=self._daily_atr_cache,
+                        )
 
         for sym in lot1_alerts:
             await self._alerts.notify(
@@ -554,7 +568,12 @@ class PaperTradingSimulator:
         return result
 
     @staticmethod
-    def _maybe_ratchet_lot2_sl(*, trade: PaperTrade, exchange: str) -> bool:
+    def _maybe_ratchet_lot2_sl(
+        *,
+        trade: PaperTrade,
+        exchange: str,
+        daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] | None = None,
+    ) -> bool:
         """Ratchet & continuously trail Lot 2 SL via shared runner_trail.py (P1-2, RISK-006)."""
         if (
             trade.lot1_status not in ("CLOSED", "MILESTONE_HIT")
@@ -593,23 +612,48 @@ class PaperTradingSimulator:
 
         daily_atr5_floor: float | None = None
         if exec_tf != "1D":
-            daily_df = read_candles(exchange, trade.segment, "1D", trade.symbol)
-            if not daily_df.empty:
-                d_closed = (
-                    daily_df[daily_df["is_closed"].astype(bool)]
-                    if "is_closed" in daily_df.columns
-                    else daily_df
-                )
-                if len(d_closed) >= 5:
-                    if "bar_close_time" in closed.columns and "bar_close_time" in d_closed.columns:
-                        as_of_ts = pd.to_datetime(closed["bar_close_time"], utc=True).max()
-                        d_closes = pd.to_datetime(d_closed["bar_close_time"], utc=True)
-                        d_closed = d_closed[d_closes <= as_of_ts]
+            as_of_ts = (
+                pd.to_datetime(closed["bar_close_time"], utc=True).max()
+                if "bar_close_time" in closed.columns
+                else None
+            )
+            as_of_day = (
+                as_of_ts.date().isoformat()
+                if as_of_ts is not None
+                else datetime.now(UTC).date().isoformat()
+            )
+            inst_key = (exchange, trade.segment, trade.symbol)
+            glob_key = (str(settings.storage.data_dir), exchange, trade.segment, trade.symbol)
+            cached = (
+                daily_atr_cache.get(inst_key)
+                if daily_atr_cache is not None
+                else _DAILY_ATR5_CACHE.get(glob_key)
+            )
+            if cached is not None and cached[0] == as_of_day:
+                daily_atr5_floor = cached[1]
+            else:
+                daily_df = read_candles(exchange, trade.segment, "1D", trade.symbol)
+                if not daily_df.empty:
+                    d_closed = (
+                        daily_df[daily_df["is_closed"].astype(bool)]
+                        if "is_closed" in daily_df.columns
+                        else daily_df
+                    )
                     if len(d_closed) >= 5:
-                        d_atr_s = atr(d_closed, period=5)
-                        d_last = float(d_atr_s.iloc[-1]) if not d_atr_s.empty else float("nan")
-                        if d_last > 0 and d_last == d_last:
-                            daily_atr5_floor = d_last
+                        if as_of_ts is not None and "bar_close_time" in d_closed.columns:
+                            d_closes = pd.to_datetime(d_closed["bar_close_time"], utc=True)
+                            d_closed = d_closed[d_closes <= as_of_ts]
+                        if len(d_closed) >= 5:
+                            d_atr_s = atr(d_closed, period=5)
+                            d_last = (
+                                float(d_atr_s.iloc[-1]) if not d_atr_s.empty else float("nan")
+                            )
+                            if d_last > 0 and d_last == d_last:
+                                daily_atr5_floor = d_last
+                if daily_atr_cache is not None:
+                    daily_atr_cache[inst_key] = (as_of_day, daily_atr5_floor)
+                else:
+                    _DAILY_ATR5_CACHE[glob_key] = (as_of_day, daily_atr5_floor)
 
         if trade.lot1_exit_time_utc is not None and "bar_close_time" in closed.columns:
             lot1_ts = pd.Timestamp(trade.lot1_exit_time_utc)
@@ -644,11 +688,23 @@ class PaperTradingSimulator:
 
     @staticmethod
     def _check_trigger_fill(
-        *, order_type: str, trigger_price: float, ltp: float, slippage: float
+        *,
+        order_type: str,
+        trigger_price: float,
+        ltp: float,
+        slippage: float,
+        initial_sl: float | None = None,
+        max_gap_r: float = 0.5,
     ) -> float | None:
+        # BUG-04: Reject adverse gap-chase fills beyond trigger_price by > max_gap_r * risk.
+        risk = abs(trigger_price - initial_sl) if initial_sl is not None else 0.0
         if order_type == "BUY_STOP" and ltp >= trigger_price:
+            if risk > 0.0 and (ltp - trigger_price) > max_gap_r * risk:
+                return None
             return max(trigger_price, ltp) + slippage
         if order_type == "SELL_STOP" and ltp <= trigger_price:
+            if risk > 0.0 and (trigger_price - ltp) > max_gap_r * risk:
+                return None
             return min(trigger_price, ltp) - slippage
         if order_type == "BUY_LIMIT" and ltp <= trigger_price:
             return min(trigger_price, ltp)

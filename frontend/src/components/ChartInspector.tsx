@@ -156,6 +156,7 @@ export function ChartInspector({
     chartFx.bbStd,
     chartFx.rsiPeriod,
     chartFx.adxPeriod,
+    chartFx.atrPeriod,
   ]);
 
   useEffect(() => {
@@ -184,7 +185,7 @@ export function ChartInspector({
 
   const adxVal = selectedSignal?.adx_14 ?? lastCandle?.adx14 ?? null;
   const rsiVal = selectedSignal?.rsi_5 ?? lastCandle?.rsi5 ?? null;
-  const atrVal = selectedSignal?.atr_value ?? null;
+  const atrVal = selectedSignal?.atr_value ?? lastCandle?.atr_val ?? null;
   const effectiveDirection: Direction = directionOverride ?? selectedSignal?.direction ?? "LONG";
 
   const adxOk = adxVal !== null ? adxVal >= 20 : null;
@@ -307,6 +308,7 @@ export function ChartInspector({
                     bbStd: chartFx.bbStd,
                     rsiPeriod: chartFx.rsiPeriod,
                     adxPeriod: chartFx.adxPeriod,
+                    atrPeriod: chartFx.atrPeriod ?? 5,
                   });
                   setChartData(refreshed);
                 } catch (err) {
@@ -489,7 +491,7 @@ export function ChartInspector({
                   <ParamStatusPill ok={lastCandle !== null} label="READY" />
                 </div>
                 <p className="tabular-mono mt-1 text-slate-400">
-                  ATR({styleProfile === "trend_invest" ? 5 : 14}):{" "}
+                  ATR({chartFx.atrPeriod ?? 5}):{" "}
                   <strong className="text-slate-100">{formatNum(atrVal, 2)}</strong>
                 </p>
               </div>

@@ -309,6 +309,7 @@ export class QuantPulseApiClient {
     style_profile: StyleProfile | string;
     segment: Segment;
     symbol?: string;
+    direction?: "LONG" | "SHORT";
     entry_price: number;
     stop_loss: number;
     lot_size: number;

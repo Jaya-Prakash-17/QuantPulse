@@ -32,8 +32,7 @@ from backend.app.strategy.price_action import evaluate_price_action
 from backend.app.strategy.sahil_5param import (
     Sahil5ParamStrategy,
     StyleProfile,
-    compute_3tf_ema_bear_score,
-    compute_3tf_ema_score,
+    compute_directional_3tf_ema_score,
 )
 
 _STATUS_RANK: dict[str, int] = {
@@ -42,6 +41,7 @@ _STATUS_RANK: dict[str, int] = {
     "WATCHING": 2,
     "PROVISIONAL_WAIT": 3,
     "REJECTED": 4,
+    "EXCLUDED": 5,
 }
 
 
@@ -262,7 +262,8 @@ def _eval_adx_3atr(
         )
 
     bar_close_ts = _utc_bar_close(closed)
-    tf_score = compute_3tf_ema_score(
+    tf_score = compute_directional_3tf_ema_score(
+        direction=direction,
         as_of_close_time=bar_close_ts,
         monthly_df=monthly_df,
         weekly_df=weekly_df,
@@ -398,7 +399,8 @@ def _eval_mod_bb_pullback(
         )
 
     bar_close_ts = _utc_bar_close(closed)
-    tf_score = compute_3tf_ema_score(
+    tf_score = compute_directional_3tf_ema_score(
+        direction=direction,
         as_of_close_time=bar_close_ts,
         monthly_df=monthly_df,
         weekly_df=weekly_df,
@@ -576,7 +578,8 @@ def _eval_range_retest(
         )
 
     bar_close_ts = _utc_bar_close(closed)
-    tf_score = compute_3tf_ema_score(
+    tf_score = compute_directional_3tf_ema_score(
+        direction=direction,
         as_of_close_time=bar_close_ts,
         monthly_df=monthly_df,
         weekly_df=weekly_df,
@@ -727,21 +730,14 @@ def _eval_ema_score_leader(
         )
 
     bar_close_ts = _utc_bar_close(closed)
-    # P0-3: Symmetric bullish vs bearish 3-TF EMA scoring for SHORT direction
-    if direction == "SHORT":
-        score_res = compute_3tf_ema_bear_score(
-            as_of_close_time=bar_close_ts,
-            monthly_df=monthly_df,
-            weekly_df=weekly_df,
-            daily_df=daily_df,
-        )
-    else:
-        score_res = compute_3tf_ema_score(
-            as_of_close_time=bar_close_ts,
-            monthly_df=monthly_df,
-            weekly_df=weekly_df,
-            daily_df=daily_df,
-        )
+    # P0-3 / BUG-06: Symmetric directional 3-TF EMA scoring
+    score_res = compute_directional_3tf_ema_score(
+        direction=direction,
+        as_of_close_time=bar_close_ts,
+        monthly_df=monthly_df,
+        weekly_df=weekly_df,
+        daily_df=daily_df,
+    )
     tf_score = score_res.score
     if len(closed) >= 28:
         adx_df_ema = adx_dmi(closed, 14)

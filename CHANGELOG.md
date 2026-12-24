@@ -7,6 +7,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added & Fixed
+- **[Antigravity]** **Verified Audit Fixes — `BUG-01` through `BUG-15` (`da7c600` → `main`, `AGENT-013`, `AGENT-014`):**
+  - **Backtest & Risk Math (`backend/app/backtest/engine.py`, `backend/app/routers/backtest.py`):**
+    - `BUG-01`: Updated `_record_cb_close` to increment `cb_logged_losses`/`cb_wins` FIRST so breakeven (`== 0`) trades never inflate `total_c` / `emp_acc`.
+    - `BUG-07`: Removed exec-TF EMA fallback in `ema_score_leader` when `not ema3_avail`; added `"missing_htf_data"` to `blocked_counts`.
+    - `BUG-08`: Tracked causal expanding `e_full_hi` / `e_full_lo` in `_build_fast_signal_cache()` and added `pyramid_ready` (`PYRAMID_FULL_ATH` / `PYRAMID_FULL_ATL`) parity to `mod_bb_pullback`.
+    - `BUG-09`: Added `risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE` to `BacktestEngine.run()`, `BacktestRunRequest`, `BatchBacktestRequest`, subprocess, and batch runners, replacing `equity / tier.oas` with `compute_one_r(...)`.
+    - `BUG-15`: Exposed `cost_schedule_applied` in batch backtest responses (preferring `_STRESS_TEST` if any tested symbol predates schedule effective date) and rendered badge in `batch-backtest-panel`.
+  - **Strategy, Scanners & Screener (`backend/app/strategy/{sahil_5param,swing_scanners}.py`, `backend/app/routers/screener.py`):**
+    - `BUG-02`: Updated `_SAFE_SYMBOL_RE` to `r"^[A-Za-z0-9._&-]{1,64}$"` matching `parquet_store.py` (accepting `M&M`, `GET&D`).
+    - `BUG-05`: Tightened default `reclaim_min_rsi` from `32.0` → `30.0` (`<= 30.0` LONG / `>= 70.0` SHORT) in `SahilParams`, `SahilParamsSchema`, and `BacktestLab.tsx`.
+    - `BUG-06`: Added shared `compute_directional_3tf_ema_score()` in `sahil_5param.py` and wired into `Sahil5ParamStrategy`, `_eval_adx_3atr`, `_eval_mod_bb_pullback`, `_eval_range_retest`, and `_eval_ema_score_leader`.
+    - `BUG-14`: Added `"EXCLUDED": 5` to `_STATUS_RANK`.
+  - **Paper Simulator & Risk API (`backend/app/journal/paper_simulator.py`, `backend/app/routers/risk.py`):**
+    - `BUG-03`: Included `"PARTIAL"` alongside `"PENDING"` and `"OPEN"` in `process_tick()` query and execution branch.
+    - `BUG-04`: Added optional `initial_sl` + `max_gap_r=0.5` gap-chase guard in `_check_trigger_fill()` for `BUY_STOP`/`SELL_STOP` and passed `trade.initial_sl`.
+    - `BUG-10`: Cached `(as_of_day, daily_atr5_floor)` per `(exchange, segment, symbol)` on `PaperTradingSimulator._daily_atr_cache` (with data-dir-scoped static fallback `_DAILY_ATR5_CACHE`) so `_maybe_ratchet_lot2_sl()` reads `1D` Parquet at most once per day.
+    - `BUG-13`: Added optional `direction: Literal["LONG", "SHORT"] | None = None` to `SizePreviewRequest`.
+  - **Frontend (`frontend/src/{api/client.ts,types/api.ts}`, `frontend/src/components/{ChartInspector,BacktestLab,PaperTradeTicket}.tsx`):**
+    - `BUG-11`: Added `chartFx.atrPeriod` to `ChartInspector` effect deps & Sync Candles fetch, fell back `atrVal` to `lastCandle?.atr_val`, and labeled `ATR(${chartFx.atrPeriod ?? 5})`.
+    - `BUG-12`: Replaced `Number(...) || fallback` with `Number.isFinite(v) ? v : fallback` on `Sahil` numeric inputs (accepting `0`) and showed F&O rollover controls/pill whenever `segment === "FNO" || mode === "batch"`.
+    - `BUG-13`: Reset `lotMeta` to `null` (never preserving prior symbol metadata on error) when `symbol`/`ticketSegment` changes, and forwarded `direction` in `previewPositionSize()`.
+    - `BUG-15`: Added `cost_schedule_applied` badge in `batch-backtest-panel`.
+  - **Verified (`backend/tests/test_audit_fixes.py` [New, 9 tests]):** `ruff check backend scripts` (clean), `mypy` (`71` files clean), `pytest backend/tests -q` (`199 passed, 1 warning in 26.69s`), `tsc --noEmit` (`0` errors), `vitest` (`7 passed`), and `vite build` (`332ms`).
 - **[Antigravity]** **`eb38e2b` Audit Fixes — 6 Verified P0/P1/P2 Defects (`BT-001`, `STRAT-001`, `AGENT-013`, `AGENT-014`):**
   - **[P0] Isolate Daily `ATR(5)` Floor to Lot-2 Runner Trail (`backend/app/backtest/engine.py`, `backend/app/strategy/sahil_5param.py`):** Removed `daily_atr_floor` override from `_eval_fast_bar()` and `Sahil5ParamStrategy.evaluate()` so `1H` `SWING_CORE` entry triggers, initial stop-losses, Lot-1 targets, and `atr_value` use pure execution-TF `ATR(5)` in 100% parity; kept `daily_atr5_floor` exclusively in `_step_open_position()` → `compute_runner_trail_stop()` (`runner_trail.py`).
   - **[P1] Harden `resolve_active_fno_universe()` (`backend/data/heal_engine.py`):** Clamped per-file `max_dt` to `date.today()` and anchored `eff_cutoff` to the 90th percentile (`dates_sorted[int(0.90 * (len - 1))] - 45d`) to resist single-file future/corrupt date outliers.

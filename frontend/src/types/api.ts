@@ -697,6 +697,7 @@ export interface BatchBacktestResponse {
   symbols_tested: number;
   symbols_failed: number;
   total_trades: number;
+  cost_schedule_applied?: string;
   diagnostics?: BatchBacktestDiagnostics;
   results: BatchBacktestRow[];
   errors: Array<{ symbol: string; error: string }>;

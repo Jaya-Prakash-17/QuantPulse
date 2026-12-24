@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.31] - 2026-12-24
+### Fixed & Added
+- **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged verified `BUG-01`–`BUG-15` remediation (`da7c600` → `main`: CB breakeven denominator, `&` ticker regex, `PARTIAL` tick lifecycle, paper gap-chase guard, strict `30.0`/`70.0` reclaim default, shared `compute_directional_3tf_ema_score`, no HTF fallback for `ema_score_leader`, `mod_bb_pullback` causal ATH/pyramid parity, `risk_capital_mode` in backtest, per-day `1D` ATR(5) cache, `ChartInspector` `atrPeriod` parity, `BacktestLab` finite `0` inputs + batch rollover controls + `cost_schedule_applied` badge, `PaperTradeTicket` `lotMeta` reset + `direction` preview, `"EXCLUDED": 5` status rank; `199/199` pytest, `7/7` vitest, `mypy` 71 files clean, `vite build` 332ms).
+
 ## [2.0.30] - 2026-12-24
 ### Fixed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged `eb38e2b` 6-bug audit fixes (`1H` ATR(5) isolation from Daily runner floor, 90th-pct universe cutoff w/ `today` clamp, batch `cost_overrides` + `run_mc=False`, `eff_max_pending_bars` `3`/`14`/`10`, batch diagnostic funnel + style badge, and `gross_pnl - total_charges == net_pnl` rollover slippage parity; `190/190` pytest, `7/7` vitest, `mypy` 71 files clean, `vite build` 339ms).
