@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -360,10 +361,20 @@ class AppRuntimeState:
     async def run_live_pump(self) -> None:
         """Background 0.5s tick dispatcher so bars & paper stops run even without open WS tabs."""
         self.pump_running = True
+        last_ttl_sweep = 0.0
         try:
             while True:
                 try:
                     ticks, boundaries = await self.process_tick_batch()
+                    now_mono = time.monotonic()
+                    if (now_mono - last_ttl_sweep) >= 30.0:
+                        last_ttl_sweep = now_mono
+                        try:
+                            await PaperTradingSimulator().expire_stale_pending_orders()
+                        except Exception as exc:
+                            logger.warning(
+                                "Silent-feed TTL sweep error: %s", redact_secrets(str(exc))
+                            )
                     for q in list(self.ws_subscribers):
                         while q.qsize() >= 20:
                             try:

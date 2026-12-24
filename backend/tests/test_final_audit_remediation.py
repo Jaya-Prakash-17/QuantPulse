@@ -518,6 +518,61 @@ def test_candle_aggregator_clamps_final_1h_bar_to_1530_ist_and_flushes() -> None
         exchange="NSE", segment="CASH", interval="1H", trading_symbol="RELIANCE"
     ) is None
 
+    # Stray post-close tick at 15:30:02 IST must NOT re-open the flushed bar or emit duplicate
+    ts_153002_ist = datetime(2026, 6, 15, 15, 30, 2, tzinfo=IST)
+    ts_153002_ms = int(ts_153002_ist.timestamp() * 1000)
+    dup_bounds = agg.process_tick(
+        TickEvent("NSE", "CASH", "2885", "RELIANCE", ts_153002_ms, 2901.0),
+        local_epoch_ms=ts_153002_ms,
+    )
+    assert dup_bounds == []
+    assert agg.get_forming_bar(
+        exchange="NSE", segment="CASH", interval="1H", trading_symbol="RELIANCE"
+    ) is None
+    assert agg.flush_expired_bars(datetime(2026, 6, 15, 15, 35, 0, tzinfo=IST)) == []
+
+
+@pytest.mark.asyncio
+async def test_expire_stale_pending_orders_without_ticks(tmp_path: Path) -> None:
+    """Silent-feed TTL sweep cancels overdue PENDING orders with TTL_EXPIRED and zero ticks."""
+    db_file = tmp_path / "paper_silent_ttl.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    await ensure_database_schema(engine)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    risk = RiskEngineService(session_factory=sf)
+    sim = PaperTradingSimulator(session_factory=sf, risk_engine=risk)
+
+    exp_ts = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+    staged = await sim.stage_order(
+        PaperOrderStageRequest(
+            symbol="SILENT",
+            segment="CASH",
+            strategy_key="sahil_5param",
+            style_profile="swing_core",
+            direction="LONG",
+            order_type="BUY_STOP",
+            trigger_price=110.0,
+            initial_sl=90.0,
+            expires_at_utc=exp_ts,
+        ),
+        total_capital=1_000_000.0,
+    )
+    # Before expiry -> untouched
+    assert await sim.expire_stale_pending_orders(exp_ts - timedelta(seconds=1)) == []
+    # At/after expiry with zero incoming ticks -> CANCELLED (TTL_EXPIRED)
+    swept = await sim.expire_stale_pending_orders(exp_ts + timedelta(seconds=5))
+    assert len(swept) == 1
+    assert swept[0].trade_id == staged.trade_id
+    assert swept[0].status == "CANCELLED"
+    assert swept[0].warning == "TTL_EXPIRED"
+    async with sf() as session:
+        row = (
+            await session.execute(select(PaperTrade).where(PaperTrade.id == staged.trade_id))
+        ).scalar_one()
+    assert row.status == "CANCELLED"
+    assert "TTL_EXPIRED" in str(row.capa_notes or "")
+    await engine.dispose()
+
 
 def test_monte_carlo_uses_initial_tier_matching_one_r_after_streak_mutation() -> None:
     """P2-1: one_r_rupees passed to run_monte_carlo equals initial_capital / mc_oas."""

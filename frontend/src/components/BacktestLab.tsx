@@ -114,7 +114,7 @@ export function BacktestLab({
   const [mcRunsStr, setMcRunsStr] = useState<string>("10000");
   const [randomSeedStr, setRandomSeedStr] = useState<string>("42");
   const [simulateRollover, setSimulateRollover] = useState<boolean>(segment === "FNO");
-  const [rolloverBasisPctStr, setRolloverBasisPctStr] = useState<string>("0.35");
+  const [rolloverBasisPctStr, setRolloverBasisPctStr] = useState<string>("0.55");
   const [rolloverFlatStr, setRolloverFlatStr] = useState<string>("0");
   const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
 
@@ -312,7 +312,7 @@ export function BacktestLab({
           mc_mode: mcMode,
           sahil_params: safeSahil,
           simulate_fno_rollover: effSeg === "FNO" ? simulateRollover : false,
-          rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.35, 0, 5) / 100,
+          rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.55, 0, 5) / 100,
           rollover_flat_inr_per_lot:
             (() => {
               const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
@@ -361,7 +361,7 @@ export function BacktestLab({
         cash_fallback_on_oversized: cashFallbackOnOversized,
         sahil_params: safeSahil,
         simulate_fno_rollover: simulateRollover,
-        rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.35, 0, 5) / 100,
+        rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.55, 0, 5) / 100,
         rollover_flat_inr_per_lot:
           (() => {
             const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
@@ -744,7 +744,7 @@ export function BacktestLab({
               {simulateRollover
                 ? safeNumber(rolloverFlatStr, 0, 0, 50_000) > 0
                   ? `Rollover: ₹${safeNumber(rolloverFlatStr, 0, 0, 50_000)}/lot`
-                  : `Rollover: ON • ${rolloverBasisPctStr || "0.35"}%`
+                  : `Rollover: ON • ${rolloverBasisPctStr || "0.55"}%`
                 : "Rollover: OFF"}
             </button>
           )}

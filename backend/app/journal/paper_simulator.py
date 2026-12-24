@@ -267,36 +267,10 @@ class PaperTradingSimulator:
 
                 if trade.status == "PENDING" and trade.entry_price is not None:
                     # P0-2: Cancel pending order if expired (TTL) or SL breached prior to trigger
-                    expires_iso = snap.get("expires_at_utc")
-                    if expires_iso:
-                        try:
-                            exp_dt = datetime.fromisoformat(str(expires_iso))
-                            if exp_dt.tzinfo is None:
-                                exp_dt = exp_dt.replace(tzinfo=UTC)
-                            if tick_dt >= exp_dt:
-                                trade.status = "CANCELLED"
-                                trade.lot1_status = "CANCELLED"
-                                trade.lot2_status = "CANCELLED"
-                                note = str(trade.capa_notes or "").strip()
-                                trade.capa_notes = (
-                                    f"{note} | TTL_EXPIRED" if note else "TTL_EXPIRED"
-                                )
-                                updates.append(
-                                    PaperTradeUpdate(
-                                        trade_id=trade.id,
-                                        symbol=trade.symbol,
-                                        status="CANCELLED",
-                                        fill_badge=SIMULATED_FILLS_BADGE,
-                                        entry_price=trade.entry_price,
-                                        net_pnl=None,
-                                        realized_r=None,
-                                        behavior_penalty=0,
-                                        warning="TTL_EXPIRED",
-                                    )
-                                )
-                                continue
-                        except ValueError:
-                            pass
+                    expired_upd = _maybe_expire_pending_trade(trade, tick_dt)
+                    if expired_upd is not None:
+                        updates.append(expired_upd)
+                        continue
                     if trade.initial_sl is not None and _is_sl_hit(
                         trade.direction, tick.ltp, float(trade.initial_sl)
                     ):
@@ -472,6 +446,26 @@ class PaperTradingSimulator:
                     message=f"Strategy {strat_key}/{style} transitioned after {sym} close.",
                 )
 
+        return updates
+
+    async def expire_stale_pending_orders(
+        self, now_utc: datetime | None = None
+    ) -> list[PaperTradeUpdate]:
+        """Sweep and cancel overdue PENDING orders even when the live feed is silent."""
+        ref_utc = now_utc or datetime.now(UTC)
+        ref_utc = (
+            ref_utc.replace(tzinfo=UTC)
+            if ref_utc.tzinfo is None
+            else ref_utc.astimezone(UTC)
+        )
+        updates: list[PaperTradeUpdate] = []
+        async with write_session(self._session_factory) as session:
+            stmt = select(PaperTrade).where(PaperTrade.status == "PENDING")
+            pending_rows = list((await session.execute(stmt)).scalars().all())
+            for trade in pending_rows:
+                expired_upd = _maybe_expire_pending_trade(trade, ref_utc)
+                if expired_upd is not None:
+                    updates.append(expired_upd)
         return updates
 
     async def close_trade_manually(
@@ -721,6 +715,40 @@ def _is_sl_hit(direction: str, ltp: float, sl: float) -> bool:
 
 def _is_target_hit(direction: str, ltp: float, target: float) -> bool:
     return (ltp >= target) if direction == "LONG" else (ltp <= target)
+
+
+def _maybe_expire_pending_trade(
+    trade: PaperTrade, ref_utc: datetime
+) -> PaperTradeUpdate | None:
+    """Cancel a PENDING trade if snapshot expires_at_utc <= ref_utc; else return None."""
+    snap = _safe_load_json(trade.five_param_snapshot_json)
+    expires_iso = snap.get("expires_at_utc")
+    if not expires_iso:
+        return None
+    try:
+        exp_dt = datetime.fromisoformat(str(expires_iso))
+    except ValueError:
+        return None
+    if exp_dt.tzinfo is None:
+        exp_dt = exp_dt.replace(tzinfo=UTC)
+    if ref_utc < exp_dt:
+        return None
+    trade.status = "CANCELLED"
+    trade.lot1_status = "CANCELLED"
+    trade.lot2_status = "CANCELLED"
+    note = str(trade.capa_notes or "").strip()
+    trade.capa_notes = f"{note} | TTL_EXPIRED" if note else "TTL_EXPIRED"
+    return PaperTradeUpdate(
+        trade_id=trade.id,
+        symbol=trade.symbol,
+        status="CANCELLED",
+        fill_badge=SIMULATED_FILLS_BADGE,
+        entry_price=trade.entry_price,
+        net_pnl=None,
+        realized_r=None,
+        behavior_penalty=0,
+        warning="TTL_EXPIRED",
+    )
 
 
 def _resolve_order_expiry_utc(

@@ -146,6 +146,7 @@ class CandleAggregator:
         )
         self._last_ts_by_symbol: dict[tuple[str, str, str], int] = {}
         self._forming: dict[tuple[str, str, str, str], ProvisionalBar] = {}
+        self._last_flushed_close: dict[tuple[str, str, str, str], datetime] = {}
         self.metrics = AggregatorMetrics()
 
     def process_tick(
@@ -184,6 +185,9 @@ class CandleAggregator:
         for interval in self._intervals:
             bar_open, bar_close = align_bar_bounds_utc(tick.ts_in_millis, interval)
             key = (tick.exchange, tick.segment, interval, tick.trading_symbol)
+            last_flushed = self._last_flushed_close.get(key)
+            if last_flushed is not None and bar_close <= last_flushed:
+                continue
             current = self._forming.get(key)
 
             if current is not None and bar_open > current.bar_open_time:
@@ -249,6 +253,7 @@ class CandleAggregator:
                 )
                 expired.append(boundary)
                 self.metrics.pending_reconciliations.append(boundary)
+                self._last_flushed_close[key] = bar_close
                 del self._forming[key]
         return expired
 
