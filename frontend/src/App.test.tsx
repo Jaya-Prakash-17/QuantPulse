@@ -1228,4 +1228,40 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
 
     await waitFor(() => expect(screen.getByText(/In Paper Book: PENDING/i)).toBeTruthy());
   });
+
+  it("surfaces paper_simulation_error warning in ScreenerDashboard after Sync EOD", async () => {
+    const { fetchMock } = createMockFetch({ withSignals: true });
+    const simErrFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/screener/sync-bhavcopy")) {
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            start_date: "2026-12-20",
+            end_date: "2026-12-25",
+            dates_attempted: 1,
+            dates_skipped_checkpoint: 0,
+            dates_holiday_or_404: 0,
+            dates_failed: 0,
+            rows_written_cm: 120,
+            rows_written_fo: 45,
+            paper_simulation: null,
+            paper_simulation_error: "corrupt parquet",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", simErrFetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    const syncBtn = await screen.findByTestId("sync-bhavcopy-btn");
+    fireEvent.click(syncBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Paper Book sim warning: corrupt parquet/i)).toBeTruthy();
+    });
+  });
 });

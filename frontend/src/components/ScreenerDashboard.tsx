@@ -463,8 +463,11 @@ export function ScreenerDashboard({
       const simNote = ps
         ? ` · Paper Book updated: ${ps.triggered_count} triggered, ${ps.lot1_hit_count} L1 hit, ${ps.closed_count} closed`
         : "";
+      const simErr = res.paper_simulation_error
+        ? ` · Paper Book sim warning: ${res.paper_simulation_error}`
+        : "";
       setSyncMessage(
-        `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}.`,
+        `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}${simErr}.`,
       );
       void refreshActivePaperTrades();
     } catch (err) {
@@ -495,7 +498,10 @@ export function ScreenerDashboard({
       const simNote = ps
         ? ` · Paper Book: ${ps.triggered_count} triggered, ${ps.closed_count} closed`
         : "";
-      const doneMsg = `Synced ${res.total_bars_saved} Groww candles (${res.broker_mode})${simNote}.`;
+      const simErr = res.paper_simulation_error
+        ? ` · Paper Book sim warning: ${res.paper_simulation_error}`
+        : "";
+      const doneMsg = `Synced ${res.total_bars_saved} Groww candles (${res.broker_mode})${simNote}${simErr}.`;
       await handleRunScan();
       void refreshActivePaperTrades();
       setSyncMessage(doneMsg);

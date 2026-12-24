@@ -800,3 +800,73 @@ async def test_audit6_06_recalculate_risk_state_uses_chronological_exit_order(
             assert rs.current_loss_streak == 1
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_audit7_01_swing_core_1d_fallback_trails_lot2_without_1h_parquet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.app.storage.parquet_store import parquet_path
+
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    engine, sf, sim = await _make_isolated_sim(tmp_path)
+    try:
+        staged = await sim.stage_order(
+            PaperOrderStageRequest(
+                symbol="SWINGFB",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="swing_core",
+                direction="LONG",
+                order_type="BUY_STOP",
+                trigger_price=100.0,
+                initial_sl=95.0,
+                lot1_target=108.0,
+                lot_size=1,
+            ),
+            total_capital=1_000_000.0,
+        )
+        t0 = datetime.now(UTC) + timedelta(days=1)
+        bars = [
+            (t0 + timedelta(days=0), 100.0, 102.0, 99.0, 101.0),   # trigger entry
+            (t0 + timedelta(days=1), 102.0, 109.0, 101.0, 108.0),  # hit Lot 1 target
+            (t0 + timedelta(days=2), 108.0, 112.0, 107.0, 111.0),
+            (t0 + timedelta(days=3), 111.0, 116.0, 110.0, 115.0),
+            (t0 + timedelta(days=4), 115.0, 120.0, 114.0, 119.0),
+            (t0 + timedelta(days=5), 119.0, 124.0, 118.0, 123.0),
+            (t0 + timedelta(days=6), 123.0, 128.0, 122.0, 127.0),
+            (t0 + timedelta(days=7), 127.0, 132.0, 126.0, 131.0),
+        ]
+        write_candles(_daily_bar_df(bars), "NSE", "CASH", "1D", "SWINGFB")
+        assert not parquet_path("NSE", "CASH", "1H", "SWINGFB").exists()
+
+        read_calls: list[tuple[str, str, str, str]] = []
+        orig_read = paper_sim_mod.read_candles
+
+        def _spy_read(exch: str, seg: str, iv: str, sym: str) -> pd.DataFrame:
+            read_calls.append((exch, seg, iv, sym))
+            return orig_read(exch, seg, iv, sym)
+
+        monkeypatch.setattr(paper_sim_mod, "read_candles", _spy_read)
+
+        res = await sim.simulate_from_parquet_candles(
+            exchange="NSE", as_of_utc=t0 + timedelta(days=10)
+        )
+        assert res["triggered_count"] == 1
+        assert res["lot1_hit_count"] == 1
+        assert res["closed_count"] == 0
+        # Preloaded once before loop (1 miss on 1H + 1 load on 1D; zero re-reads per bar)
+        assert len(read_calls) == 2
+
+        async with sf() as session:
+            row = (
+                await session.execute(
+                    select(PaperTrade).where(PaperTrade.id == staged.trade_id)
+                )
+            ).scalar_one()
+            assert row.lot1_status == "CLOSED"
+            assert row.entry_price is not None
+            assert row.current_sl is not None
+            assert row.current_sl > row.entry_price
+    finally:
+        await engine.dispose()

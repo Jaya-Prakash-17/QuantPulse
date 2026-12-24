@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.40] - 2026-12-25
+### Fixed & Added
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged `AUDIT7-01`–`AUDIT7-03` remediation on `main` (off `0d93f69`): preloaded `exec_df`/`exec_tf_override`/`daily_df` reuse for `1D`-fallback `swing_core` Lot-2 trailing with zero per-bar disk reads, `ChartInspector` `paperReqIdRef` out-of-order response guard, and `paper_simulation_error` warning surfacing in `ScreenerDashboard` (`234/234` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `350ms`).
+
 ## [2.0.39] - 2026-12-25
 ### Fixed & Added
 - **[Antigravity]** `AGENTS.md` (`AGENT-016`), `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Switched `AGENT-016` to push directly to `main` with mandatory `CHANGELOG.md` **Revert / Rollback** steps per owner instruction. Logged `AUDIT6-01`–`AUDIT6-09` remediation + `ab72690` fast-forward merge onto `main` (off `2ffb95e`): causal `as_of_utc` EOD Lot-2 SL trailing bypassing global caches, opening-bell `SETUP_INVALIDATED_SL` + conservative same-bar SL fill, batch `gross_pnl`/`total_charges`/`rollover_count` export fields, overnight gap-through SL `behavior_penalty` waiver, sync endpoint simulation error isolation + `asyncio.to_thread(read_candles)`, chronological `coalesce(lot2_exit_time_utc, lot1_exit_time_utc)` risk recalculation with `running_losses`, immediate `onTradeStaged`/backfill Paper Book badge refresh, `entry_ist_d <= roll_d` rollover parity, and UUID-suffixed export paths + `run_id` overview hydration (`233/233` pytest, `15/15` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `461ms`).

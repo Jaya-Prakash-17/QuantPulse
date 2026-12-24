@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Calendar,
@@ -99,11 +99,14 @@ export function ChartInspector({
   const [directionOverride, setDirectionOverride] = useState<Direction | null>(null);
   const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
   const [activePaperTrade, setActivePaperTrade] = useState<PaperTradeRow | null>(null);
+  const paperReqIdRef = useRef(0);
 
   const refreshActivePaperTrades = useCallback(() => {
+    const reqId = ++paperReqIdRef.current;
     return api
       .fetchPaperTrades(200)
       .then((res) => {
+        if (reqId !== paperReqIdRef.current) return;
         const match = res.trades.find(
           (t) =>
             t.symbol.toUpperCase() === symbol.toUpperCase() &&
@@ -112,12 +115,16 @@ export function ChartInspector({
         setActivePaperTrade(match ?? null);
       })
       .catch(() => {
+        if (reqId !== paperReqIdRef.current) return;
         setActivePaperTrade(null);
       });
   }, [api, symbol]);
 
   useEffect(() => {
     void refreshActivePaperTrades();
+    return () => {
+      paperReqIdRef.current += 1;
+    };
   }, [refreshActivePaperTrades]);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 

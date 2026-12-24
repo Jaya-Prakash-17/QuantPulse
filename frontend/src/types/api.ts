@@ -109,7 +109,8 @@ export interface BackfillCandlesResponse {
   status: string;
   broker_mode: string;
   total_bars_saved: number;
-  paper_simulation?: PaperSimulationSummary;
+  paper_simulation?: PaperSimulationSummary | null;
+  paper_simulation_error?: string | null;
   results: Array<{
     symbol: string;
     groww_symbol: string;
@@ -214,7 +215,8 @@ export interface BhavcopySyncResponse {
   dates_failed: number;
   rows_written_cm: number;
   rows_written_fo: number;
-  paper_simulation?: PaperSimulationSummary;
+  paper_simulation?: PaperSimulationSummary | null;
+  paper_simulation_error?: string | null;
 }
 
 export interface RankAuditItem {

@@ -782,6 +782,12 @@ class PaperTradingSimulator:
                 if df.empty:
                     continue
 
+                trade_daily_df: pd.DataFrame | None = None
+                if exec_tf != "1D":
+                    trade_daily_df = await asyncio.to_thread(
+                        read_candles, exchange, trade.segment, "1D", trade.symbol
+                    )
+
                 work = df.copy()
                 work["bar_open_time"] = pd.to_datetime(work["bar_open_time"], utc=True)
                 work["bar_close_time"] = pd.to_datetime(work["bar_close_time"], utc=True)
@@ -1121,6 +1127,9 @@ class PaperTradingSimulator:
                             daily_atr_cache=replay_daily_atr_cache,
                             exec_sig_cache=None,
                             as_of_utc=bar_close_dt,
+                            exec_df=work,
+                            exec_tf_override=exec_tf,
+                            daily_df=trade_daily_df,
                         )
                     snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
 
@@ -1198,6 +1207,9 @@ class PaperTradingSimulator:
         daily_atr_cache: dict[tuple[str, str, str], tuple[str, float | None]] | None = None,
         exec_sig_cache: dict[tuple[int | None, str, str, str, str], tuple[int, int]] | None = None,
         as_of_utc: datetime | None = None,
+        exec_df: pd.DataFrame | None = None,
+        exec_tf_override: str | None = None,
+        daily_df: pd.DataFrame | None = None,
     ) -> bool:
         """Ratchet & continuously trail Lot 2 SL via shared runner_trail.py (P1-2, RISK-006)."""
         if (
@@ -1210,14 +1222,17 @@ class PaperTradingSimulator:
 
         snap = _safe_load_json(trade.five_param_snapshot_json)
         eff_tick = float(snap.get("tick_size") or 0.05)
-        try:
-            exec_tf = str(
-                snap.get("exec_tf") or STYLE_MATRIX[StyleProfile(trade.style_profile)].exec_tf
-            )
-        except ValueError:
-            exec_tf = "1H"
+        if exec_tf_override is not None:
+            exec_tf = exec_tf_override
+        else:
+            try:
+                exec_tf = str(
+                    snap.get("exec_tf") or STYLE_MATRIX[StyleProfile(trade.style_profile)].exec_tf
+                )
+            except ValueError:
+                exec_tf = "1H"
 
-        # AUDIT6-01: Bypass global/instance parquet sig caches during causal historical replay.
+        # AUDIT6-01 / AUDIT7-01: Reuse preloaded exec_df and bypass sig caches during replay.
         exec_sig_key_inst = (trade.id, exchange, trade.segment, exec_tf, trade.symbol)
         exec_sig_key_glob = (
             str(settings.storage.data_dir),
@@ -1228,27 +1243,30 @@ class PaperTradingSimulator:
             trade.symbol,
         )
         file_sig: tuple[int, int] | None = None
-        if as_of_utc is None:
-            exec_path = parquet_path(exchange, trade.segment, exec_tf, trade.symbol)
-            try:
-                st = exec_path.stat()
-                file_sig = (int(st.st_mtime_ns), int(st.st_size))
-            except OSError:
-                return False
-            prev_sig = (
-                exec_sig_cache.get(exec_sig_key_inst)
-                if exec_sig_cache is not None
-                else _EXEC_PARQUET_SIG_CACHE.get(exec_sig_key_glob)
-            )
-            if prev_sig is not None and prev_sig == file_sig:
-                return False
+        if exec_df is not None:
+            df = exec_df
+        else:
+            if as_of_utc is None:
+                exec_path = parquet_path(exchange, trade.segment, exec_tf, trade.symbol)
+                try:
+                    st = exec_path.stat()
+                    file_sig = (int(st.st_mtime_ns), int(st.st_size))
+                except OSError:
+                    return False
+                prev_sig = (
+                    exec_sig_cache.get(exec_sig_key_inst)
+                    if exec_sig_cache is not None
+                    else _EXEC_PARQUET_SIG_CACHE.get(exec_sig_key_glob)
+                )
+                if prev_sig is not None and prev_sig == file_sig:
+                    return False
 
-        df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
-        if as_of_utc is None and file_sig is not None:
-            if exec_sig_cache is not None:
-                exec_sig_cache[exec_sig_key_inst] = file_sig
-            else:
-                _EXEC_PARQUET_SIG_CACHE[exec_sig_key_glob] = file_sig
+            df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
+            if as_of_utc is None and file_sig is not None:
+                if exec_sig_cache is not None:
+                    exec_sig_cache[exec_sig_key_inst] = file_sig
+                else:
+                    _EXEC_PARQUET_SIG_CACHE[exec_sig_key_glob] = file_sig
         if df.empty:
             return False
         closed = (
@@ -1303,12 +1321,16 @@ class PaperTradingSimulator:
             if cached is not None and cached[0] == as_of_day:
                 daily_atr5_floor = cached[1]
             else:
-                daily_df = read_candles(exchange, trade.segment, "1D", trade.symbol)
-                if not daily_df.empty:
+                loaded_daily_df = (
+                    daily_df
+                    if daily_df is not None
+                    else read_candles(exchange, trade.segment, "1D", trade.symbol)
+                )
+                if not loaded_daily_df.empty:
                     d_closed = (
-                        daily_df[daily_df["is_closed"].astype(bool)]
-                        if "is_closed" in daily_df.columns
-                        else daily_df
+                        loaded_daily_df[loaded_daily_df["is_closed"].astype(bool)]
+                        if "is_closed" in loaded_daily_df.columns
+                        else loaded_daily_df
                     )
                     if len(d_closed) >= 5:
                         if eff_as_of_ts is not None and "bar_close_time" in d_closed.columns:
