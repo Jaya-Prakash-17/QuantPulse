@@ -347,6 +347,9 @@ export function BacktestLab({
     setError(null);
     setMode("batch");
     const parsedCapital = safeNumber(initialCapitalStr, 1_000_000, 10_000, 1_000_000_000);
+    const parsedSttRatio = safeNumber(sttSellPctStr, 0.05, 0, 5) / 100;
+    const parsedBrokerage = safeNumber(brokerageStr, 20, 0, 500);
+    const parsedSlippage = safeNumber(slippageValStr, 2, 0, 100);
     const safeSahil = sanitizeSahilParams(sahilParams);
     try {
       const res = await api.runBatchBacktest({
@@ -367,6 +370,13 @@ export function BacktestLab({
             const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
             return v > 0 ? v : null;
           })(),
+        cost_overrides: {
+          stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
+          brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
+          slippage_mode: slippageMode,
+          slippage_value: Number.isFinite(parsedSlippage) ? parsedSlippage : null,
+          include_dp_charges: includeDp,
+        },
       });
       setBatchReport(res);
     } catch (err) {
@@ -819,10 +829,29 @@ export function BacktestLab({
               </p>
             </div>
             {batchReport && (
-              <span className="tabular-mono rounded bg-[#161F30] px-2 py-1 text-xs text-cyan-300">
-                {batchReport.symbols_tested} tested • {batchReport.total_trades} trades •{" "}
-                {batchReport.symbols_failed} failed
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  data-testid="batch-style-badge"
+                  className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-bold text-cyan-200"
+                >
+                  {batchReport.style_profile.toUpperCase()}
+                </span>
+                <span className="tabular-mono rounded bg-[#161F30] px-2 py-1 text-xs text-cyan-300">
+                  {batchReport.symbols_tested} tested • {batchReport.total_trades} trades •{" "}
+                  {batchReport.symbols_failed} failed
+                </span>
+                {batchReport.diagnostics && (
+                  <span
+                    data-testid="batch-diagnostics-summary"
+                    className="tabular-mono rounded border border-amber-500/30 bg-amber-950/25 px-2 py-1 text-[10px] text-amber-200"
+                  >
+                    {batchReport.diagnostics.signals_fired} signals •{" "}
+                    {batchReport.diagnostics.pending_expired} expired •{" "}
+                    {batchReport.diagnostics.blocked_by_capital_sizing} sized-out •{" "}
+                    {batchReport.diagnostics.open_mtm_count} open MTM
+                  </span>
+                )}
+              </div>
             )}
           </div>
           {!batchReport ? (
@@ -836,6 +865,7 @@ export function BacktestLab({
                   <tr>
                     <th className="py-2 px-2">Symbol</th>
                     <th className="py-2 px-2">Trades</th>
+                    <th className="py-2 px-2">Signals</th>
                     <th className="py-2 px-2">Win %</th>
                     <th className="py-2 px-2">PF</th>
                     <th className="py-2 px-2">Net P&amp;L %</th>
@@ -852,8 +882,16 @@ export function BacktestLab({
                       onClick={() => void executeSingleBacktest(r.symbol, "FNO")}
                       className="cursor-pointer hover:bg-[#161F30]/70"
                     >
-                      <td className="py-1.5 px-2 font-sans font-bold text-cyan-300">{r.symbol}</td>
+                      <td className="py-1.5 px-2 font-sans font-bold text-cyan-300">
+                        {r.symbol}
+                        {r.has_open_mtm && (
+                          <span className="ml-1 rounded bg-amber-500/20 px-1 text-[9px] font-semibold text-amber-300">
+                            MTM
+                          </span>
+                        )}
+                      </td>
                       <td className="py-1.5 px-2">{r.total_trades}</td>
+                      <td className="py-1.5 px-2 text-slate-400">{r.signals_fired ?? "—"}</td>
                       <td className="py-1.5 px-2">{formatNum(r.win_rate_pct, 1)}%</td>
                       <td className="py-1.5 px-2">{formatNum(r.profit_factor, 2)}</td>
                       <td

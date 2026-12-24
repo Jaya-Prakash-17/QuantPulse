@@ -22,17 +22,24 @@ from backend.app.backtest.monte_carlo import MonteCarloResult
 from backend.app.brokers.base import TickEvent
 from backend.app.core.config import settings
 from backend.app.core.exceptions import RiskCircuitBreakerError
+from backend.app.indicators.technical import atr, round_to_tick
 from backend.app.journal.paper_simulator import PaperOrderStageRequest, PaperTradingSimulator
 from backend.app.models.database import ensure_database_schema
 from backend.app.models.tables import PaperTrade, ScreenerSignal
 from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
+from backend.app.routers import backtest as backtest_router
 from backend.app.routers import paper as paper_router
 from backend.app.routers import screener as screener_router
 from backend.app.services.candle_aggregator import CandleAggregator, align_bar_bounds_utc
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.parquet_store import write_candles
 from backend.app.strategy.runner_trail import compute_runner_trail_stop
-from backend.app.strategy.sahil_5param import StrategySignalResult, StyleProfile
+from backend.app.strategy.sahil_5param import (
+    Sahil5ParamStrategy,
+    SahilParams,
+    StrategySignalResult,
+    StyleProfile,
+)
 from backend.app.strategy.swing_scanners import _base_row, evaluate_scanner_strategy
 from backend.data import heal_engine as heal_engine_mod
 
@@ -868,21 +875,25 @@ async def test_screener_scan_does_not_persist_excluded_rows(
 def test_resolve_active_fno_universe_dynamic_cutoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-5: active_cutoff=None derives cutoff dynamically (latest_date - 45 days)."""
+    """P1-5: active_cutoff=None derives cutoff dynamically (90th-pct anchor - 45 days)."""
     monkeypatch.setattr(heal_engine_mod, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(settings.storage, "data_dir", "data")
     fno_dir = tmp_path / "data" / "parquet" / "NSE" / "FNO" / "1D"
     fno_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"bar_open_time": [pd.Timestamp("2027-06-15", tz="UTC")]}).to_parquet(
-        fno_dir / "RECENT.parquet"
-    )
-    pd.DataFrame({"bar_open_time": [pd.Timestamp("2027-03-01", tz="UTC")]}).to_parquet(
+    today = date.today()
+    recent_dt = today - timedelta(days=2)
+    old_dt = today - timedelta(days=120)
+    for i in range(10):
+        pd.DataFrame({"bar_open_time": [pd.Timestamp(recent_dt, tz="UTC")]}).to_parquet(
+            fno_dir / f"RECENT{i}.parquet"
+        )
+    pd.DataFrame({"bar_open_time": [pd.Timestamp(old_dt, tz="UTC")]}).to_parquet(
         fno_dir / "OLD.parquet"
     )
     universe = heal_engine_mod.resolve_active_fno_universe(
         db_path=tmp_path / "missing.db", active_cutoff=None, include_indices=False
     )
-    assert universe == ["RECENT"]
+    assert universe == [f"RECENT{i}" for i in range(10)]
 
 
 def test_chart_payload_warmup_buffer_returns_ema200_on_first_bar(
@@ -1017,3 +1028,380 @@ def test_monte_carlo_uses_initial_tier_matching_one_r_after_streak_mutation() ->
 
     assert captured["oas"] == 520
     assert captured["one_r_rupees"] == pytest.approx(init_cap / captured["oas"], abs=1e-6)
+
+
+def test_swing_1h_entry_uses_exec_atr_not_daily_floor() -> None:
+    """P0: 1H SWING_CORE entry/SL/target use 1H ATR(5); Daily ATR(5) floor is runner-only."""
+    # Down-swing then rally gives ADX ~ 71 (in (25, 75]), +DI ~ 30 > 25, -DI ~ 4 < 20, ATR5 ~ 14.
+    d_rows = []
+    px = 200.0
+    d_start = datetime(2026, 2, 1, 3, 45, tzinfo=UTC)
+    for i in range(45):
+        step = (-5.0 if i % 2 == 0 else 2.0) if i < 30 else (12.0 if i % 3 != 2 else -8.0)
+        o = px
+        c = px + step
+        hi = max(o, c) + 2.0
+        lo = min(o, c) - 2.0
+        t0 = d_start + timedelta(days=i)
+        d_rows.append(
+            {
+                "bar_open_time": t0,
+                "bar_close_time": t0 + timedelta(hours=6),
+                "open": o,
+                "high": hi,
+                "low": lo,
+                "close": c,
+                "volume": 500_000.0,
+                "oi": 0.0,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            }
+        )
+        px = c
+    daily_df = pd.DataFrame(d_rows)
+    daily_atr5 = float(atr(daily_df, 5).iloc[-1])
+
+    # Tight 1H bars strictly after last daily close: gentle rise then 6-bar drop -> RSI(5) <= 30
+    h_start = datetime(2026, 3, 20, 3, 45, tzinfo=UTC)
+    h_rows = []
+    hpx = 200.0
+    for i in range(45):
+        step = 0.4 if i < 38 else -0.8
+        o = hpx
+        c = hpx + step
+        hi = max(o, c) + 0.6
+        lo = min(o, c) - 0.6
+        t0 = h_start + timedelta(hours=i)
+        h_rows.append(
+            {
+                "bar_open_time": t0,
+                "bar_close_time": t0 + timedelta(hours=1),
+                "open": o,
+                "high": hi,
+                "low": lo,
+                "close": c,
+                "volume": 50_000.0 + (i * 500.0 if i < 38 else -i * 200.0),
+                "oi": 0.0,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            }
+        )
+        hpx = c
+    hourly_df = pd.DataFrame(h_rows)
+    hourly_atr5 = float(atr(hourly_df, 5).iloc[-1])
+    assert daily_atr5 > 5.0 * hourly_atr5
+
+    sig = Sahil5ParamStrategy().evaluate(
+        symbol="SWINGPAR",
+        segment="CASH",
+        style=StyleProfile.SWING_CORE,
+        direction="LONG",
+        trend_df=daily_df,
+        momentum_df=hourly_df,
+        exec_df=hourly_df,
+        daily_df=daily_df,
+        tick_size=0.05,
+    )
+    assert sig.status == "SIGNAL_FIRED", f"Unexpected rejection: {sig.rejection_reason}"
+    last_h = float(hourly_df["high"].iloc[-1])
+    last_l = float(hourly_df["low"].iloc[-1])
+    exp_entry = round_to_tick(last_h + hourly_atr5, 0.05)
+    exp_sl = round_to_tick(last_l - hourly_atr5, 0.05)
+    assert sig.atr_value == pytest.approx(hourly_atr5, abs=0.01)
+    assert sig.entry_price == exp_entry
+    assert sig.stop_loss == exp_sl
+    assert sig.entry_price < last_h + daily_atr5 * 0.5
+
+    # Verify BacktestEngine._eval_fast_bar matches Sahil5ParamStrategy in 100% parity
+    engine = BacktestEngine()
+    exec_close_ns = (
+        pd.to_datetime(hourly_df["bar_close_time"], utc=True)
+        .dt.as_unit("ns")
+        .astype("int64")
+        .to_numpy()
+    )
+    d_close_ns = (
+        pd.to_datetime(daily_df["bar_close_time"], utc=True)
+        .dt.as_unit("ns")
+        .astype("int64")
+        .to_numpy()
+    )
+    cfg = SahilParams(atr_period=5)
+    cache = engine._build_fast_signal_cache(
+        strategy_key="sahil_5param",
+        style=StyleProfile.SWING_CORE,
+        trend_closed=daily_df,
+        mom_closed=hourly_df,
+        exec_closed=hourly_df,
+        atr_series=atr(hourly_df, 5),
+        atr_14_series=atr(hourly_df, 14),
+        daily_closed=daily_df,
+        daily_close_ns=d_close_ns,
+        exec_close_ns=exec_close_ns,
+        atr_period=5,
+        cfg=cfg,
+    )
+    bt_sig, block = engine._eval_fast_bar(
+        symbol="SWINGPAR",
+        segment="CASH",
+        strategy_key="sahil_5param",
+        style=StyleProfile.SWING_CORE,
+        directions=("LONG",),
+        bar_idx=len(hourly_df) - 1,
+        bar_close_t=pd.Timestamp(hourly_df["bar_close_time"].iloc[-1]),
+        t_idx=len(daily_df) - 1,
+        m_idx=len(hourly_df) - 1,
+        tick_size=0.05,
+        cache=cache,
+        cfg=cfg,
+    )
+    assert block is None and bt_sig is not None
+    assert bt_sig.entry_price == sig.entry_price
+    assert bt_sig.stop_loss == sig.stop_loss
+    assert bt_sig.lot1_target == sig.lot1_target
+
+    # Runner trail helper STILL enforces max(1H ATR(5), 1D ATR(5)) floor
+    trail = compute_runner_trail_stop(
+        direction="LONG",
+        entry_price=200.0,
+        current_sl=195.0,
+        lot1_exited=True,
+        bars_since_lot1=hourly_df.tail(20),
+        exec_tf="1H",
+        exec_atr5=hourly_atr5,
+        daily_atr5_floor=daily_atr5,
+        tick_size=0.05,
+    )
+    assert trail.effective_atr == pytest.approx(daily_atr5, abs=0.01)
+
+
+def test_swing_1h_pending_ttl_default_14_bars() -> None:
+    """P1: Default max_pending_bars is 14 for 1H, 3 for 1D, and 10 for intraday <=15m."""
+    df = _trend_df(40, start=100.0, step=1.0, start_dt=datetime(2026, 1, 1, 3, 45, tzinfo=UTC))
+    engine = BacktestEngine()
+    rep_1h = engine.run(
+        symbol="TTL1H",
+        segment="FNO",
+        style=StyleProfile.SWING_CORE,
+        trend_df=df,
+        momentum_df=df,
+        exec_df=df,
+        run_mc=False,
+    )
+    rep_1d = engine.run(
+        symbol="TTL1D",
+        segment="FNO",
+        style=StyleProfile.POSITIONAL,
+        trend_df=df,
+        momentum_df=df,
+        exec_df=df,
+        run_mc=False,
+    )
+    rep_1m = engine.run(
+        symbol="TTL1M",
+        segment="FNO",
+        style=StyleProfile.SCALPING,
+        trend_df=df,
+        momentum_df=df,
+        exec_df=df,
+        run_mc=False,
+    )
+    assert rep_1h.properties["max_pending_bars"] == 14
+    assert rep_1d.properties["max_pending_bars"] == 3
+    assert rep_1m.properties["max_pending_bars"] == 10
+
+
+def test_resolve_active_fno_universe_resists_future_outlier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1: 20 symbols ending 2026-12-20 + 1 future outlier 2027-06-01 keeps all 20 valid symbols."""
+    monkeypatch.setattr(heal_engine_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(settings.storage, "data_dir", "data")
+    fno_dir = tmp_path / "data" / "parquet" / "NSE" / "FNO" / "1D"
+    fno_dir.mkdir(parents=True, exist_ok=True)
+    for i in range(20):
+        pd.DataFrame({"bar_open_time": [pd.Timestamp("2026-12-20", tz="UTC")]}).to_parquet(
+            fno_dir / f"SYM{i:02d}.parquet"
+        )
+    pd.DataFrame({"bar_open_time": [pd.Timestamp("2027-06-01", tz="UTC")]}).to_parquet(
+        fno_dir / "CORRUPT.parquet"
+    )
+    universe = heal_engine_mod.resolve_active_fno_universe(
+        db_path=tmp_path / "missing.db", active_cutoff=None, include_indices=False
+    )
+    expected = {f"SYM{i:02d}" for i in range(20)}
+    assert expected.issubset(set(universe))
+
+
+def test_batch_backtest_forwards_cost_overrides_and_skips_mc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1: BatchBacktestRequest forwards cost_overrides, skips MC, and returns diagnostics."""
+    from backend.app.backtest.cost_engine import CostOverrides
+
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "lake"))
+    dates = [date(2025, 1, 1) + timedelta(days=i) for i in range(60)]
+    recs = []
+    for i, d in enumerate(dates):
+        t0 = datetime(d.year, d.month, d.day, 3, 45, tzinfo=UTC)
+        px = 100.0 + i * 1.5
+        recs.append(
+            {
+                "bar_open_time": t0,
+                "bar_close_time": t0 + timedelta(hours=6),
+                "open": px,
+                "high": px + 2.0,
+                "low": px - 2.0,
+                "close": px + 0.5,
+                "volume": 100_000.0,
+                "oi": 0.0,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            }
+        )
+    df = pd.DataFrame(recs)
+    write_candles(df, "NSE", "FNO", "1D", "BATCHA")
+    write_candles(df, "NSE", "FNO", "1W", "BATCHA")
+    write_candles(df, "NSE", "FNO", "1M", "BATCHA")
+    monkeypatch.setattr(
+        backtest_router,
+        "resolve_contract_lot_size",
+        lambda symbol, segment, explicit_lot_size=None: (10, "MOCK", None),
+    )
+
+    # Confirm schema accepts cost_overrides
+    req = backtest_router.BatchBacktestRequest(
+        symbols=["BATCHA"],
+        cost_overrides=backtest_router.CostOverrideSchema(brokerage_flat=50.0, stt_sell_pct=0.001),
+    )
+    assert req.cost_overrides is not None
+
+    seen: dict[str, Any] = {}
+    orig_run = BacktestEngine.run
+
+    def _spy_run(self: BacktestEngine, **kwargs: Any) -> Any:
+        seen["run_mc"] = kwargs.get("run_mc")
+        seen["cost_overrides"] = kwargs.get("cost_overrides")
+        res = orig_run(self, **kwargs)
+        seen["mc_horizon"] = res.monte_carlo.horizon_trades
+        seen["mc_runs"] = res.monte_carlo.n_runs
+        return res
+
+    monkeypatch.setattr(BacktestEngine, "run", _spy_run)
+    ov = CostOverrides(brokerage_flat=50.0, stt_sell_pct=0.001)
+    out = backtest_router._run_batch_backtest_sync(
+        symbols=["BATCHA"],
+        exchange="NSE",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style=StyleProfile.POSITIONAL,
+        initial_capital=1_000_000.0,
+        start_date=None,
+        end_date=None,
+        directions=("LONG", "SHORT"),
+        cash_fallback_on_oversized=True,
+        sahil_params=None,
+        overrides=ov,
+    )
+    assert seen["run_mc"] is False
+    assert seen["cost_overrides"] == ov
+    assert seen["mc_horizon"] == 0
+    assert seen["mc_runs"] == 0
+    assert "diagnostics" in out
+    assert set(out["diagnostics"].keys()) == {
+        "signals_fired",
+        "pending_expired",
+        "blocked_by_capital_sizing",
+        "cash_fallback_used",
+        "gap_chase_rejected",
+        "open_mtm_count",
+    }
+    assert "signals_fired" in out["results"][0]
+    assert "has_open_mtm" in out["results"][0]
+
+
+def test_rollover_gross_minus_charges_equals_net() -> None:
+    """P2: Multi-month rolled F&O trade keeps gross_pnl - total_charges == net_pnl (< 0.02)."""
+    trading_dates: list[date] = []
+    cur = date(2025, 8, 25)
+    while cur <= date(2025, 11, 5):
+        if cur.weekday() < 5:
+            trading_dates.append(cur)
+        cur += timedelta(days=1)
+
+    recs = []
+    for idx, d in enumerate(trading_dates):
+        t0 = datetime(d.year, d.month, d.day, 3, 45, tzinfo=UTC)
+        t1 = datetime(d.year, d.month, d.day, 10, 0, tzinfo=UTC)
+        if idx == 0:
+            ohlc = (999.0, 1000.0, 998.0, 999.5)
+        elif idx == len(trading_dates) - 1:
+            ohlc = (995.0, 996.0, 985.0, 988.0)
+        else:
+            ohlc = (1000.0, 1005.0, 995.0, 1000.0)
+        recs.append(
+            {
+                "bar_open_time": t0,
+                "bar_close_time": t1,
+                "open": ohlc[0],
+                "high": ohlc[1],
+                "low": ohlc[2],
+                "close": ohlc[3],
+                "volume": 50_000.0,
+                "oi": 100_000.0,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            }
+        )
+    df = pd.DataFrame(recs)
+    rep = BacktestEngine().run(
+        symbol="ROLLID",
+        segment="FNO",
+        style=StyleProfile.POSITIONAL,
+        trend_df=df,
+        momentum_df=df,
+        exec_df=df,
+        initial_capital=1_000_000.0,
+        lot_size=100,
+        warmup_bars=0,
+        run_mc=False,
+        precomputed_signals={
+            0: StrategySignalResult(
+                symbol="ROLLID",
+                segment="FNO",
+                strategy_key="sahil_5param",
+                style_profile=StyleProfile.POSITIONAL,
+                direction="LONG",
+                bar_state="CONFIRMED",
+                is_confirmed_entry=True,
+                status="SIGNAL_FIRED",
+                rejection_reason=None,
+                tf_score=3,
+                adx_14=32.0,
+                plus_di=30.0,
+                minus_di=14.0,
+                rsi_5=26.0,
+                atr_value=5.0,
+                obv_status="PASS",
+                price_action_tag="HAMMER",
+                fib_zone="STRONG_FIB_38",
+                entry_price=1000.0,
+                stop_loss=990.0,
+                lot1_target=1200.0,
+                bar_close_time_utc=pd.Timestamp(datetime(2025, 8, 25, 10, 0, tzinfo=UTC)),
+            )
+        },
+        simulate_circuit_breaker=False,
+        simulate_fno_rollover=True,
+        rollover_basis_pct=0.0055,
+    )
+    assert len(rep.list_of_trades) == 1
+    tr = rep.list_of_trades[0]
+    assert tr.rollover_count >= 2
+    assert tr.rollover_slippage > 0.0
+    assert abs((tr.gross_pnl - tr.total_charges) - tr.net_pnl) < 0.02
+    assert abs(
+        (sum(t.gross_pnl for t in rep.list_of_trades)
+         - sum(t.total_charges for t in rep.list_of_trades))
+        - sum(t.net_pnl for t in rep.list_of_trades)
+    ) <= 0.05

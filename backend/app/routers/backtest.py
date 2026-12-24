@@ -97,6 +97,7 @@ class BatchBacktestRequest(BaseModel):
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     cash_fallback_on_oversized: bool = True
     sahil_params: SahilParamsSchema | None = None
+    cost_overrides: CostOverrideSchema | None = None
     single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1"
     simulate_circuit_breaker: bool = True
     simulate_fno_rollover: bool = True
@@ -386,6 +387,7 @@ def _run_batch_backtest_sync(
     directions: tuple[str, ...],
     cash_fallback_on_oversized: bool,
     sahil_params: SahilParams | None,
+    overrides: CostOverrides | None = None,
     single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
     simulate_circuit_breaker: bool = True,
     simulate_fno_rollover: bool = True,
@@ -395,6 +397,14 @@ def _run_batch_backtest_sync(
     engine = BacktestEngine()
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    diag_totals: dict[str, int] = {
+        "signals_fired": 0,
+        "pending_expired": 0,
+        "blocked_by_capital_sizing": 0,
+        "cash_fallback_used": 0,
+        "gap_chase_rejected": 0,
+        "open_mtm_count": 0,
+    }
     for raw_sym in symbols:
         sym = raw_sym.strip().upper()
         if not sym:
@@ -416,7 +426,8 @@ def _run_batch_backtest_sync(
                 initial_capital=initial_capital,
                 lot_size=lot,
                 directions=directions,
-                mc_runs=1_000,
+                cost_overrides=overrides,
+                run_mc=False,
                 start_date=start_date,
                 end_date=end_date,
                 cash_fallback_on_oversized=cash_fallback_on_oversized,
@@ -432,6 +443,19 @@ def _run_batch_backtest_sync(
                 rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
             )
             ov = rep.overview
+            diag = ov.get("diagnostic") or {}
+            sig_fired = int(diag.get("signals_fired", 0))
+            has_open_mtm = rep.open_position_mtm is not None
+            diag_totals["signals_fired"] += sig_fired
+            diag_totals["pending_expired"] += int(diag.get("pending_expired_count", 0))
+            diag_totals["blocked_by_capital_sizing"] += int(
+                diag.get("blocked_by_capital_sizing", 0)
+            )
+            diag_totals["cash_fallback_used"] += int(diag.get("cash_fallback_used_count", 0))
+            diag_totals["gap_chase_rejected"] += int(diag.get("gap_chase_rejected_count", 0))
+            if has_open_mtm:
+                diag_totals["open_mtm_count"] += 1
+
             all_m = rep.performance_summary.get("all")
             exp_r = (
                 sum(t.realized_r for t in rep.list_of_trades) / len(rep.list_of_trades)
@@ -442,6 +466,8 @@ def _run_batch_backtest_sync(
                 {
                     "symbol": sym,
                     "total_trades": int(ov["total_trades"]),
+                    "signals_fired": sig_fired,
+                    "has_open_mtm": has_open_mtm,
                     "win_rate_pct": float(ov["win_rate_pct"]),
                     "profit_factor": ov["profit_factor"],
                     "net_profit": float(ov["net_profit"]),
@@ -468,6 +494,7 @@ def _run_batch_backtest_sync(
         "symbols_tested": len(rows),
         "symbols_failed": len(errors),
         "total_trades": sum(int(r["total_trades"]) for r in rows),
+        "diagnostics": diag_totals,
         "results": rows,
         "errors": errors[:20],
     }
@@ -491,6 +518,18 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
         if payload.sahil_params is not None
         else None
     )
+    overrides = (
+        CostOverrides(
+            stt_sell_pct=payload.cost_overrides.stt_sell_pct,
+            stt_buy_pct=payload.cost_overrides.stt_buy_pct,
+            brokerage_flat=payload.cost_overrides.brokerage_flat,
+            slippage_mode=payload.cost_overrides.slippage_mode,
+            slippage_value=payload.cost_overrides.slippage_value,
+            include_dp_charges=payload.cost_overrides.include_dp_charges,
+        )
+        if payload.cost_overrides is not None
+        else None
+    )
     loop = asyncio.get_running_loop()
     with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
         fn = functools.partial(
@@ -506,6 +545,7 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             directions=tuple(payload.directions),
             cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
             sahil_params=s_params,
+            overrides=overrides,
             single_lot_exit_mode=payload.single_lot_exit_mode,
             simulate_circuit_breaker=payload.simulate_circuit_breaker,
             simulate_fno_rollover=payload.simulate_fno_rollover,

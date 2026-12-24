@@ -163,9 +163,7 @@ def test_fno_rollover_statutory_basis_and_flat_override() -> None:
     assert mtm_l.rollover_charges == pytest.approx(expected_roll, abs=0.01)
     assert mtm_l.rollover_slippage == pytest.approx(expected_slip, abs=0.01)
     assert mtm_l.rollover_slippage > 0.0
-    assert mtm_l.net_pnl == round(
-        mtm_l.gross_pnl - mtm_l.total_charges - mtm_l.rollover_slippage, 2
-    )
+    assert abs((mtm_l.gross_pnl - mtm_l.total_charges) - mtm_l.net_pnl) < 0.02
     assert mtm_l.rollover_charges > 550.0
 
     # 2. Flat Rs 3,000/lot override (zero rollover slippage)
@@ -230,9 +228,7 @@ def test_fno_rollover_statutory_basis_and_flat_override() -> None:
     assert mtm_s.rollover_count == 1
     assert mtm_s.rollover_charges == pytest.approx(exp_s_roll, abs=0.01)
     assert mtm_s.rollover_slippage == pytest.approx(exp_s_slip, abs=0.01)
-    assert mtm_s.net_pnl == round(
-        mtm_s.gross_pnl - mtm_s.total_charges - mtm_s.rollover_slippage, 2
-    )
+    assert abs((mtm_s.gross_pnl - mtm_s.total_charges) - mtm_s.net_pnl) < 0.02
     assert mtm_s.rollover_charges < 550.0
 
 
@@ -312,7 +308,7 @@ def test_closed_trade_multi_expiry_rollover_net_pnl_and_equity_parity() -> None:
     assert tr.rollover_slippage == pytest.approx(round(exp_s1 + exp_s2, 2), abs=0.01)
     assert tr.rollover_charges > 0.0
     assert tr.rollover_slippage > 0.0
-    assert tr.net_pnl == round(tr.gross_pnl - tr.total_charges - tr.rollover_slippage, 2)
+    assert abs((tr.gross_pnl - tr.total_charges) - tr.net_pnl) < 0.02
     assert tr.realized_r == pytest.approx(tr.net_pnl / tr.planned_r_rupees, abs=0.0005)
     assert rep.overview["final_equity"] == round(init_cap + tr.net_pnl, 2)
     assert rep.overview["equity_curve"][-1]["equity"] == round(init_cap + tr.net_pnl, 2)

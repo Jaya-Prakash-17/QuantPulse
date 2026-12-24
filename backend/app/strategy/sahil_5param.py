@@ -436,7 +436,8 @@ class Sahil5ParamStrategy:
             has_reversal_candle=is_reversal_candle,
         )
 
-        # Rank #3: Volatility & S/R levels using ATR(5) + Daily ATR(5) carry-forward floor
+        # Rank #3: Volatility & S/R levels strictly from execution TF ATR(5).
+        # Daily ATR(5) floor is isolated to Lot-2 runner trailing in runner_trail.py.
         atr_period = max(2, int(cfg.atr_period))
         atr_series = (
             atr(exec_closed, period=atr_period)
@@ -448,22 +449,9 @@ class Sahil5ParamStrategy:
             if not atr_series.empty and np.isfinite(atr_series.iloc[-1])
             else None
         )
-        daily_atr_floor: float | None = None
-        if daily_df is not None and len(daily_df) >= atr_period + 1:
-            d_closed = filter_closed_htf_bars(daily_df, as_of_close_time=bar_close_ts)
-            if len(d_closed) >= atr_period + 1:
-                d_atr = atr(d_closed, period=atr_period)
-                val_d = float(d_atr.iloc[-1]) if not d_atr.empty else float("nan")
-                if np.isfinite(val_d) and val_d > 0:
-                    daily_atr_floor = val_d
-        effective_atr = (
-            max(atr_val, daily_atr_floor)
-            if atr_val is not None and daily_atr_floor is not None
-            else (atr_val if atr_val is not None else daily_atr_floor)
-        )
         entry_px, stop_px, target_px = self._compute_trade_levels(
             exec_closed=exec_closed,
-            atr_val=effective_atr,
+            atr_val=atr_val,
             direction=direction,
             tick_size=tick_size,
             lot1_rr=cfg.lot1_rr,
@@ -490,7 +478,7 @@ class Sahil5ParamStrategy:
                 plus_di=pdi_v,
                 minus_di=mdi_v,
                 rsi_5=rsi_v,
-                atr_value=effective_atr,
+                atr_value=atr_val,
                 obv_status=obv_status if is_closed_bar else "PENDING_CLOSE",
                 price_action_tag=pa.tag,
                 fib_zone=pa.fib_zone,
@@ -516,7 +504,7 @@ class Sahil5ParamStrategy:
             return _result(status, trend_reason, False)
         if not mom_ok:
             return _result("REJECTED", mom_reason, False)
-        if effective_atr is None or entry_px is None or stop_px is None:
+        if atr_val is None or entry_px is None or stop_px is None:
             return _result("REJECTED", "INSUFFICIENT_ATR_WARMUP", False)
         if not obv_ok:
             return _result("REJECTED", obv_status, False)

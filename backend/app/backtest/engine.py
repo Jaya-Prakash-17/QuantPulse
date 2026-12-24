@@ -264,6 +264,7 @@ class BacktestEngine:
         simulate_fno_rollover: bool = True,
         rollover_basis_pct: float = 0.0055,
         rollover_flat_inr_per_lot: float | None = None,
+        run_mc: bool = True,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         cfg = sahil_params or SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
@@ -273,13 +274,15 @@ class BacktestEngine:
         exec_tf = STYLE_MATRIX[style].exec_tf
         if eod_fallback_used:
             exec_tf = "1D"
-        is_daily_or_higher = exec_tf in ("1D", "1W", "1M")
         runner_min_base_bars, runner_pivot_lookback = runner_base_params(exec_tf)
-        eff_max_pending_bars = (
-            max_pending_bars
-            if max_pending_bars is not None
-            else (3 if is_daily_or_higher else 5)
-        )
+        if max_pending_bars is not None:
+            eff_max_pending_bars = max_pending_bars
+        elif exec_tf in ("1D", "1W", "1M"):
+            eff_max_pending_bars = 3
+        elif exec_tf == "1H":
+            eff_max_pending_bars = 14
+        else:
+            eff_max_pending_bars = 10
 
         # P2-2: Keep full history for indicator warmup BEFORE slicing loop to [start_date, end_date]
         exec_closed = (
@@ -865,19 +868,44 @@ class BacktestEngine:
         perf_split = compute_split_performance(audit_inputs)
         all_audit = perf_split["all"]
 
-        r_multiples = [t.realized_r for t in closed_trades]
-        mc_res = run_monte_carlo(
-            r_multiples,
-            initial_capital=initial_capital,
-            one_r_rupees=one_r,
-            oas=initial_tier.oas,
-            alert_at=initial_tier.alert_at,
-            react_at=initial_tier.react_at,
-            quit_at=initial_tier.quit_at,
-            n_runs=mc_runs,
-            random_seed=random_seed,
-            mode=mc_mode,
-        )
+        if run_mc:
+            r_multiples = [t.realized_r for t in closed_trades]
+            mc_res = run_monte_carlo(
+                r_multiples,
+                initial_capital=initial_capital,
+                one_r_rupees=one_r,
+                oas=initial_tier.oas,
+                alert_at=initial_tier.alert_at,
+                react_at=initial_tier.react_at,
+                quit_at=initial_tier.quit_at,
+                n_runs=mc_runs,
+                random_seed=random_seed,
+                mode=mc_mode,
+            )
+        else:
+            flat_band = [round(initial_capital, 2)]
+            mc_res = MonteCarloResult(
+                n_runs=0,
+                mode=mc_mode,
+                sizing_mode="fixed_R",
+                random_seed=random_seed,
+                initial_capital=initial_capital,
+                horizon_trades=0,
+                terminal_p5=initial_capital,
+                terminal_p25=initial_capital,
+                terminal_p50=initial_capital,
+                terminal_p75=initial_capital,
+                terminal_p95=initial_capital,
+                equity_band_p5=flat_band,
+                equity_band_p50=flat_band,
+                equity_band_p95=flat_band,
+                max_drawdown_p95_pct=0.0,
+                max_drawdown_p99_pct=0.0,
+                sim_p_alert_streak=0.0,
+                sim_p_react_streak=0.0,
+                sim_p_quit_streak=0.0,
+                methodology_note="Skipped in batch mode (run_mc=False).",
+            )
 
         warnings: list[str] = []
         if include_survivorship_warning:
@@ -1309,11 +1337,12 @@ class BacktestEngine:
             exchange=exchange,
             overrides=overrides,
         )
-        # P0-1: Keep rollover charges & slippage separately itemized (never double-count entry/exit)
+        # P2: Fold rollover slippage into gross_pnl (matching entry/exit slippage)
+        # so gross_pnl - total_charges == net_pnl holds cleanly to rounding.
         total_charges = round(costs.total_charges + pos.rollover_charges, 2)
         total_slippage = round(costs.slippage_rupees + pos.rollover_slippage, 2)
-        gross_rounded = round(gross_pnl, 2)
-        net_pnl = round(gross_rounded - total_charges - pos.rollover_slippage, 2)
+        gross_rounded = round(gross_pnl - pos.rollover_slippage, 2)
+        net_pnl = round(gross_rounded - total_charges, 2)
         realized_r = (net_pnl / pos.planned_r_rupees) if pos.planned_r_rupees > 0 else 0.0
 
         return SimulatedBacktestTrade(
@@ -1785,17 +1814,9 @@ class BacktestEngine:
         rsi_v = float(cache["m_rsi5"][m_idx])
         stoch_v = float(cache["m_stoch5"][m_idx])
         srsi_v = float(cache["m_srsi"][m_idx])
-        atr_exec = float(cache["e_atr"][bar_idx])
-        d_floor_arr = cache.get("d_atr_floor")
-        d_floor = float(d_floor_arr[bar_idx]) if d_floor_arr is not None else float("nan")
-        if np.isfinite(atr_exec) and np.isfinite(d_floor) and d_floor > 0:
-            atr_v = max(atr_exec, d_floor)
-        elif np.isfinite(atr_exec):
-            atr_v = atr_exec
-        elif np.isfinite(d_floor) and d_floor > 0:
-            atr_v = d_floor
-        else:
-            atr_v = float("nan")
+        # P0: Entry trigger, initial SL & Lot-1 target use strictly exec TF ATR(5);
+        # Daily ATR(5) floor is isolated exclusively to Lot-2 runner trailing in runner_trail.py.
+        atr_v = float(cache["e_atr"][bar_idx])
         if not np.isfinite(rsi_v) or not np.isfinite(atr_v) or atr_v <= 0:
             return None, "momentum_no_pullback"
 

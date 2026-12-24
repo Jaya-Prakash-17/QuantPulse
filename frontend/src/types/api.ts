@@ -657,11 +657,21 @@ export interface BatchBacktestPayload {
   simulate_fno_rollover?: boolean;
   rollover_basis_pct?: number;
   rollover_flat_inr_per_lot?: number | null;
+  cost_overrides?: {
+    stt_sell_pct?: number | null;
+    stt_buy_pct?: number | null;
+    brokerage_flat?: number | null;
+    slippage_mode?: "ticks" | "rupees" | "percent" | null;
+    slippage_value?: number | null;
+    include_dp_charges?: boolean | null;
+  } | null;
 }
 
 export interface BatchBacktestRow {
   symbol: string;
   total_trades: number;
+  signals_fired?: number;
+  has_open_mtm?: boolean;
   win_rate_pct: number;
   profit_factor: number | null;
   net_profit: number;
@@ -672,12 +682,22 @@ export interface BatchBacktestRow {
   data_mode: string;
 }
 
+export interface BatchBacktestDiagnostics {
+  signals_fired: number;
+  pending_expired: number;
+  blocked_by_capital_sizing: number;
+  cash_fallback_used: number;
+  gap_chase_rejected: number;
+  open_mtm_count: number;
+}
+
 export interface BatchBacktestResponse {
   strategy_key: string;
   style_profile: string;
   symbols_tested: number;
   symbols_failed: number;
   total_trades: number;
+  diagnostics?: BatchBacktestDiagnostics;
   results: BatchBacktestRow[];
   errors: Array<{ symbol: string; error: string }>;
 }

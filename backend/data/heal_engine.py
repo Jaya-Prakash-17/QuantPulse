@@ -324,6 +324,7 @@ def resolve_active_fno_universe(
     active: list[str] = []
 
     if fno_1d_dir.is_dir():
+        today = date.today()
         sym_dates: list[tuple[str, date]] = []
         for p in sorted(fno_1d_dir.glob("*.parquet")):
             sym = p.stem.upper()
@@ -333,17 +334,21 @@ def resolve_active_fno_universe(
                 times = pd.read_parquet(p, columns=["bar_open_time"])
                 if not times.empty:
                     max_dt = pd.Timestamp(times["bar_open_time"].max()).date()
-                    sym_dates.append((sym, max_dt))
+                    clamped_dt = min(max_dt, today)
+                    sym_dates.append((sym, clamped_dt))
             except Exception:
                 continue
 
         if active_cutoff is not None:
             eff_cutoff = active_cutoff
+        elif sym_dates:
+            dates_sorted = sorted(d for _, d in sym_dates)
+            anchor_date = dates_sorted[int(0.90 * (len(dates_sorted) - 1))]
+            eff_cutoff = anchor_date - timedelta(days=45)
         else:
-            latest_date = max((d for _, d in sym_dates), default=date.today())
-            eff_cutoff = latest_date - timedelta(days=45)
+            eff_cutoff = today - timedelta(days=45)
 
-        active = [sym for sym, max_dt in sym_dates if max_dt >= eff_cutoff]
+        active = [sym for sym, clamped_dt in sym_dates if clamped_dt >= eff_cutoff]
 
     if not active:
         resolved_db = resolve_db_path(db_path)
