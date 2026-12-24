@@ -113,6 +113,9 @@ export function BacktestLab({
   const [mcMode, setMcMode] = useState<"bootstrap" | "permutation">("bootstrap");
   const [mcRunsStr, setMcRunsStr] = useState<string>("10000");
   const [randomSeedStr, setRandomSeedStr] = useState<string>("42");
+  const [simulateRollover, setSimulateRollover] = useState<boolean>(segment === "FNO");
+  const [rolloverBasisPctStr, setRolloverBasisPctStr] = useState<string>("0.35");
+  const [rolloverFlatStr, setRolloverFlatStr] = useState<string>("0");
   const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
 
   function toggleDirection(dir: Direction) {
@@ -151,6 +154,7 @@ export function BacktestLab({
   useEffect(() => {
     setSttSellPctStr(segment === "FNO" ? "0.05" : "0.10");
     setIncludeDp(segment === "CASH");
+    setSimulateRollover(segment === "FNO");
   }, [segment]);
 
   useEffect(() => {
@@ -307,6 +311,13 @@ export function BacktestLab({
           mc_runs: parsedMcRuns,
           mc_mode: mcMode,
           sahil_params: safeSahil,
+          simulate_fno_rollover: effSeg === "FNO" ? simulateRollover : false,
+          rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.35, 0, 5) / 100,
+          rollover_flat_inr_per_lot:
+            (() => {
+              const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
+              return v > 0 ? v : null;
+            })(),
           cost_overrides: {
             stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
             brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
@@ -349,6 +360,13 @@ export function BacktestLab({
         directions: directions.length > 0 ? directions : ["LONG", "SHORT"],
         cash_fallback_on_oversized: cashFallbackOnOversized,
         sahil_params: safeSahil,
+        simulate_fno_rollover: simulateRollover,
+        rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.35, 0, 5) / 100,
+        rollover_flat_inr_per_lot:
+          (() => {
+            const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
+            return v > 0 ? v : null;
+          })(),
       });
       setBatchReport(res);
     } catch (err) {
@@ -489,6 +507,46 @@ export function BacktestLab({
               <input type="number" value={randomSeedStr} onChange={(e) => setRandomSeedStr(e.target.value)} className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white" />
             </div>
           </label>
+          {segment === "FNO" && (
+            <>
+              <label className="col-span-2 flex items-center gap-2 pt-1 font-sans text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  data-testid="toggle-fno-rollover"
+                  checked={simulateRollover}
+                  onChange={(e) => setSimulateRollover(e.target.checked)}
+                />
+                Simulate F&amp;O Expiry Rollover
+              </label>
+              <label className="space-y-0.5">
+                <span className="font-sans text-[10px] text-slate-400">Rollover Basis %</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  data-testid="rollover-basis-pct"
+                  disabled={!simulateRollover}
+                  value={rolloverBasisPctStr}
+                  onChange={(e) => setRolloverBasisPctStr(e.target.value)}
+                  className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white disabled:opacity-50"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="font-sans text-[10px] text-slate-400">Flat ₹/Lot Override</span>
+                <input
+                  type="number"
+                  step="100"
+                  min="0"
+                  data-testid="rollover-flat-inr"
+                  disabled={!simulateRollover}
+                  value={rolloverFlatStr}
+                  placeholder="3000"
+                  onChange={(e) => setRolloverFlatStr(e.target.value)}
+                  className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white placeholder:text-slate-500 disabled:opacity-50"
+                />
+              </label>
+            </>
+          )}
         </div>
       </div>
 
@@ -509,6 +567,19 @@ export function BacktestLab({
             <div className="text-[11px] text-slate-400">
               {String(report.properties.start_date ?? "—")} → {String(report.properties.end_date ?? "—")} • Lot {String(report.properties.lot_size ?? 1)}
             </div>
+            {report.list_of_trades.some((t) => (t.rollover_count ?? 0) > 0) && (() => {
+              const totRolls = report.list_of_trades.reduce((s, t) => s + (t.rollover_count ?? 0), 0);
+              const totChg = report.list_of_trades.reduce((s, t) => s + (t.rollover_charges ?? 0), 0);
+              const totSlip = report.list_of_trades.reduce((s, t) => s + (t.rollover_slippage ?? 0), 0);
+              return (
+                <div
+                  data-testid="props-rollover-summary"
+                  className="rounded border border-amber-500/30 bg-amber-950/20 px-2 py-1 text-[10px] text-amber-200"
+                >
+                  Rollovers: {totRolls} • Charges {formatInr(totChg)} • Slippage {formatInr(totSlip)}
+                </div>
+              );
+            })()}
           </>
         ) : (
           <p className="font-sans text-[11px] text-slate-400">Run backtest to generate SHA-256 hash.</p>
@@ -659,6 +730,24 @@ export function BacktestLab({
               className="tabular-mono w-14 bg-transparent text-xs font-semibold text-white outline-none"
             />
           </label>
+          {segment === "FNO" && (
+            <button
+              type="button"
+              data-testid="toolbar-rollover-pill"
+              onClick={() => setShowGlobalProps(true)}
+              className={`tabular-mono rounded-md border px-2 py-1 text-[10px] font-semibold transition ${
+                simulateRollover
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                  : "border-[#2A3142] bg-[#0B0F17] text-slate-400"
+              }`}
+            >
+              {simulateRollover
+                ? safeNumber(rolloverFlatStr, 0, 0, 50_000) > 0
+                  ? `Rollover: ₹${safeNumber(rolloverFlatStr, 0, 0, 50_000)}/lot`
+                  : `Rollover: ON • ${rolloverBasisPctStr || "0.35"}%`
+                : "Rollover: OFF"}
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1039,7 +1128,7 @@ export function BacktestLab({
                                   <span>{tr.exit_reason}</span>
                                   {(tr.rollover_count ?? 0) > 0 && (
                                     <span className="rounded bg-amber-500/15 px-1 text-amber-300">
-                                      Rolls: {tr.rollover_count} ({formatInr(tr.rollover_charges ?? 0)})
+                                      Rolls: {tr.rollover_count} ({formatInr(tr.rollover_charges ?? 0)} + {formatInr(tr.rollover_slippage ?? 0)} slip)
                                     </span>
                                   )}
                                 </div>

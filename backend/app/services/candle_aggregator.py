@@ -105,10 +105,13 @@ def align_bar_bounds_utc(ts_ms: int, interval: str) -> tuple[datetime, datetime]
     step_sec = _INTERVAL_SECONDS[interval]
     dt_ist = datetime.fromtimestamp(ts_ms / 1000.0, tz=UTC).astimezone(IST)
     session_open_ist = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    session_close_ist = dt_ist.replace(hour=15, minute=30, second=0, microsecond=0)
     elapsed_sec = int((dt_ist - session_open_ist).total_seconds())
     bucket_idx = elapsed_sec // step_sec
     bar_open_ist = session_open_ist + timedelta(seconds=bucket_idx * step_sec)
     bar_close_ist = bar_open_ist + timedelta(seconds=step_sec)
+    if bar_open_ist < session_close_ist:
+        bar_close_ist = min(bar_close_ist, session_close_ist)
     return bar_open_ist.astimezone(UTC), bar_close_ist.astimezone(UTC)
 
 
@@ -219,6 +222,35 @@ class CandleAggregator:
                 current.close = tick.ltp
 
         return closed
+
+    def flush_expired_bars(self, now_utc: datetime) -> list[ClosedBarBoundary]:
+        """Emit and remove any buffered forming bar whose bar_close_time <= now_utc."""
+        ref_utc = (
+            now_utc.replace(tzinfo=UTC)
+            if now_utc.tzinfo is None
+            else now_utc.astimezone(UTC)
+        )
+        expired: list[ClosedBarBoundary] = []
+        for key in list(self._forming.keys()):
+            current = self._forming[key]
+            bar_close = (
+                current.bar_close_time.replace(tzinfo=UTC)
+                if current.bar_close_time.tzinfo is None
+                else current.bar_close_time.astimezone(UTC)
+            )
+            if bar_close <= ref_utc:
+                boundary = ClosedBarBoundary(
+                    exchange=current.exchange,
+                    segment=current.segment,
+                    interval=current.interval,
+                    trading_symbol=current.trading_symbol,
+                    bar_open_time=current.bar_open_time,
+                    bar_close_time=current.bar_close_time,
+                )
+                expired.append(boundary)
+                self.metrics.pending_reconciliations.append(boundary)
+                del self._forming[key]
+        return expired
 
     def apply_quote_snapshot(
         self,

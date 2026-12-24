@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -45,6 +46,8 @@ class StagePaperOrderBody(BaseModel):
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
     capa_notes: str | None = Field(default=None, max_length=2000)
+    expires_at_utc: datetime | None = None
+    ttl_minutes: int | None = Field(default=None, ge=1)
 
 
 class ClosePaperTradeBody(BaseModel):
@@ -123,13 +126,16 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
                 tick_size=payload.tick_size,
                 capa_notes=payload.capa_notes,
                 risk_capital_mode=payload.risk_capital_mode.value,
+                expires_at_utc=payload.expires_at_utc,
+                ttl_minutes=payload.ttl_minutes,
             ),
             total_capital=payload.total_capital,
         )
     except RiskCircuitBreakerError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        status_code = 409 if "MAX_CONCURRENT_POSITIONS" in str(exc) else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     out = asdict(res)
     out["lot_size"] = resolved_lot
     out["lot_size_source"] = lot_src

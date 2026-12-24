@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.27] - 2026-12-24
+### Fixed & Added
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged Final Audit Remediation (11 fixes on `4d446b2` → `main`: separate `rollover_slippage` deduction, `initial_tier` MC parity, shared `runner_trail.py`, paper `PENDING`/`OPEN`/`PARTIAL` cap -> `HTTP 409`, `expires_at_utc`/`ttl_minutes` -> `TTL_EXPIRED`, symmetric `ema_score_leader` `SHORT` + null-level `EXCLUDED` invariant, `plus_di`/`minus_di` across all 5 scanners, `15:30 IST` bar clamp + `flush_expired_bars()`, and F&O-only `BacktestLab` rollover controls/pill; `178/178` pytest, `7/7` vitest, `mypy` 71 files clean, `vite build` 327ms).
+
 ## [2.0.26] - 2026-12-24
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged Daily-ATR runner trailing floor (`max(exec_atr5, daily_atr5_floor)` + TF-aware `5` vs `15`-bar base/pivot), NSE monthly F&O expiry rollover engine (Thu pre-`2025-09-01` / Tue on/after `2025-09-01`, `0.55%` LONG basis / `0%` SHORT, optional flat `₹/lot`), and `BacktestLab` `STYLE • exec_tf` / `L1/L2` / `Rolls` UI transparency.

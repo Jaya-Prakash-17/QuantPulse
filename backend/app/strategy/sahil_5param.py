@@ -240,6 +240,49 @@ def compute_3tf_ema_score(
     )
 
 
+def compute_3tf_ema_bear_score(
+    *,
+    as_of_close_time: pd.Timestamp,
+    monthly_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    daily_df: pd.DataFrame | None,
+) -> EMAScoreResult:
+    """Symmetric bearish 3-TF EMA scoring: 1 pt per TF (M, W, D) where Close < EMA(20) < EMA(50)."""
+
+    def _is_bearish(frame: pd.DataFrame | None) -> bool:
+        if frame is None or frame.empty:
+            return False
+        closed = filter_closed_htf_bars(frame, as_of_close_time=as_of_close_time)
+        if len(closed) < 50:
+            return False
+        e20 = ema(closed["close"], 20)
+        e50 = ema(closed["close"], 50)
+        last_close = float(closed["close"].iloc[-1])
+        last_e20 = float(e20.iloc[-1])
+        last_e50 = float(e50.iloc[-1])
+        if np.isnan(last_e20) or np.isnan(last_e50):
+            return False
+        return last_close < last_e20 < last_e50
+
+    m_ok = _is_bearish(monthly_df)
+    w_ok = _is_bearish(weekly_df)
+    d_ok = _is_bearish(daily_df)
+    score = int(m_ok) + int(w_ok) + int(d_ok)
+    if score == 3:
+        routing = "FNO_AND_CASH"
+    elif score >= 1 and m_ok:
+        routing = "CASH_ONLY"
+    else:
+        routing = "EXCLUDED"
+    return EMAScoreResult(
+        score=score,
+        monthly_bullish=m_ok,
+        weekly_bullish=w_ok,
+        daily_bullish=d_ok,
+        routing=routing,
+    )
+
+
 def evaluate_options_regime_alert(trend_df: pd.DataFrame) -> OptionsRegimeAlert:
     """STRAT-006 / DEC-06: Surface 1H/2H ADX < 20 vs > 25 strictly as regime alert."""
     closed = (

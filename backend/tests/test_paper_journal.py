@@ -250,20 +250,20 @@ class TestPaperSimulatorAndJournal:
             t0_ms = int(t0.timestamp() * 1000)
             await sim.process_tick(TickEvent("NSE", "CASH", "11483", "LT", t0_ms, 100.0))
 
-            # Build 6 closed 1H candles after Lot 1 exit holding strictly >= entry_price
+            # Build 16 closed 1H candles after Lot 1 exit (swing_core 1H min_base_bars=15)
             exit_dt = t0 + timedelta(hours=1)
             df = pd.DataFrame(
                 {
-                    "bar_open_time": [exit_dt + timedelta(hours=i) for i in range(6)],
-                    "bar_close_time": [exit_dt + timedelta(hours=i + 1) for i in range(6)],
-                    "open": [109.0] * 6,
-                    "high": [112.0] * 6,
-                    "low": [105.0] * 6,
-                    "close": [110.5] * 6,
-                    "volume": [10_000] * 6,
-                    "oi": [None] * 6,
-                    "is_closed": [True] * 6,
-                    "source": ["GROWW_HIST"] * 6,
+                    "bar_open_time": [exit_dt + timedelta(hours=i) for i in range(16)],
+                    "bar_close_time": [exit_dt + timedelta(hours=i + 1) for i in range(16)],
+                    "open": [109.0] * 16,
+                    "high": [112.0] * 16,
+                    "low": [105.0] * 16,
+                    "close": [110.5] * 16,
+                    "volume": [10_000] * 16,
+                    "oi": [None] * 16,
+                    "is_closed": [True] * 16,
+                    "source": ["GROWW_HIST"] * 16,
                 }
             )
             write_candles(df, "NSE", "CASH", "1H", "LT")

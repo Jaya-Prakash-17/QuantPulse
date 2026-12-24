@@ -32,6 +32,7 @@ from backend.app.strategy.price_action import evaluate_price_action
 from backend.app.strategy.sahil_5param import (
     Sahil5ParamStrategy,
     StyleProfile,
+    compute_3tf_ema_bear_score,
     compute_3tf_ema_score,
 )
 
@@ -176,7 +177,16 @@ def _base_row(
     rank_audit: list[dict[str, Any]] | None = None,
     bar_state: str = "CONFIRMED",
     options_alert: dict[str, Any] | None = None,
+    plus_di: float | None = None,
+    minus_di: float | None = None,
 ) -> dict[str, Any]:
+    # P0-3 invariant: Never emit SIGNAL_FIRED with missing entry / SL / target levels
+    if status == "SIGNAL_FIRED" and (
+        entry_px is None or sl_px is None or target_px is None
+    ):
+        status = "EXCLUDED"
+        is_confirmed = False
+        rejection_reason = rejection_reason or "MISSING_LEVELS_GUARD"
     trigger_meta = build_trigger_date_meta(bar_close_iso)
     return {
         "symbol": symbol,
@@ -191,6 +201,8 @@ def _base_row(
         "tf_score": tf_score,
         "routing_bucket": routing_bucket_for_score(tf_score),
         "adx_14": round(adx_val, 2) if adx_val is not None and np.isfinite(adx_val) else None,
+        "plus_di": round(plus_di, 2) if plus_di is not None and np.isfinite(plus_di) else None,
+        "minus_di": round(minus_di, 2) if minus_di is not None and np.isfinite(minus_di) else None,
         "adx_regime": classify_adx_regime(adx_val),
         "rsi_5": round(rsi_val, 2) if rsi_val is not None and np.isfinite(rsi_val) else None,
         "atr_value": round(atr_val, 2) if atr_val is not None and np.isfinite(atr_val) else None,
@@ -306,6 +318,8 @@ def _eval_adx_3atr(
         rejection_reason=reason,
         tf_score=tf_score,
         adx_val=adx_curr,
+        plus_di=pdi,
+        minus_di=mdi,
         rsi_val=rsi_v,
         atr_val=atr_v,
         obv_status=obv_status,
@@ -399,7 +413,10 @@ def _eval_mod_bb_pullback(
     close_px = float(closed["close"].iloc[-1])
     low_px = float(closed["low"].iloc[-1])
     high_px = float(closed["high"].iloc[-1])
-    adx_v = float(adx_dmi(closed, 14)["adx"].iloc[-1])
+    adx_df_bb = adx_dmi(closed, 14)
+    adx_v = float(adx_df_bb["adx"].iloc[-1])
+    pdi_bb = float(adx_df_bb["plus_di"].iloc[-1])
+    mdi_bb = float(adx_df_bb["minus_di"].iloc[-1])
     rsi_v = float(rsi(closed["close"], 5).iloc[-1])
     atr_v = float(atr(closed, 14).iloc[-1])
     obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
@@ -471,6 +488,8 @@ def _eval_mod_bb_pullback(
         rejection_reason=reason,
         tf_score=tf_score,
         adx_val=adx_v,
+        plus_di=pdi_bb,
+        minus_di=mdi_bb,
         rsi_val=rsi_v,
         atr_val=atr_v,
         obv_status=obv_status,
@@ -572,7 +591,10 @@ def _eval_range_retest(
 
     last_close = float(closed["close"].iloc[-1])
     atr_v = float(atr(closed, 14).iloc[-1])
-    adx_v = float(adx_dmi(closed, 14)["adx"].iloc[-1])
+    adx_df_rr = adx_dmi(closed, 14)
+    adx_v = float(adx_df_rr["adx"].iloc[-1])
+    pdi_rr = float(adx_df_rr["plus_di"].iloc[-1])
+    mdi_rr = float(adx_df_rr["minus_di"].iloc[-1])
     rsi_v = float(rsi(closed["close"], 5).iloc[-1])
     obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
     pa = evaluate_price_action(closed, direction=direction)
@@ -620,6 +642,8 @@ def _eval_range_retest(
         rejection_reason=reason,
         tf_score=tf_score,
         adx_val=adx_v,
+        plus_di=pdi_rr,
+        minus_di=mdi_rr,
         rsi_val=rsi_v,
         atr_val=atr_v,
         obv_status=obv_status,
@@ -703,30 +727,52 @@ def _eval_ema_score_leader(
         )
 
     bar_close_ts = _utc_bar_close(closed)
-    score_res = compute_3tf_ema_score(
-        as_of_close_time=bar_close_ts,
-        monthly_df=monthly_df,
-        weekly_df=weekly_df,
-        daily_df=daily_df,
-    )
+    # P0-3: Symmetric bullish vs bearish 3-TF EMA scoring for SHORT direction
+    if direction == "SHORT":
+        score_res = compute_3tf_ema_bear_score(
+            as_of_close_time=bar_close_ts,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+        )
+    else:
+        score_res = compute_3tf_ema_score(
+            as_of_close_time=bar_close_ts,
+            monthly_df=monthly_df,
+            weekly_df=weekly_df,
+            daily_df=daily_df,
+        )
     tf_score = score_res.score
-    adx_v = float(adx_dmi(closed, 14)["adx"].iloc[-1]) if len(closed) >= 28 else None
+    if len(closed) >= 28:
+        adx_df_ema = adx_dmi(closed, 14)
+        adx_v: float | None = float(adx_df_ema["adx"].iloc[-1])
+        pdi_ema: float | None = float(adx_df_ema["plus_di"].iloc[-1])
+        mdi_ema: float | None = float(adx_df_ema["minus_di"].iloc[-1])
+    else:
+        adx_v, pdi_ema, mdi_ema = None, None, None
     rsi_v = float(rsi(closed["close"], 5).iloc[-1]) if len(closed) >= 10 else None
     atr_v = float(atr(closed, 14).iloc[-1]) if len(closed) >= 15 else None
     obv_ok, obv_status = check_obv_divergence(closed, direction=direction)
     close_px = float(closed["close"].iloc[-1])
     entry = round_to_tick(close_px, tick_size)
-    sl = (
-        round_to_tick(close_px - 2.0 * atr_v, tick_size)
-        if atr_v and np.isfinite(atr_v) and direction == "LONG"
-        else None
-    )
-    tgt = (
-        round_to_tick(close_px + 3.0 * atr_v, tick_size)
-        if atr_v and np.isfinite(atr_v) and direction == "LONG"
-        else None
-    )
+    if atr_v is not None and np.isfinite(atr_v) and atr_v > 0:
+        sl: float | None = (
+            round_to_tick(close_px - 2.0 * atr_v, tick_size)
+            if direction == "LONG"
+            else round_to_tick(close_px + 2.0 * atr_v, tick_size)
+        )
+        tgt: float | None = (
+            round_to_tick(close_px + 3.0 * atr_v, tick_size)
+            if direction == "LONG"
+            else round_to_tick(close_px - 3.0 * atr_v, tick_size)
+        )
+    else:
+        sl = None
+        tgt = None
 
+    month_gate_label = (
+        "MONTHLY_EMA_NOT_BEARISH" if direction == "SHORT" else "MONTHLY_EMA_NOT_BULLISH"
+    )
     if tf_score == 3 and obv_ok and adx_v is not None and adx_v > 25.0:
         status, reason, confirmed = "SIGNAL_FIRED", None, True
     elif tf_score == 3 and obv_ok:
@@ -734,7 +780,7 @@ def _eval_ema_score_leader(
     elif tf_score in (1, 2) and score_res.monthly_bullish:
         status, reason, confirmed = "WATCHING", "CASH_ONLY_MONTHLY_OK", False
     elif tf_score in (1, 2) and not score_res.monthly_bullish:
-        status, reason, confirmed = "REJECTED", "MONTHLY_EMA_NOT_BULLISH", False
+        status, reason, confirmed = "REJECTED", month_gate_label, False
     else:
         status, reason, confirmed = "REJECTED", "EXCLUDED_SCORE_0", False
 
@@ -748,6 +794,8 @@ def _eval_ema_score_leader(
         rejection_reason=reason,
         tf_score=tf_score,
         adx_val=adx_v,
+        plus_di=pdi_ema,
+        minus_di=mdi_ema,
         rsi_val=rsi_v,
         atr_val=atr_v,
         obv_status=obv_status,
@@ -933,6 +981,8 @@ def evaluate_scanner_strategy(
         rejection_reason=sig.rejection_reason,
         tf_score=sig.tf_score,
         adx_val=sig.adx_14,
+        plus_di=sig.plus_di,
+        minus_di=sig.minus_di,
         rsi_val=sig.rsi_5,
         atr_val=sig.atr_value,
         obv_status=sig.obv_status,

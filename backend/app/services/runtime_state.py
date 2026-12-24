@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -342,6 +343,8 @@ class AppRuntimeState:
             closed_boundaries: list[ClosedBarBoundary] = []
             for tick in ticks:
                 closed_boundaries.extend(self.aggregator.process_tick(tick))
+            # P1-5: Flush session-end (e.g. 15:15-15:30 IST) bars immediately at close
+            closed_boundaries.extend(self.aggregator.flush_expired_bars(datetime.now(UTC)))
 
             if ticks:
                 await self._process_paper_ticks(ticks)

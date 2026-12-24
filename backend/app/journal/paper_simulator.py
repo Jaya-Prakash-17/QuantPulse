@@ -15,17 +15,19 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.backtest.cost_engine import IndianCostEngine
 from backend.app.brokers.base import TickEvent
 from backend.app.core.config import settings
 from backend.app.core.exceptions import RiskCircuitBreakerError
+from backend.app.core.time_utils import next_nse_weekday
 from backend.app.indicators.technical import atr
 from backend.app.journal.alerts import AlertEventType, AlertService
 from backend.app.models.database import write_session
@@ -33,11 +35,15 @@ from backend.app.models.tables import PaperTrade
 from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
 from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
-from backend.app.risk.sizer import calculate_position_size, evaluate_breakeven_trailed_stop
+from backend.app.risk.sizer import calculate_position_size
 from backend.app.storage.parquet_store import read_candles
+from backend.app.strategy.runner_trail import compute_runner_trail_stop
 from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
 
 logger = logging.getLogger(__name__)
+
+_IST = ZoneInfo("Asia/Kolkata")
+_INTRADAY_STYLES = frozenset({"day_trading", "scalping"})
 
 SIMULATED_FILLS_BADGE = "PAPER TRADING — SIMULATED FILLS"
 
@@ -63,6 +69,8 @@ class PaperOrderStageRequest:
     five_param_snapshot: dict[str, Any] | None = None
     capa_notes: str | None = None
     risk_capital_mode: str = "CONSERVATIVE"
+    expires_at_utc: datetime | None = None
+    ttl_minutes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,9 +109,9 @@ class PaperTradingSimulator:
         req: PaperOrderStageRequest,
         *,
         total_capital: float = 1_000_000.0,
-        open_positions_count: int = 0,
+        open_positions_count: int | None = None,
     ) -> PaperTradeUpdate:
-        """Validate circuit-breaker & sizing, then persist PENDING paper order."""
+        """Validate circuit-breaker, live DB concurrency cap & sizing, then persist order."""
         if req.order_type not in _VALID_ORDER_TYPES:
             raise ValueError(f"Unsupported paper order_type: {req.order_type!r}")
         if req.direction not in ("LONG", "SHORT"):
@@ -118,6 +126,16 @@ class PaperTradingSimulator:
             raise RiskCircuitBreakerError(
                 "Stage Paper Trade blocked: QUIT circuit breaker active. CAPA unlock required."
             )
+
+        # P0-2: Enforce max_concurrent_positions from active SQLite PENDING/OPEN/PARTIAL rows
+        if open_positions_count is None:
+            async with write_session(self._session_factory) as count_session:
+                cnt_stmt = select(func.count(PaperTrade.id)).where(
+                    PaperTrade.status.in_(("PENDING", "OPEN", "PARTIAL"))
+                )
+                eff_open_count = int((await count_session.execute(cnt_stmt)).scalar_one() or 0)
+        else:
+            eff_open_count = open_positions_count
 
         tier = resolve_risk_tier(
             empirical_accuracy_pct=risk_snap.system_accuracy_pct,
@@ -143,7 +161,7 @@ class PaperTradingSimulator:
             lot_size=req.lot_size,
             max_futures_lots=settings.risk.max_futures_lots,
             max_notional_pct=settings.risk.max_notional_pct,
-            open_positions_count=open_positions_count,
+            open_positions_count=eff_open_count,
             max_concurrent_positions=settings.risk.max_concurrent_positions,
             circuit_state=risk_snap.circuit_state.value,
             symbol=req.symbol,
@@ -159,6 +177,13 @@ class PaperTradingSimulator:
             )
             raise ValueError(f"Order rejected by risk sizer: {detail}")
 
+        # P1-1: Resolve expires_at_utc (explicit > now + ttl_minutes > 15:30 IST intraday / GTC)
+        exp_dt = _resolve_order_expiry_utc(
+            expires_at_utc=req.expires_at_utc,
+            ttl_minutes=req.ttl_minutes,
+            style_profile=req.style_profile,
+        )
+
         snapshot_payload = dict(req.five_param_snapshot or {})
         snapshot_payload["lot1_target"] = req.lot1_target
         snapshot_payload["lot_size"] = req.lot_size
@@ -168,6 +193,7 @@ class PaperTradingSimulator:
         snapshot_payload["margin_pct"] = sized.margin_pct
         snapshot_payload["margin_source"] = sized.margin_source
         snapshot_payload["risk_capital_mode"] = req.risk_capital_mode
+        snapshot_payload["expires_at_utc"] = exp_dt.isoformat() if exp_dt is not None else None
 
         async with write_session(self._session_factory) as session:
             trade = PaperTrade(
@@ -253,7 +279,7 @@ class PaperTradingSimulator:
                                 trade.lot2_status = "CANCELLED"
                                 note = str(trade.capa_notes or "").strip()
                                 trade.capa_notes = (
-                                    f"{note} | SETUP_EXPIRED_TTL" if note else "SETUP_EXPIRED_TTL"
+                                    f"{note} | TTL_EXPIRED" if note else "TTL_EXPIRED"
                                 )
                                 updates.append(
                                     PaperTradeUpdate(
@@ -265,7 +291,7 @@ class PaperTradingSimulator:
                                         net_pnl=None,
                                         realized_r=None,
                                         behavior_penalty=0,
-                                        warning="Pending order expired (TTL).",
+                                        warning="TTL_EXPIRED",
                                     )
                                 )
                                 continue
@@ -506,7 +532,7 @@ class PaperTradingSimulator:
 
     @staticmethod
     def _maybe_ratchet_lot2_sl(*, trade: PaperTrade, exchange: str) -> bool:
-        """Ratchet & continuously trail Lot 2 SL via Breakeven + ATR(5) (P0-1, RISK-006)."""
+        """Ratchet & continuously trail Lot 2 SL via shared runner_trail.py (P1-2, RISK-006)."""
         if (
             trade.lot1_status not in ("CLOSED", "MILESTONE_HIT")
             or (trade.lot2_qty or 0) <= 0
@@ -515,8 +541,12 @@ class PaperTradingSimulator:
         ):
             return False
 
+        snap = _safe_load_json(trade.five_param_snapshot_json)
+        eff_tick = float(snap.get("tick_size") or 0.05)
         try:
-            exec_tf = STYLE_MATRIX[StyleProfile(trade.style_profile)].exec_tf
+            exec_tf = str(
+                snap.get("exec_tf") or STYLE_MATRIX[StyleProfile(trade.style_profile)].exec_tf
+            )
         except ValueError:
             exec_tf = "1H"
 
@@ -531,12 +561,32 @@ class PaperTradingSimulator:
         if closed.empty:
             return False
 
-        atr5_val: float | None = None
+        exec_atr5: float | None = None
         if len(closed) >= 5:
             atr_s = atr(closed, period=5)
             last_atr = float(atr_s.iloc[-1]) if not atr_s.empty else float("nan")
             if last_atr > 0 and last_atr == last_atr:
-                atr5_val = last_atr
+                exec_atr5 = last_atr
+
+        daily_atr5_floor: float | None = None
+        if exec_tf != "1D":
+            daily_df = read_candles(exchange, trade.segment, "1D", trade.symbol)
+            if not daily_df.empty:
+                d_closed = (
+                    daily_df[daily_df["is_closed"].astype(bool)]
+                    if "is_closed" in daily_df.columns
+                    else daily_df
+                )
+                if len(d_closed) >= 5:
+                    if "bar_close_time" in closed.columns and "bar_close_time" in d_closed.columns:
+                        as_of_ts = pd.to_datetime(closed["bar_close_time"], utc=True).max()
+                        d_closes = pd.to_datetime(d_closed["bar_close_time"], utc=True)
+                        d_closed = d_closed[d_closes <= as_of_ts]
+                    if len(d_closed) >= 5:
+                        d_atr_s = atr(d_closed, period=5)
+                        d_last = float(d_atr_s.iloc[-1]) if not d_atr_s.empty else float("nan")
+                        if d_last > 0 and d_last == d_last:
+                            daily_atr5_floor = d_last
 
         if trade.lot1_exit_time_utc is not None and "bar_close_time" in closed.columns:
             lot1_ts = pd.Timestamp(trade.lot1_exit_time_utc)
@@ -547,13 +597,22 @@ class PaperTradingSimulator:
             bar_closes = pd.to_datetime(closed["bar_close_time"], utc=True)
             closed = closed[bar_closes >= lot1_ts]
 
-        trail = evaluate_breakeven_trailed_stop(
+        be_armed = (
+            float(trade.current_sl) >= float(trade.entry_price)
+            if trade.direction == "LONG"
+            else float(trade.current_sl) <= float(trade.entry_price)
+        )
+        trail = compute_runner_trail_stop(
             direction=trade.direction,
-            entry_price=trade.entry_price,
-            current_sl=trade.current_sl,
+            entry_price=float(trade.entry_price),
+            current_sl=float(trade.current_sl),
             lot1_exited=True,
-            recent_closed_bars=closed,
-            atr5_value=atr5_val,
+            bars_since_lot1=closed,
+            exec_tf=exec_tf,
+            exec_atr5=exec_atr5,
+            daily_atr5_floor=daily_atr5_floor,
+            breakeven_already_armed=be_armed,
+            tick_size=eff_tick,
         )
         if trail.should_ratchet:
             trade.current_sl = round(trail.new_sl, 4)
@@ -662,6 +721,35 @@ def _is_sl_hit(direction: str, ltp: float, sl: float) -> bool:
 
 def _is_target_hit(direction: str, ltp: float, target: float) -> bool:
     return (ltp >= target) if direction == "LONG" else (ltp <= target)
+
+
+def _resolve_order_expiry_utc(
+    *,
+    expires_at_utc: datetime | None,
+    ttl_minutes: int | None,
+    style_profile: str,
+    now_utc: datetime | None = None,
+) -> datetime | None:
+    """Resolve pending order TTL: explicit timestamp > ttl_minutes > 15:30 IST intraday / GTC."""
+    if expires_at_utc is not None:
+        return (
+            expires_at_utc.replace(tzinfo=UTC)
+            if expires_at_utc.tzinfo is None
+            else expires_at_utc.astimezone(UTC)
+        )
+    ref_utc = now_utc or datetime.now(UTC)
+    if ttl_minutes is not None:
+        if ttl_minutes <= 0:
+            raise ValueError("ttl_minutes must be positive.")
+        return ref_utc + timedelta(minutes=int(ttl_minutes))
+    if style_profile.lower() in _INTRADAY_STYLES:
+        now_ist = ref_utc.astimezone(_IST)
+        close_ist = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+        if now_ist >= close_ist or now_ist.weekday() >= 5:
+            nxt_d = next_nse_weekday(now_ist.date())
+            close_ist = datetime(nxt_d.year, nxt_d.month, nxt_d.day, 15, 30, tzinfo=_IST)
+        return close_ist.astimezone(UTC)
+    return None
 
 
 def _safe_load_json(raw: str | None) -> dict[str, Any]:

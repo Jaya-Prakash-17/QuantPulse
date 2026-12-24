@@ -16,6 +16,7 @@ Single Responsibility: Deterministic trade simulation & 4-tab report builder.
 from __future__ import annotations
 
 import calendar
+import copy
 import hashlib
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -46,8 +47,9 @@ from backend.app.indicators.technical import (
 )
 from backend.app.risk.matrix import resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
-from backend.app.risk.sizer import calculate_position_size, evaluate_breakeven_trailed_stop
+from backend.app.risk.sizer import calculate_position_size
 from backend.app.strategy.price_action import evaluate_price_action
+from backend.app.strategy.runner_trail import compute_runner_trail_stop, runner_base_params
 from backend.app.strategy.sahil_5param import (
     STRATEGY_REGISTRY,
     STYLE_MATRIX,
@@ -136,6 +138,7 @@ class SimulatedBacktestTrade:
     is_open_mtm: bool = False
     rollover_count: int = 0
     rollover_charges: float = 0.0
+    rollover_slippage: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,8 +274,7 @@ class BacktestEngine:
         if eod_fallback_used:
             exec_tf = "1D"
         is_daily_or_higher = exec_tf in ("1D", "1W", "1M")
-        runner_min_base_bars = 5 if is_daily_or_higher else 15
-        runner_pivot_lookback = 5 if is_daily_or_higher else 15
+        runner_min_base_bars, runner_pivot_lookback = runner_base_params(exec_tf)
         eff_max_pending_bars = (
             max_pending_bars
             if max_pending_bars is not None
@@ -394,7 +396,8 @@ class BacktestEngine:
             daily_atr_floor_arr = np.full(len(exec_closed), np.nan)
 
         tier = resolve_risk_tier(empirical_accuracy_pct=21.0, logged_losses_count=0)
-        one_r = initial_capital / tier.oas
+        initial_tier = copy.deepcopy(tier)
+        one_r = initial_capital / initial_tier.oas
         margin_rate = resolve_symbol_margin_rate(symbol=symbol, segment=segment)
         equity = initial_capital
         peak_equity = initial_capital
@@ -536,10 +539,6 @@ class BacktestEngine:
                 if i < len(daily_atr_floor_arr) and np.isfinite(daily_atr_floor_arr[i])
                 else None
             )
-            if exec_atr_i is not None and d_floor_i is not None and d_floor_i > 0:
-                runner_atr_i: float | None = max(exec_atr_i, d_floor_i)
-            else:
-                runner_atr_i = exec_atr_i if exec_atr_i is not None else d_floor_i
 
             # 1. Manage existing open position (conservative SL-before-Target, gap-through SL)
             if position is not None:
@@ -552,7 +551,9 @@ class BacktestEngine:
                     bar_close=b_close,
                     bar_close_t=bar_close_t,
                     exec_closed=exec_closed,
-                    atr_val=runner_atr_i,
+                    exec_atr5=exec_atr_i,
+                    daily_atr5_floor=d_floor_i,
+                    exec_tf=exec_tf,
                     exchange=exchange,
                     tick_size=tick_size,
                     overrides=cost_overrides,
@@ -760,7 +761,9 @@ class BacktestEngine:
                                 bar_close=b_close,
                                 bar_close_t=bar_close_t,
                                 exec_closed=exec_closed,
-                                atr_val=runner_atr_i,
+                                exec_atr5=exec_atr_i,
+                                daily_atr5_floor=d_floor_i,
+                                exec_tf=exec_tf,
                                 exchange=exchange,
                                 tick_size=tick_size,
                                 overrides=cost_overrides,
@@ -867,10 +870,10 @@ class BacktestEngine:
             r_multiples,
             initial_capital=initial_capital,
             one_r_rupees=one_r,
-            oas=tier.oas,
-            alert_at=tier.alert_at,
-            react_at=tier.react_at,
-            quit_at=tier.quit_at,
+            oas=initial_tier.oas,
+            alert_at=initial_tier.alert_at,
+            react_at=initial_tier.react_at,
+            quit_at=initial_tier.quit_at,
             n_runs=mc_runs,
             random_seed=random_seed,
             mode=mc_mode,
@@ -1100,7 +1103,9 @@ class BacktestEngine:
         bar_close: float,
         bar_close_t: pd.Timestamp,
         exec_closed: pd.DataFrame,
-        atr_val: float | None,
+        exec_atr5: float | None,
+        daily_atr5_floor: float | None,
+        exec_tf: str,
         exchange: str,
         tick_size: float,
         overrides: CostOverrides | None,
@@ -1212,37 +1217,27 @@ class BacktestEngine:
                     pos.lot1_exit_idx = bar_idx
                     pos.lot1_exit_time_utc = bar_close_t.isoformat()
 
-        # After Lot 1 exits/milestone, evaluate TF-aware base -> Breakeven-Trailed Stop & ATR(5)
+        # After Lot 1 exits/milestone, evaluate shared runner trail helper (P1-2, RISK-006)
         if pos.lot1_exited and pos.lot1_exit_idx is not None:
             bars_since_l1 = exec_closed.iloc[pos.lot1_exit_idx : bar_idx + 1]
-            be_res = evaluate_breakeven_trailed_stop(
+            trail_res = compute_runner_trail_stop(
                 direction=pos.direction,
                 entry_price=pos.entry_price,
                 current_sl=pos.current_sl,
                 lot1_exited=True,
-                recent_closed_bars=bars_since_l1,
+                bars_since_lot1=bars_since_l1,
+                exec_tf=exec_tf,
+                exec_atr5=exec_atr5,
+                daily_atr5_floor=daily_atr5_floor,
+                breakeven_already_armed=pos.breakeven_trailed,
+                tick_size=tick_size,
                 min_base_bars=min_base_bars,
-                max_base_bars=max(20, min_base_bars),
-                atr5_value=atr_val,
+                pivot_lookback=pivot_lookback,
             )
-            if be_res.should_ratchet:
-                pos.current_sl = round_to_tick(be_res.new_sl, tick_size)
+            if trail_res.breakeven_armed:
                 pos.breakeven_trailed = True
-
-            # Runner trail via Pivotal Low/High +/- 1 ATR(5) (BT-003, monotonic tighten only)
-            if pos.breakeven_trailed and atr_val is not None and atr_val > 0:
-                if pos.direction == "LONG":
-                    pivotal = round_to_tick(
-                        float(bars_since_l1["low"].tail(pivot_lookback).min()) - atr_val,
-                        tick_size,
-                    )
-                    pos.current_sl = max(pos.current_sl, pivotal)
-                else:
-                    pivotal = round_to_tick(
-                        float(bars_since_l1["high"].tail(pivot_lookback).max()) + atr_val,
-                        tick_size,
-                    )
-                    pos.current_sl = min(pos.current_sl, pivotal)
+            if trail_res.should_ratchet:
+                pos.current_sl = trail_res.new_sl
 
         if force_close:
             exit_px = (
@@ -1314,9 +1309,11 @@ class BacktestEngine:
             exchange=exchange,
             overrides=overrides,
         )
+        # P0-1: Keep rollover charges & slippage separately itemized (never double-count entry/exit)
         total_charges = round(costs.total_charges + pos.rollover_charges, 2)
         total_slippage = round(costs.slippage_rupees + pos.rollover_slippage, 2)
-        net_pnl = gross_pnl - total_charges
+        gross_rounded = round(gross_pnl, 2)
+        net_pnl = round(gross_rounded - total_charges - pos.rollover_slippage, 2)
         realized_r = (net_pnl / pos.planned_r_rupees) if pos.planned_r_rupees > 0 else 0.0
 
         return SimulatedBacktestTrade(
@@ -1337,10 +1334,10 @@ class BacktestEngine:
             lot2_exit_price=round(lot2_exit_px, 4),
             exit_reason=exit_reason,
             breakeven_trailed=pos.breakeven_trailed,
-            gross_pnl=round(gross_pnl, 2),
+            gross_pnl=gross_rounded,
             total_charges=total_charges,
             slippage_rupees=total_slippage,
-            net_pnl=round(net_pnl, 2),
+            net_pnl=net_pnl,
             planned_r_rupees=round(pos.planned_r_rupees, 2),
             realized_r=round(realized_r, 4),
             lot1_exit_time_utc=pos.lot1_exit_time_utc,
@@ -1349,6 +1346,7 @@ class BacktestEngine:
             is_open_mtm=is_open_mtm,
             rollover_count=pos.rollover_count,
             rollover_charges=round(pos.rollover_charges, 2),
+            rollover_slippage=round(pos.rollover_slippage, 2),
         )
 
     @staticmethod

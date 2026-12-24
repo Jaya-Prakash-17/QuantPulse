@@ -621,6 +621,7 @@ export interface SimulatedBacktestTrade {
   is_open_mtm?: boolean;
   rollover_count?: number;
   rollover_charges?: number;
+  rollover_slippage?: number;
 }
 
 export interface SahilParamsPayload {
@@ -653,6 +654,9 @@ export interface BatchBacktestPayload {
   directions: Direction[];
   cash_fallback_on_oversized?: boolean;
   sahil_params?: SahilParamsPayload | null;
+  simulate_fno_rollover?: boolean;
+  rollover_basis_pct?: number;
+  rollover_flat_inr_per_lot?: number | null;
 }
 
 export interface BatchBacktestRow {
@@ -717,6 +721,9 @@ export interface BacktestRunPayload {
   start_date?: string | null;
   end_date?: string | null;
   cash_fallback_on_oversized?: boolean;
+  simulate_fno_rollover?: boolean;
+  rollover_basis_pct?: number;
+  rollover_flat_inr_per_lot?: number | null;
   cost_overrides?: {
     stt_sell_pct?: number | null;
     stt_buy_pct?: number | null;
