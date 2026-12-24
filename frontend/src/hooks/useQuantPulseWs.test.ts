@@ -69,4 +69,30 @@ describe("useQuantPulseWs auth rejection recovery (AUDIT3-04)", () => {
     expect(onAuthRejected).toHaveBeenCalledTimes(1);
     expect(MockWebSocket.instances).toHaveLength(1);
   });
+
+  it("retries onAuthRejected with backoff if session refresh fails mid-restart", async () => {
+    const onAuthRejected = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("backend restarting"))
+      .mockResolvedValueOnce(undefined);
+
+    renderHook(() => useQuantPulseWs("stale-token", onAuthRejected));
+    const socket = MockWebSocket.instances[0];
+
+    act(() => {
+      socket.readyState = MockWebSocket.CLOSED;
+      socket.onclose?.({ code: 1008 } as CloseEvent);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(onAuthRejected).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onAuthRejected).toHaveBeenCalledTimes(2);
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
 });

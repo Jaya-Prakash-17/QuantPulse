@@ -172,20 +172,22 @@ def append_candles(
 ) -> Path:
     """Append new candles to an existing Parquet file (or create if missing).
 
-    De-duplicates on (bar_open_time, bar_close_time), keeping the latest row.
+    Normalizes incoming rows first and de-duplicates strictly on bar_open_time,
+    keeping the latest row (AUDIT4-01).
     """
     existing = read_candles(exchange, segment, interval, symbol)
-    if existing.empty:
-        combined = new_df.copy()
-    elif new_df.empty:
+    if new_df.empty:
         combined = existing
     else:
-        combined = pd.concat([existing, new_df], ignore_index=True)
-        combined = combined.drop_duplicates(
-            subset=["bar_open_time", "bar_close_time"],
-            keep="last",
-        )
-    combined = combined.sort_values("bar_open_time").reset_index(drop=True)
+        _validate_candle_df(new_df)
+        norm_new = _normalize_df(new_df)
+        if existing.empty:
+            combined = norm_new
+        else:
+            combined = pd.concat([_normalize_df(existing), norm_new], ignore_index=True)
+        combined = combined.drop_duplicates(subset=["bar_open_time"], keep="last")
+    if not combined.empty:
+        combined = combined.sort_values("bar_open_time").reset_index(drop=True)
     return write_candles(combined, exchange, segment, interval, symbol)
 
 

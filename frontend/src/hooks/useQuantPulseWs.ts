@@ -88,16 +88,29 @@ export function useQuantPulseWs(
         if (disposed) return;
         setWsConnected(false);
         setIsFeedStale(true);
-        const delayMs = Math.min(15_000, 1_000 * Math.pow(2, attempt));
-        attempt += 1;
-        if (ev.code === 1008 && onAuthRejectedRef.current) {
+        const scheduleAuthRefresh = () => {
+          if (disposed) return;
+          const delayMs = Math.min(15_000, 1_000 * Math.pow(2, attempt));
+          attempt += 1;
           reconnectTimer = window.setTimeout(() => {
-            if (!disposed) {
-              void onAuthRejectedRef.current?.();
-            }
+            if (disposed) return;
+            Promise.resolve(onAuthRejectedRef.current?.())
+              .catch(() => {
+                // Retry on next backoff window if session refresh failed mid-restart.
+              })
+              .finally(() => {
+                if (!disposed) {
+                  scheduleAuthRefresh();
+                }
+              });
           }, delayMs);
+        };
+        if (ev.code === 1008 && onAuthRejectedRef.current) {
+          scheduleAuthRefresh();
           return;
         }
+        const delayMs = Math.min(15_000, 1_000 * Math.pow(2, attempt));
+        attempt += 1;
         reconnectTimer = window.setTimeout(connect, delayMs);
       };
     };

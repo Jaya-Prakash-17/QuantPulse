@@ -13,6 +13,7 @@ import logging
 import queue
 import random
 import threading
+import time
 from collections.abc import Callable
 
 from backend.app.brokers.base import BaseBrokerAdapter, InstrumentRecord, TickEvent
@@ -97,10 +98,22 @@ class FeedWorker:
                 consume_fn: Callable[[], None] = self._adapter.start_ltp_stream(
                     instruments, self.enqueue_tick
                 )
-                attempt = 0
+                started_at = time.monotonic()
                 consume_fn()
                 if self._stop_event.is_set():
                     break
+                if time.monotonic() - started_at >= 10.0:
+                    attempt = 0
+                attempt += 1
+                self.reconnect_count += 1
+                delay = min(self._backoff_cap, self._backoff_base * (2 ** min(attempt, 6)))
+                jitter = random.uniform(0.0, 0.25 * delay)
+                logger.warning(
+                    "Feed consumer returned cleanly; reconnecting in %.2fs (attempt %d)",
+                    delay + jitter,
+                    attempt,
+                )
+                self._stop_event.wait(delay + jitter)
             except Exception as exc:
                 if self._stop_event.is_set():
                     break

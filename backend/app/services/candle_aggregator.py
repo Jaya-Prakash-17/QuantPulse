@@ -14,6 +14,7 @@ Single Responsibility: Pure in-memory tick aggregation & data-quality guards.
 from __future__ import annotations
 
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -91,7 +92,9 @@ class AggregatorMetrics:
     dropped_out_of_order: int = 0
     clock_drift_warnings: int = 0
     last_tick_epoch_ms: int | None = None
-    pending_reconciliations: list[ClosedBarBoundary] = field(default_factory=list)
+    pending_reconciliations: deque[ClosedBarBoundary] = field(
+        default_factory=lambda: deque(maxlen=500)
+    )
 
 
 def align_bar_bounds_utc(ts_ms: int, interval: str) -> tuple[datetime, datetime]:
@@ -180,6 +183,11 @@ class CandleAggregator:
         self._last_ts_by_symbol[sym_key] = tick.ts_in_millis
         self.metrics.ticks_processed += 1
         self.metrics.last_tick_epoch_ms = now_ms
+
+        # AUDIT4-02: Ignore pre-open / post-close / weekend ticks during bar aggregation.
+        dt_ist = datetime.fromtimestamp(tick.ts_in_millis / 1000.0, tz=UTC).astimezone(IST)
+        if dt_ist.weekday() >= 5 or dt_ist.time() < time(9, 15) or dt_ist.time() >= time(15, 30):
+            return []
 
         closed: list[ClosedBarBoundary] = []
         for interval in self._intervals:
@@ -285,7 +293,16 @@ class CandleAggregator:
 
     def is_market_hours_ist(self, now_utc: datetime | None = None) -> bool:
         """Check whether ``now_utc`` falls inside NSE 09:15-15:30 IST (Mon-Fri)."""
-        dt_ist = (now_utc or datetime.now(UTC)).astimezone(IST)
+        ref_utc = (
+            datetime.now(UTC)
+            if now_utc is None
+            else (
+                now_utc.replace(tzinfo=UTC)
+                if now_utc.tzinfo is None
+                else now_utc.astimezone(UTC)
+            )
+        )
+        dt_ist = ref_utc.astimezone(IST)
         if dt_ist.weekday() >= 5:
             return False
         start_t = _parse_hhmm(settings.feed.market_hours_start_ist)
@@ -294,7 +311,15 @@ class CandleAggregator:
 
     def is_feed_stale(self, *, now_utc: datetime | None = None) -> bool:
         """DATA-006: Flag STALE if silent > 15s during NSE market hours."""
-        ref_utc = now_utc or datetime.now(UTC)
+        ref_utc = (
+            datetime.now(UTC)
+            if now_utc is None
+            else (
+                now_utc.replace(tzinfo=UTC)
+                if now_utc.tzinfo is None
+                else now_utc.astimezone(UTC)
+            )
+        )
         if not self.is_market_hours_ist(ref_utc):
             return False
         if self.metrics.last_tick_epoch_ms is None:

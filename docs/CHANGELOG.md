@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.34] - 2026-12-24
+### Fixed & Added
+- **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT4-01`–`AUDIT4-06` remediation on `main` (normalized `bar_open_time` Parquet dedup, pre-open/post-close/weekend tick filter + naive-UTC guard in `CandleAggregator`, `FeedWorker` clean-return backoff, recursive WS `1008` refresh retry, chart duplicate forming-bar guard, `deque(maxlen=500)` bounded `pending_reconciliations`; `220/220` pytest, `9/9` vitest, `mypy` `71` files clean, `vite build` `463ms`).
+
 ## [2.0.33] - 2026-12-24
 ### Fixed & Added
 - **[Antigravity]** `docs/SESSION_STATE.md` & `docs/MEMORY_CONTEXT.md`: Logged `AUDIT3-01`–`AUDIT3-05` remediation on `fix/audit2-fixes` off `d0323f0` (`compute_nse_bar_close_time()` NSE `15:30 IST` clamping for Groww `1H`/`1D`/`1W`/`1M`, naive-UTC & epoch-second normalization in `GrowwBrokerAdapter`, `DEDICATED_RISK` `obs_frac` in Monte Carlo `compounded_OBS`, WS `1008` session refresh in `useQuantPulseWs`, and `csv_importer` `1H` pre-open drop + close clamp; `214/214` pytest, `8/8` vitest, `mypy` `71` files clean, `vite build` `331ms`).

@@ -701,32 +701,40 @@ def _load_chart_payload_sync(
 
     df = df.sort_values("bar_open_time").reset_index(drop=True)
 
-    # Append live forming provisional bar if present
+    # Append live forming provisional bar only when strictly newer than last Parquet bar (AUDIT4-05)
     forming = runtime.aggregator.get_forming_bar(
         exchange=exchange,
         segment=segment,
         interval=interval,
         trading_symbol=symbol,
     )
-    has_forming = forming is not None
+    has_forming = False
     if forming is not None:
-        live_row = pd.DataFrame(
-            [
-                {
-                    "bar_open_time": pd.Timestamp(forming.bar_open_time),
-                    "bar_close_time": pd.Timestamp(forming.bar_close_time),
-                    "open": forming.open,
-                    "high": forming.high,
-                    "low": forming.low,
-                    "close": forming.close,
-                    "volume": forming.volume,
-                    "oi": forming.oi,
-                    "is_closed": False,
-                    "source": "GROWW_LTP_AGG",
-                }
-            ]
+        forming_open_utc = pd.to_datetime([forming.bar_open_time], utc=True)[0]
+        last_parquet_open_utc = (
+            pd.to_datetime([df["bar_open_time"].iloc[-1]], utc=True)[0]
+            if not df.empty
+            else None
         )
-        df = pd.concat([df, live_row], ignore_index=True)
+        if last_parquet_open_utc is None or forming_open_utc > last_parquet_open_utc:
+            has_forming = True
+            live_row = pd.DataFrame(
+                [
+                    {
+                        "bar_open_time": pd.Timestamp(forming.bar_open_time),
+                        "bar_close_time": pd.Timestamp(forming.bar_close_time),
+                        "open": forming.open,
+                        "high": forming.high,
+                        "low": forming.low,
+                        "close": forming.close,
+                        "volume": forming.volume,
+                        "oi": forming.oi,
+                        "is_closed": False,
+                        "source": "GROWW_LTP_AGG",
+                    }
+                ]
+            )
+            df = pd.concat([df, live_row], ignore_index=True)
 
     ema20 = ema(df["close"], max(2, ema_fast))
     ema50 = ema(df["close"], max(2, ema_slow))
@@ -839,14 +847,14 @@ def _load_chart_payload_sync(
         else build_trigger_date_meta(None, interval=interval)
     )
 
-    obv_state = "PENDING_CLOSE" if forming is not None else "CLOSED"
+    obv_state = "PENDING_CLOSE" if has_forming else "CLOSED"
     return {
         "symbol": symbol,
         "exchange": exchange,
         "segment": segment,
         "interval": interval,
         "obv_state": obv_state,
-        "latest_bar_state": "PROVISIONAL" if forming is not None else "CONFIRMED",
+        "latest_bar_state": "PROVISIONAL" if has_forming else "CONFIRMED",
         "latest_trigger_date_ist": latest_meta["trigger_date_ist"],
         "latest_trigger_time_ist": latest_meta["trigger_time_ist"],
         "next_session_date_ist": latest_meta["next_session_date_ist"],
