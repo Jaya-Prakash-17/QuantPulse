@@ -109,6 +109,7 @@ export interface BackfillCandlesResponse {
   status: string;
   broker_mode: string;
   total_bars_saved: number;
+  paper_simulation?: PaperSimulationSummary;
   results: Array<{
     symbol: string;
     groww_symbol: string;
@@ -213,6 +214,7 @@ export interface BhavcopySyncResponse {
   dates_failed: number;
   rows_written_cm: number;
   rows_written_fo: number;
+  paper_simulation?: PaperSimulationSummary;
 }
 
 export interface RankAuditItem {
@@ -538,7 +540,9 @@ export interface PaperTradeRow {
   lot2_qty: number;
   lot1_status?: string;
   lot1_exit_price: number | null;
+  lot1_exit_time_utc?: string | null;
   lot2_exit_price: number | null;
+  lot2_exit_time_utc?: string | null;
   gross_pnl: number | null;
   total_charges: number | null;
   net_pnl: number | null;
@@ -546,6 +550,25 @@ export interface PaperTradeRow {
   behavior_penalty: number;
   capa_notes: string | null;
   status: string;
+  mtm_price?: number | null;
+  mtm_bar_close_utc?: string | null;
+  mtm_unrealized_pnl?: number | null;
+  last_simulated_bar_utc?: string | null;
+  staged_at_utc?: string | null;
+}
+
+export interface PaperSimulationSummary {
+  trades_checked: number;
+  triggered_count: number;
+  lot1_hit_count: number;
+  closed_count: number;
+  expired_count: number;
+  updates: Array<Record<string, unknown>>;
+}
+
+export interface DeletePaperTradesResponse {
+  status: string;
+  deleted_ids: number[];
 }
 
 export interface PaperTradesListResponse {

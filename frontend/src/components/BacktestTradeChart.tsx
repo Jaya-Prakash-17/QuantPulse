@@ -17,8 +17,19 @@ import type {
   UTCTimestamp,
 } from "lightweight-charts";
 
-import { formatInr, formatNum } from "../constants/styles";
+import {
+  formatHoldingDuration,
+  formatInr,
+  formatIstDateShort,
+  formatIstDateTime,
+  formatNum,
+} from "../constants/styles";
 import type { ChartCandlePoint, ChartInterval, SimulatedBacktestTrade } from "../types/api";
+import {
+  ChartZoomControls,
+  resetChartView,
+  zoomChartLogicalRange,
+} from "./ChartZoomControls";
 
 const BACKTEST_CHART_INTERVALS: ReadonlyArray<ChartInterval> = ["1H", "1D", "1W", "1M"];
 
@@ -194,7 +205,7 @@ export function BacktestTradeChart({
           color: isSelected ? "#FACC15" : tr.direction === "LONG" ? "#10B981" : "#EF4444",
           shape: tr.direction === "LONG" ? "arrowUp" : "arrowDown",
           size: isSelected ? 2 : 1,
-          text: `${tr.direction === "LONG" ? "L" : "S"}#${tr.trade_id}`,
+          text: `Entry #${tr.trade_id} · ${formatIstDateShort(tr.entry_time_utc)}`,
         });
       }
       if (l1T !== null && tr.lot1_exit_price !== null) {
@@ -203,16 +214,17 @@ export function BacktestTradeChart({
           position: tr.direction === "LONG" ? "aboveBar" : "belowBar",
           color: "#06B6D4",
           shape: "circle",
-          text: `✓L1#${tr.trade_id}`,
+          text: `L1 · ${formatIstDateShort(tr.lot1_exit_time_utc)}`,
         });
       }
       if (exitT !== null) {
+        const prefix = tr.lot1_exit_price !== null ? "L2" : "Exit";
         list.push({
           time: exitT as UTCTimestamp,
           position: tr.direction === "LONG" ? "aboveBar" : "belowBar",
           color: tr.net_pnl >= 0 ? "#10B981" : "#EF4444",
           shape: "square",
-          text: `✕#${tr.trade_id}`,
+          text: `${prefix} · ${formatIstDateShort(tr.exit_time_utc)}`,
         });
       }
     }
@@ -421,6 +433,53 @@ export function BacktestTradeChart({
         )}
       </div>
 
+      {selectedTrade && (
+        <div
+          data-testid="selected-trade-details-strip"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430] bg-[#0E131D] px-3 py-1.5 text-[10px] tabular-mono text-slate-300"
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              <span className="text-slate-400">Entry:</span>{" "}
+              <strong className="text-slate-100">
+                {formatIstDateTime(selectedTrade.entry_time_utc)}
+              </strong>
+            </span>
+            {selectedTrade.lot1_exit_price !== null && selectedTrade.lot1_exit_time_utc && (
+              <span>
+                <span className="text-slate-400">Lot 1 Exit:</span>{" "}
+                <strong className="text-cyan-300">
+                  {formatIstDateTime(selectedTrade.lot1_exit_time_utc)}
+                </strong>
+              </span>
+            )}
+            <span>
+              <span className="text-slate-400">Final Exit:</span>{" "}
+              <strong className="text-slate-100">
+                {formatIstDateTime(selectedTrade.exit_time_utc)}
+              </strong>
+            </span>
+            <span>
+              <span className="text-slate-400">Duration:</span>{" "}
+              <strong className="text-amber-200">
+                {formatHoldingDuration(selectedTrade.entry_time_utc, selectedTrade.exit_time_utc)}
+              </strong>
+            </span>
+          </div>
+          <span className="text-slate-400">
+            R:R {formatNum(rrRatio, 2)} • Net{" "}
+            <strong
+              className={
+                selectedTrade.net_pnl >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+              }
+            >
+              {formatInr(selectedTrade.net_pnl)}
+            </strong>{" "}
+            ({formatNum(selectedTrade.realized_r)}R)
+          </span>
+        </div>
+      )}
+
       {isLoading && candles.length === 0 ? (
         <div
           className="animate-pulse bg-[#0B0F17]"
@@ -451,7 +510,15 @@ export function BacktestTradeChart({
           )}
         </div>
       ) : (
-        <div ref={containerRef} style={{ height, width: "100%" }} />
+        <div className="relative" style={{ height, width: "100%" }}>
+          <div ref={containerRef} style={{ height, width: "100%" }} />
+          <ChartZoomControls
+            className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2"
+            onZoomIn={() => zoomChartLogicalRange(chartRef.current, "in", candles.length)}
+            onZoomOut={() => zoomChartLogicalRange(chartRef.current, "out", candles.length)}
+            onReset={() => resetChartView(chartRef.current)}
+          />
+        </div>
       )}
     </div>
   );

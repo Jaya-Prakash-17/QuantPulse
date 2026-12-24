@@ -33,7 +33,7 @@ import type {
 } from "./types/api";
 
 const STRATEGY_DISPLAY_NAMES: Record<string, string> = {
-  sahil_5param: "Sahil 5-Param MTF",
+  sahil_5param: "MASTER 5-Param MTF",
   adx_3atr_swing: "ADX + 3xATR Swing",
   mod_bb_pullback: "Mod BB (20, 1.0 SD)",
   range_retest: "Range Breakout Retest",

@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.38] - 2026-12-24
+### Added & Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged all 9 V2 UX/simulation/export upgrades on `main` (paper delete/bulk-delete + confirmation modal, IST Entry/Exit dates & holding duration + chart details strip, docked ChartInspector ticket + screener `In Paper Book` badge, reusable `ChartZoomControls`, user-facing `Sahil` -> `MASTER` rebrand preserving `strategy_key="sahil_5param"`, idempotent EOD Parquet paper simulation + live MTM fields, formula-safe `.xlsx`/`.csv` single & batch backtest export, and Risk Journal KPI strip/tabs; `227/227` pytest, `14/14` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `1.15s`).
+
 ## [2.0.37] - 2026-12-24
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged in-flight backtest loading/dimming overlays for both single-symbol and F&O batch modes (`pointer-events-none`, `opacity-35`, `aria-busy`, disabled report tabs & mode toggle, spinning `Loader2` indicators) + regression test in `App.test.tsx` (`11/11` vitest, `tsc` clean, `vite build` `1.33s`).

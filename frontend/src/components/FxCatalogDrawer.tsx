@@ -138,7 +138,7 @@ const FALLBACK_INDICATORS: CatalogIndicatorItem[] = [
     category: "Volatility",
     placement: "subpane",
     default_params: { period: 5 },
-    broker_formula_note: "Wilder's Average True Range; Sahil R3 default is ATR(5).",
+    broker_formula_note: "Wilder's Average True Range; MASTER R3 default is ATR(5).",
     implemented_fn: "backend.app.indicators.technical.atr",
     color: "#38BDF8",
     toggleable_on_chart: true,
@@ -304,7 +304,7 @@ export function FxCatalogDrawer({ api, open, onClose, onOpenStrategiesTab }: FxC
           <button
             type="button"
             onClick={resetChartFx}
-            title="Reset all chart indicators & periods to Sahil V1 defaults"
+            title="Reset all chart indicators & periods to MASTER V1 defaults"
             className="ml-auto inline-flex items-center gap-1 rounded border border-[#2a3142] px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500"
           >
             <RotateCcw className="h-3 w-3" />
@@ -322,7 +322,7 @@ export function FxCatalogDrawer({ api, open, onClose, onOpenStrategiesTab }: FxC
               placeholder={
                 tab === "indicators"
                   ? "Filter indicators (RSI, EMA, Modified BB, OBV)..."
-                  : "Search strategies (Sahil, ADX, BB, Range)..."
+                  : "Search strategies (MASTER, ADX, BB, Range)..."
               }
               aria-label="Search indicators or strategies"
               className="w-full rounded-md border border-[#2a3142] bg-[#111827] py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500"
@@ -389,7 +389,7 @@ export function FxCatalogDrawer({ api, open, onClose, onOpenStrategiesTab }: FxC
                         onChange={(e) => updateChartFx({ rsiPeriod: Number(e.target.value) })}
                         className="w-full rounded border border-[#2a3142] bg-[#0b0f17] px-2 py-1 text-xs tabular-mono text-white"
                       >
-                        <option value={5}>RSI (5) — Sahil Default</option>
+                        <option value={5}>RSI (5) — MASTER Default</option>
                         <option value={14}>RSI (14) — Standard</option>
                       </select>
                     </label>
@@ -403,7 +403,7 @@ export function FxCatalogDrawer({ api, open, onClose, onOpenStrategiesTab }: FxC
                         onChange={(e) => updateChartFx({ atrPeriod: Number(e.target.value) })}
                         className="w-full rounded border border-[#2a3142] bg-[#0b0f17] px-2 py-1 text-xs tabular-mono text-white"
                       >
-                        <option value={5}>ATR (5) — Sahil R3 Default</option>
+                        <option value={5}>ATR (5) — MASTER R3 Default</option>
                         <option value={14}>ATR (14) — Standard</option>
                       </select>
                     </label>
@@ -417,7 +417,7 @@ export function FxCatalogDrawer({ api, open, onClose, onOpenStrategiesTab }: FxC
                         onChange={(e) => updateChartFx({ bbStd: Number(e.target.value) })}
                         className="w-full rounded border border-[#2a3142] bg-[#0b0f17] px-2 py-1 text-xs tabular-mono text-white"
                       >
-                        <option value={1.0}>1.0 SD — Sahil Modified</option>
+                        <option value={1.0}>1.0 SD — MASTER Modified</option>
                         <option value={1.5}>1.5 SD</option>
                         <option value={2.0}>2.0 SD — Classic BB</option>
                       </select>

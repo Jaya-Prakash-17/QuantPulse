@@ -67,7 +67,7 @@ export function AppShell({
   health,
   banners,
   children,
-  strategyLabel = "Sahil 5-Param MTF",
+  strategyLabel = "MASTER 5-Param MTF",
   onSelectScreen,
   onSelectStyle,
   onSelectExchange,

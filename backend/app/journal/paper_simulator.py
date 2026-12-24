@@ -24,6 +24,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.backtest.cost_engine import IndianCostEngine
+from backend.app.backtest.engine import (
+    nse_monthly_expiry_date,
+    nse_rollover_target_date,
+)
 from backend.app.brokers.base import TickEvent
 from backend.app.core.config import settings
 from backend.app.core.exceptions import RiskCircuitBreakerError
@@ -31,8 +35,8 @@ from backend.app.core.time_utils import next_nse_weekday
 from backend.app.indicators.technical import atr
 from backend.app.journal.alerts import AlertEventType, AlertService
 from backend.app.models.database import write_session
-from backend.app.models.tables import PaperTrade
-from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService
+from backend.app.models.tables import PaperTrade, RiskState
+from backend.app.risk.circuit_breaker import CircuitState, RiskEngineService, _classify_streak
 from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
@@ -230,6 +234,7 @@ class PaperTradingSimulator:
         snapshot_payload["margin_pct"] = sized.margin_pct
         snapshot_payload["margin_source"] = sized.margin_source
         snapshot_payload["risk_capital_mode"] = req.risk_capital_mode
+        snapshot_payload["staged_at_utc"] = datetime.now(UTC).isoformat()
         snapshot_payload["expires_at_utc"] = exp_dt.isoformat() if exp_dt is not None else None
 
         async with write_session(self._session_factory) as session:
@@ -605,6 +610,534 @@ class PaperTradingSimulator:
         )
         return result
 
+    async def delete_trades(
+        self,
+        trade_ids: list[int],
+        *,
+        recalculate_risk_state: bool = False,
+    ) -> list[int]:
+        """Delete PaperTrade rows by id; optionally recompute RiskState from remaining closes."""
+        unique_ids = sorted({int(tid) for tid in trade_ids if int(tid) > 0})
+        if not unique_ids:
+            return []
+
+        deleted_ids: list[int] = []
+        affected_keys: set[tuple[str, str]] = set()
+        async with write_session(self._session_factory) as session:
+            stmt = select(PaperTrade).where(PaperTrade.id.in_(unique_ids))
+            rows = list((await session.execute(stmt)).scalars().all())
+            for row in rows:
+                deleted_ids.append(row.id)
+                if row.status == "CLOSED":
+                    affected_keys.add((row.strategy_key, row.style_profile))
+                await session.delete(row)
+            await session.flush()
+
+            if recalculate_risk_state and affected_keys:
+                for strat_key, style_prof in affected_keys:
+                    await self._recalculate_risk_state_in_session(
+                        session=session,
+                        strategy_key=strat_key,
+                        style_profile=style_prof,
+                    )
+
+        return deleted_ids
+
+    async def _recalculate_risk_state_in_session(
+        self,
+        *,
+        session: AsyncSession,
+        strategy_key: str,
+        style_profile: str,
+    ) -> None:
+        rs_stmt = select(RiskState).where(
+            RiskState.strategy_key == strategy_key,
+            RiskState.style_profile == style_profile,
+        )
+        rs_row = (await session.execute(rs_stmt)).scalar_one_or_none()
+        if rs_row is None:
+            return
+
+        closed_stmt = (
+            select(PaperTrade)
+            .where(
+                PaperTrade.strategy_key == strategy_key,
+                PaperTrade.style_profile == style_profile,
+                PaperTrade.status == "CLOSED",
+            )
+            .order_by(PaperTrade.id.asc())
+        )
+        remaining = list((await session.execute(closed_stmt)).scalars().all())
+        logged_losses = sum(1 for t in remaining if float(t.net_pnl or 0.0) < 0.0)
+        loss_streak = 0
+        react_wins = 0
+        state = CircuitState.INDIFFERENT
+        for t in remaining:
+            pnl = float(t.net_pnl or 0.0)
+            tier = resolve_risk_tier(
+                empirical_accuracy_pct=rs_row.system_accuracy_pct,
+                logged_losses_count=logged_losses,
+                min_losses_to_unlock=settings.risk.min_losses_to_unlock,
+            )
+            if pnl < 0.0:
+                loss_streak += 1
+                react_wins = 0
+                state = _classify_streak(loss_streak, tier)
+            elif pnl > 0.0:
+                if state in (CircuitState.INDIFFERENT, CircuitState.ALERT):
+                    loss_streak = 0
+                    react_wins = 0
+                    state = CircuitState.INDIFFERENT
+                elif state == CircuitState.REACT:
+                    react_wins += 1
+                    if react_wins >= 2:
+                        loss_streak = max(0, tier.alert_at)
+                        react_wins = 0
+                        state = CircuitState.ALERT
+        final_tier = resolve_risk_tier(
+            empirical_accuracy_pct=rs_row.system_accuracy_pct,
+            logged_losses_count=logged_losses,
+            min_losses_to_unlock=settings.risk.min_losses_to_unlock,
+        )
+        rs_row.logged_losses_count = logged_losses
+        rs_row.current_loss_streak = loss_streak
+        rs_row.react_consecutive_wins = react_wins
+        rs_row.circuit_state = state.value
+        rs_row.current_oas = final_tier.oas
+        rs_row.current_obs_pct = final_tier.table_obs_pct
+        rs_row.size_multiplier = (
+            0.0
+            if state == CircuitState.QUIT
+            else (0.5 if state == CircuitState.REACT else 1.0)
+        )
+        rs_row.updated_at_utc = datetime.now(UTC)
+
+    async def simulate_from_parquet_candles(
+        self,
+        *,
+        exchange: str = "NSE",
+        as_of_utc: datetime | None = None,
+        empirical_accuracy_pct: float = 21.0,
+        simulate_fno_rollover: bool = True,
+        rollover_basis_pct: float = 0.0055,
+    ) -> dict[str, Any]:
+        """Idempotently replay closed Parquet candles across PENDING/OPEN paper trades."""
+        ref_utc = (
+            datetime.now(UTC)
+            if as_of_utc is None
+            else (
+                as_of_utc.replace(tzinfo=UTC)
+                if as_of_utc.tzinfo is None
+                else as_of_utc.astimezone(UTC)
+            )
+        )
+        trades_checked = 0
+        triggered_count = 0
+        lot1_hit_count = 0
+        closed_count = 0
+        expired_count = 0
+        updates: list[dict[str, Any]] = []
+        closed_events: list[tuple[str, str, float, str]] = []
+        lot1_alerts: list[str] = []
+
+        async with write_session(self._session_factory) as session:
+            stmt = (
+                select(PaperTrade)
+                .where(PaperTrade.status.in_(("PENDING", "OPEN", "PARTIAL")))
+                .order_by(PaperTrade.id.asc())
+            )
+            trades = list((await session.execute(stmt)).scalars().all())
+
+            for trade in trades:
+                snap = _safe_load_json(trade.five_param_snapshot_json)
+                eff_tick = float(snap.get("tick_size") or 0.05)
+                try:
+                    exec_tf = str(
+                        snap.get("exec_tf")
+                        or STYLE_MATRIX[StyleProfile(trade.style_profile)].exec_tf
+                    )
+                except ValueError:
+                    exec_tf = "1D"
+
+                df = read_candles(exchange, trade.segment, exec_tf, trade.symbol)
+                if df.empty and exec_tf != "1D":
+                    exec_tf = "1D"
+                    df = read_candles(exchange, trade.segment, "1D", trade.symbol)
+                if df.empty:
+                    continue
+
+                work = df.copy()
+                work["bar_open_time"] = pd.to_datetime(work["bar_open_time"], utc=True)
+                work["bar_close_time"] = pd.to_datetime(work["bar_close_time"], utc=True)
+                if "is_closed" in work.columns:
+                    work = work[work["is_closed"].astype(bool)]
+                work = work[work["bar_close_time"] <= pd.Timestamp(ref_utc)]
+                work = work.sort_values("bar_open_time").reset_index(drop=True)
+                if work.empty:
+                    continue
+
+                trades_checked += 1
+                cutoff_dt = _parse_sim_cutoff_utc(trade, snap)
+                new_bars = (
+                    work[work["bar_close_time"] > pd.Timestamp(cutoff_dt)]
+                    if cutoff_dt is not None
+                    else work
+                )
+
+                for idx in range(len(new_bars)):
+                    if trade.status not in ("PENDING", "OPEN", "PARTIAL"):
+                        break
+                    row = new_bars.iloc[idx]
+                    bar_open_dt = pd.Timestamp(row["bar_open_time"]).to_pydatetime()
+                    bar_close_dt = pd.Timestamp(row["bar_close_time"]).to_pydatetime()
+                    bar_o = float(row["open"])
+                    bar_h = float(row["high"])
+                    bar_lo = float(row["low"])
+                    bar_c = float(row["close"])
+                    slip = self._cost_engine.compute_slippage_per_unit(
+                        price=bar_c,
+                        tick_size=eff_tick,
+                        segment=trade.segment,
+                        trade_date=bar_close_dt.date(),
+                        exchange=exchange,
+                    )
+
+                    if trade.status == "PENDING" and trade.entry_price is not None:
+                        expired_upd = _maybe_expire_pending_trade(trade, bar_close_dt)
+                        if expired_upd is not None:
+                            expired_count += 1
+                            snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                            updates.append(
+                                {
+                                    "trade_id": trade.id,
+                                    "symbol": trade.symbol,
+                                    "event": "EXPIRED",
+                                    "status": trade.status,
+                                }
+                            )
+                            break
+
+                        trig = float(trade.entry_price)
+                        init_sl = (
+                            float(trade.initial_sl) if trade.initial_sl is not None else None
+                        )
+                        # Conservative SL-first invalidation if SL touched before stop trigger
+                        triggered = _bar_hits_trigger(
+                            trade.order_type, trig, bar_o, bar_h, bar_lo
+                        )
+                        sl_breached = init_sl is not None and _bar_hits_sl(
+                            trade.direction, bar_o, bar_h, bar_lo, init_sl
+                        )
+                        if sl_breached and not triggered:
+                            trade.status = "CANCELLED"
+                            trade.lot1_status = "CANCELLED"
+                            trade.lot2_status = "CANCELLED"
+                            note = str(trade.capa_notes or "").strip()
+                            trade.capa_notes = (
+                                f"{note} | SETUP_INVALIDATED_SL"
+                                if note
+                                else "SETUP_INVALIDATED_SL"
+                            )
+                            expired_count += 1
+                            snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                            updates.append(
+                                {
+                                    "trade_id": trade.id,
+                                    "symbol": trade.symbol,
+                                    "event": "INVALIDATED_SL",
+                                    "status": trade.status,
+                                }
+                            )
+                            break
+
+                        if triggered:
+                            fill_px, reject = _evaluate_bar_trigger_fill(
+                                order_type=trade.order_type,
+                                trigger_price=trig,
+                                bar_open=bar_o,
+                                slippage=slip,
+                                initial_sl=init_sl,
+                            )
+                            if reject == "GAP_CHASE_REJECTED":
+                                trade.status = "CANCELLED"
+                                trade.lot1_status = "CANCELLED"
+                                trade.lot2_status = "CANCELLED"
+                                note = str(trade.capa_notes or "").strip()
+                                trade.capa_notes = (
+                                    f"{note} | GAP_CHASE_REJECTED"
+                                    if note
+                                    else "GAP_CHASE_REJECTED"
+                                )
+                                expired_count += 1
+                                snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                                updates.append(
+                                    {
+                                        "trade_id": trade.id,
+                                        "symbol": trade.symbol,
+                                        "event": "GAP_CHASE_REJECTED",
+                                        "status": trade.status,
+                                    }
+                                )
+                                break
+                            assert fill_px is not None
+                            trade.status = "OPEN"
+                            trade.entry_time_utc = bar_open_dt
+                            trade.entry_price = round(fill_px, 4)
+                            if trade.lot1_qty and trade.lot1_qty > 0:
+                                trade.lot1_status = "OPEN"
+                            trade.lot2_status = "OPEN"
+                            triggered_count += 1
+                            updates.append(
+                                {
+                                    "trade_id": trade.id,
+                                    "symbol": trade.symbol,
+                                    "event": "TRIGGERED",
+                                    "status": "OPEN",
+                                    "entry_price": trade.entry_price,
+                                    "bar_close_utc": bar_close_dt.isoformat(),
+                                }
+                            )
+                            # Same-bar conservative SL check on entry bar
+                            if (
+                                trade.current_sl is not None
+                                and _bar_hits_sl(
+                                    trade.direction,
+                                    bar_o,
+                                    bar_h,
+                                    bar_lo,
+                                    float(trade.current_sl),
+                                )
+                            ):
+                                stop_px = _sl_fill_price(
+                                    trade.direction,
+                                    float(trade.current_sl),
+                                    bar_o,
+                                    slip,
+                                )
+                                trade.five_param_snapshot_json = json.dumps(snap)
+                                self._close_trade_in_session(
+                                    trade=trade,
+                                    exit_price=stop_px,
+                                    exit_time_utc=bar_close_dt,
+                                    exchange=exchange,
+                                    tick_size=eff_tick,
+                                    is_gap_event=False,
+                                )
+                                closed_count += 1
+                                closed_events.append(
+                                    (
+                                        trade.strategy_key,
+                                        trade.style_profile,
+                                        float(trade.net_pnl or 0.0),
+                                        trade.symbol,
+                                    )
+                                )
+                                snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                                updates.append(
+                                    {
+                                        "trade_id": trade.id,
+                                        "symbol": trade.symbol,
+                                        "event": "CLOSED_SL",
+                                        "status": "CLOSED",
+                                        "net_pnl": trade.net_pnl,
+                                    }
+                                )
+                                break
+                            snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                            continue
+
+                        snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                        continue
+
+                    # OPEN / PARTIAL bar management
+                    if (
+                        simulate_fno_rollover
+                        and trade.segment == "FNO"
+                        and trade.entry_time_utc is not None
+                    ):
+                        bar_ist_d = bar_close_dt.astimezone(_IST).date()
+                        exp_d = nse_monthly_expiry_date(bar_ist_d.year, bar_ist_d.month)
+                        roll_d = nse_rollover_target_date(exp_d)
+                        rolled_months = list(snap.get("rolled_months") or [])
+                        ym = f"{bar_ist_d.year:04d}-{bar_ist_d.month:02d}"
+                        entry_ist_d = (
+                            trade.entry_time_utc.replace(tzinfo=UTC)
+                            if trade.entry_time_utc.tzinfo is None
+                            else trade.entry_time_utc.astimezone(UTC)
+                        ).astimezone(_IST).date()
+                        if bar_ist_d >= roll_d and entry_ist_d < roll_d and ym not in rolled_months:
+                            rem_qty = (
+                                int(trade.lot2_qty or 0)
+                                if trade.lot1_status in ("CLOSED", "MILESTONE_HIT")
+                                else int(trade.total_qty or 0)
+                            )
+                            if rem_qty > 0:
+                                lot_sz = int(snap.get("lot_size") or 1)
+                                r_chg, r_slip = self._cost_engine.compute_rollover_cost(
+                                    direction=trade.direction,
+                                    price=bar_c,
+                                    quantity=rem_qty,
+                                    trade_date=bar_ist_d,
+                                    lot_size=lot_sz,
+                                    tick_size=eff_tick,
+                                    exchange=exchange,
+                                    basis_pct=rollover_basis_pct,
+                                )
+                                snap["rollover_count"] = int(snap.get("rollover_count") or 0) + 1
+                                snap["rollover_charges"] = round(
+                                    float(snap.get("rollover_charges") or 0.0) + r_chg, 2
+                                )
+                                snap["rollover_slippage"] = round(
+                                    float(snap.get("rollover_slippage") or 0.0) + r_slip, 2
+                                )
+                                rolled_months.append(ym)
+                                snap["rolled_months"] = rolled_months
+
+                    # Conservative SL-first check
+                    if trade.current_sl is not None and _bar_hits_sl(
+                        trade.direction, bar_o, bar_h, bar_lo, float(trade.current_sl)
+                    ):
+                        stop_px = _sl_fill_price(
+                            trade.direction, float(trade.current_sl), bar_o, slip
+                        )
+                        trade.five_param_snapshot_json = json.dumps(snap)
+                        self._close_trade_in_session(
+                            trade=trade,
+                            exit_price=stop_px,
+                            exit_time_utc=bar_close_dt,
+                            exchange=exchange,
+                            tick_size=eff_tick,
+                            is_gap_event=False,
+                        )
+                        closed_count += 1
+                        closed_events.append(
+                            (
+                                trade.strategy_key,
+                                trade.style_profile,
+                                float(trade.net_pnl or 0.0),
+                                trade.symbol,
+                            )
+                        )
+                        snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+                        updates.append(
+                            {
+                                "trade_id": trade.id,
+                                "symbol": trade.symbol,
+                                "event": "CLOSED_SL",
+                                "status": "CLOSED",
+                                "net_pnl": trade.net_pnl,
+                                "bar_close_utc": bar_close_dt.isoformat(),
+                            }
+                        )
+                        break
+
+                    # Lot 1 Target check
+                    lot1_target = snap.get("lot1_target")
+                    if (
+                        lot1_target is not None
+                        and trade.lot1_status not in ("CLOSED", "MILESTONE_HIT")
+                        and _bar_hits_target(trade.direction, bar_h, bar_lo, float(lot1_target))
+                    ):
+                        if (trade.lot1_qty or 0) > 0:
+                            l1_fill = (
+                                round(float(lot1_target) - slip, 4)
+                                if trade.direction == "LONG"
+                                else round(float(lot1_target) + slip, 4)
+                            )
+                            trade.lot1_status = "CLOSED"
+                            trade.lot1_exit_price = l1_fill
+                            trade.lot1_exit_time_utc = bar_close_dt
+                        else:
+                            trade.lot1_status = "MILESTONE_HIT"
+                            trade.lot1_exit_price = None
+                            trade.lot1_exit_time_utc = bar_close_dt
+                        lot1_hit_count += 1
+                        lot1_alerts.append(trade.symbol)
+                        updates.append(
+                            {
+                                "trade_id": trade.id,
+                                "symbol": trade.symbol,
+                                "event": "LOT1_HIT",
+                                "status": trade.status,
+                                "bar_close_utc": bar_close_dt.isoformat(),
+                            }
+                        )
+
+                    if trade.lot1_status in ("CLOSED", "MILESTONE_HIT"):
+                        self._maybe_ratchet_lot2_sl(
+                            trade=trade,
+                            exchange=exchange,
+                            daily_atr_cache=self._daily_atr_cache,
+                            exec_sig_cache=None,
+                        )
+                    snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
+
+                # Compute live unrealized MTM for still-OPEN trades from newest candle
+                if trade.status in ("OPEN", "PARTIAL") and trade.entry_price is not None:
+                    last_row = work.iloc[-1]
+                    last_c = float(last_row["close"])
+                    last_close_dt = pd.Timestamp(last_row["bar_close_time"]).to_pydatetime()
+                    sign = 1.0 if trade.direction == "LONG" else -1.0
+                    l1_qty = int(trade.lot1_qty or 0)
+                    l2_qty = int(trade.lot2_qty or int(trade.total_qty or 0))
+                    qty = int(trade.total_qty or 0)
+                    if (
+                        trade.lot1_status == "CLOSED"
+                        and trade.lot1_exit_price is not None
+                        and l1_qty > 0
+                    ):
+                        raw_mtm = (
+                            (float(trade.lot1_exit_price) - float(trade.entry_price))
+                            * l1_qty
+                            * sign
+                            + (last_c - float(trade.entry_price)) * l2_qty * sign
+                        )
+                    else:
+                        raw_mtm = (last_c - float(trade.entry_price)) * qty * sign
+                    r_chg_val = float(snap.get("rollover_charges") or 0.0)
+                    r_slip_val = float(snap.get("rollover_slippage") or 0.0)
+                    snap["mtm_price"] = round(last_c, 2)
+                    snap["mtm_bar_close_utc"] = last_close_dt.isoformat()
+                    snap["mtm_unrealized_pnl"] = round(raw_mtm - r_chg_val - r_slip_val, 2)
+
+                trade.five_param_snapshot_json = json.dumps(snap)
+
+        for sym in lot1_alerts:
+            await self._alerts.notify(
+                event_type=AlertEventType.LOT1_TARGET_HIT,
+                title=f"Lot 1 Target Hit (EOD Sim): {sym}",
+                message=f"Simulated Lot 1 exit for {sym}; Lot 2 trail evaluated.",
+            )
+
+        for strat_key, style, net_pnl, sym in closed_events:
+            prev = await self._risk_engine.get_or_create_state(
+                strategy_key=strat_key, style_profile=style
+            )
+            nxt = await self._risk_engine.record_closed_trade(
+                strategy_key=strat_key,
+                style_profile=style,
+                net_pnl=net_pnl,
+                empirical_accuracy_pct=empirical_accuracy_pct,
+            )
+            if nxt.circuit_state != prev.circuit_state:
+                await self._alerts.notify(
+                    event_type=AlertEventType.CIRCUIT_BREAKER_TRANSITION,
+                    title=(
+                        f"Circuit Breaker: {prev.circuit_state.value} "
+                        f"-> {nxt.circuit_state.value}"
+                    ),
+                    message=f"Strategy {strat_key}/{style} transitioned after {sym} close.",
+                )
+
+        return {
+            "trades_checked": trades_checked,
+            "triggered_count": triggered_count,
+            "lot1_hit_count": lot1_hit_count,
+            "closed_count": closed_count,
+            "expired_count": expired_count,
+            "updates": updates,
+        }
+
     @staticmethod
     def _maybe_ratchet_lot2_sl(
         *,
@@ -861,13 +1394,18 @@ class PaperTradingSimulator:
             tick_size=tick_size,
             exchange=exchange,
         )
-        net_pnl = gross - costs.total_charges
+        snap = _safe_load_json(trade.five_param_snapshot_json)
+        roll_charges = float(snap.get("rollover_charges") or 0.0)
+        roll_slip = float(snap.get("rollover_slippage") or 0.0)
+        gross_rounded = round(gross - roll_slip, 2)
+        total_charges = round(costs.total_charges + roll_charges, 2)
+        net_pnl = round(gross_rounded - total_charges, 2)
         planned_r = float(trade.planned_r_rupees or 0.0)
         realized_r = (net_pnl / planned_r) if planned_r > 0 else 0.0
 
-        trade.gross_pnl = round(gross, 2)
-        trade.total_charges = costs.total_charges
-        trade.net_pnl = round(net_pnl, 2)
+        trade.gross_pnl = gross_rounded
+        trade.total_charges = total_charges
+        trade.net_pnl = net_pnl
         trade.realized_r = round(realized_r, 4)
 
         # PAPER-004: Behavioral penalty = -1 if loss exceeds 1.05 * planned_R (non-gap)
@@ -887,6 +1425,81 @@ def _is_sl_hit(direction: str, ltp: float, sl: float) -> bool:
 
 def _is_target_hit(direction: str, ltp: float, target: float) -> bool:
     return (ltp >= target) if direction == "LONG" else (ltp <= target)
+
+
+def _bar_hits_sl(
+    direction: str, bar_open: float, bar_high: float, bar_low: float, sl: float
+) -> bool:
+    return (
+        (bar_low <= sl or bar_open <= sl)
+        if direction == "LONG"
+        else (bar_high >= sl or bar_open >= sl)
+    )
+
+
+def _bar_hits_target(direction: str, bar_high: float, bar_low: float, target: float) -> bool:
+    return (bar_high >= target) if direction == "LONG" else (bar_low <= target)
+
+
+def _bar_hits_trigger(
+    order_type: str, trigger: float, bar_open: float, bar_high: float, bar_low: float
+) -> bool:
+    if order_type == "BUY_STOP":
+        return bar_high >= trigger or bar_open >= trigger
+    if order_type == "SELL_STOP":
+        return bar_low <= trigger or bar_open <= trigger
+    if order_type == "BUY_LIMIT":
+        return bar_low <= trigger
+    if order_type == "SELL_LIMIT":
+        return bar_high >= trigger
+    return False
+
+
+def _evaluate_bar_trigger_fill(
+    *,
+    order_type: str,
+    trigger_price: float,
+    bar_open: float,
+    slippage: float,
+    initial_sl: float | None,
+    max_gap_r: float = 0.5,
+) -> tuple[float | None, str | None]:
+    risk = abs(trigger_price - initial_sl) if initial_sl is not None else 0.0
+    if order_type == "BUY_STOP":
+        if risk > 0.0 and (bar_open - trigger_price) > max_gap_r * risk:
+            return None, "GAP_CHASE_REJECTED"
+        return max(trigger_price, bar_open) + slippage, None
+    if order_type == "SELL_STOP":
+        if risk > 0.0 and (trigger_price - bar_open) > max_gap_r * risk:
+            return None, "GAP_CHASE_REJECTED"
+        return min(trigger_price, bar_open) - slippage, None
+    return trigger_price, None
+
+
+def _sl_fill_price(direction: str, sl: float, bar_open: float, slippage: float) -> float:
+    if direction == "LONG":
+        return round(min(sl, bar_open) - slippage, 4)
+    return round(max(sl, bar_open) + slippage, 4)
+
+
+def _parse_sim_cutoff_utc(trade: PaperTrade, snap: dict[str, Any]) -> datetime | None:
+    for raw in (
+        snap.get("last_simulated_bar_utc"),
+        snap.get("staged_at_utc"),
+    ):
+        if raw:
+            try:
+                dt = datetime.fromisoformat(str(raw))
+                return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+            except ValueError:
+                continue
+    if trade.entry_time_utc is not None:
+        return (
+            trade.entry_time_utc.replace(tzinfo=UTC)
+            if trade.entry_time_utc.tzinfo is None
+            else trade.entry_time_utc.astimezone(UTC)
+        )
+    return None
 
 
 def _maybe_expire_pending_trade(

@@ -38,6 +38,7 @@ import type {
   Direction,
   Exchange,
   LiveTickItem,
+  PaperTradeRow,
   RankAuditItem,
   ScreenerSignalRow,
   Segment,
@@ -62,7 +63,7 @@ interface ScreenerDashboardProps {
 }
 
 const STRATEGY_LABELS: Record<string, string> = {
-  sahil_5param: "Sahil 5-Param MTF",
+  sahil_5param: "MASTER 5-Param MTF",
   adx_3atr_swing: "ADX + 3xATR Swing",
   mod_bb_pullback: "Mod BB (20, 1.0 SD)",
   range_retest: "Range Breakout Retest",
@@ -204,6 +205,9 @@ export function ScreenerDashboard({
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
   const [miniLoading, setMiniLoading] = useState<boolean>(false);
   const [ticketDirectionOverride, setTicketDirectionOverride] = useState<Direction | null>(null);
+  const [activePaperBySymbol, setActivePaperBySymbol] = useState<Record<string, PaperTradeRow>>(
+    {},
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const ticketDrawerRef = useRef<HTMLDivElement | null>(null);
@@ -218,6 +222,20 @@ export function ScreenerDashboard({
       .fetchWatchlists()
       .then((list) => {
         if (!cancelled) setWatchlists(list);
+      })
+      .catch(() => {});
+
+    api
+      .fetchPaperTrades(200)
+      .then((res) => {
+        if (cancelled) return;
+        const map: Record<string, PaperTradeRow> = {};
+        for (const t of res.trades) {
+          if (t.status === "PENDING" || t.status === "OPEN" || t.status === "PARTIAL") {
+            map[t.symbol.toUpperCase()] = t;
+          }
+        }
+        setActivePaperBySymbol(map);
       })
       .catch(() => {});
 
@@ -438,9 +456,25 @@ export function ScreenerDashboard({
         segment: "BOTH",
         rebuild_htf: true,
       });
+      const ps = res.paper_simulation;
+      const simNote = ps
+        ? ` · Paper Book updated: ${ps.triggered_count} triggered, ${ps.lot1_hit_count} L1 hit, ${ps.closed_count} closed`
+        : "";
       setSyncMessage(
-        `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows).`,
+        `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}.`,
       );
+      api
+        .fetchPaperTrades(200)
+        .then((pRes) => {
+          const map: Record<string, PaperTradeRow> = {};
+          for (const t of pRes.trades) {
+            if (t.status === "PENDING" || t.status === "OPEN" || t.status === "PARTIAL") {
+              map[t.symbol.toUpperCase()] = t;
+            }
+          }
+          setActivePaperBySymbol(map);
+        })
+        .catch(() => {});
     } catch (err) {
       setScanError(err instanceof ApiError ? err.detail : "NSE Bhavcopy EOD sync failed");
     } finally {
@@ -465,7 +499,11 @@ export function ScreenerDashboard({
         exchange,
         segment,
       });
-      const doneMsg = `Synced ${res.total_bars_saved} Groww candles (${res.broker_mode}).`;
+      const ps = res.paper_simulation;
+      const simNote = ps
+        ? ` · Paper Book: ${ps.triggered_count} triggered, ${ps.closed_count} closed`
+        : "";
+      const doneMsg = `Synced ${res.total_bars_saved} Groww candles (${res.broker_mode})${simNote}.`;
       await handleRunScan();
       setSyncMessage(doneMsg);
     } catch (err) {
@@ -562,6 +600,14 @@ export function ScreenerDashboard({
                     className="rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-300"
                   >
                     SPLIT CHECK
+                  </span>
+                )}
+                {activePaperBySymbol[item.symbol.toUpperCase()] && (
+                  <span
+                    data-testid={`in-paper-badge-${item.symbol}`}
+                    className="rounded border border-cyan-500/50 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200"
+                  >
+                    In Paper Book: {activePaperBySymbol[item.symbol.toUpperCase()].status}
                   </span>
                 )}
                 <button
@@ -708,7 +754,7 @@ export function ScreenerDashboard({
         },
       },
     ],
-    [expandedAuditKey, onInspectSymbol, setExpandedAuditKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf],
+    [activePaperBySymbol, expandedAuditKey, onInspectSymbol, setExpandedAuditKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf],
   );
 
   const table = useLegacyTable({
@@ -794,7 +840,7 @@ export function ScreenerDashboard({
               onChange={(e) => setStrategyKey(e.target.value)}
               className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
             >
-              <option value="sahil_5param">Sahil 5-Param MTF</option>
+              <option value="sahil_5param">MASTER 5-Param MTF</option>
               <option value="adx_3atr_swing">ADX + 3×ATR Swing</option>
               <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
               <option value="range_retest">Range Breakout Retest</option>

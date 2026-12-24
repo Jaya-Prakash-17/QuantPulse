@@ -4,6 +4,7 @@ import type {
   BacktestReportResponse,
   BacktestRunHistoryItem,
   BacktestRunPayload,
+  BatchBacktestResponse,
   BhavcopySyncResponse,
   CapaUnlockPayload,
   CatalogIndicatorsResponse,
@@ -13,11 +14,13 @@ import type {
   CredentialsSavePayload,
   CredentialsSaveResponse,
   CsvImportResponse,
+  DeletePaperTradesResponse,
   Direction,
   Exchange,
   FnoLotSizeResponse,
   GrowwConnectResponse,
   LotSizesSyncResponse,
+  PaperSimulationSummary,
   PaperTradesListResponse,
   PaperTradeUpdateResponse,
   PositionSizePreviewResponse,
@@ -344,6 +347,68 @@ export class QuantPulseApiClient {
       `/api/v1/paper/trades/${encodeURIComponent(tradeId)}/close`,
       payload,
     );
+  }
+
+  async deletePaperTrade(
+    tradeId: number,
+    recalculateRiskState = false,
+  ): Promise<DeletePaperTradesResponse> {
+    return this.requestJson<DeletePaperTradesResponse>(
+      "DELETE",
+      `/api/v1/paper/trades/${encodeURIComponent(tradeId)}?recalculate_risk_state=${recalculateRiskState}`,
+    );
+  }
+
+  async bulkDeletePaperTrades(
+    tradeIds: number[],
+    recalculateRiskState = false,
+  ): Promise<DeletePaperTradesResponse> {
+    return this.requestJson<DeletePaperTradesResponse>("POST", "/api/v1/paper/trades/bulk-delete", {
+      trade_ids: tradeIds,
+      recalculate_risk_state: recalculateRiskState,
+    });
+  }
+
+  async simulatePaperEod(exchange: Exchange = "NSE"): Promise<PaperSimulationSummary> {
+    return this.requestJson<PaperSimulationSummary>("POST", "/api/v1/paper/simulate-eod", {
+      exchange,
+    });
+  }
+
+  async exportBacktestBlob(
+    report: BacktestReportResponse,
+    format: "xlsx" | "csv",
+  ): Promise<Blob> {
+    return this.postBlob("/api/v1/backtest/export", { format, report });
+  }
+
+  async exportBatchBacktestBlob(
+    batchReport: BatchBacktestResponse,
+    format: "xlsx" | "csv",
+  ): Promise<Blob> {
+    return this.postBlob("/api/v1/backtest/batch/export", {
+      format,
+      batch_report: batchReport,
+    });
+  }
+
+  private async postBlob(path: string, body: unknown): Promise<Blob> {
+    if (!this.csrfToken) {
+      await this.ensureSession();
+    }
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (this.csrfToken) {
+      headers["X-QuantPulse-Token"] = this.csrfToken;
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, `Export failed (HTTP ${response.status})`);
+    }
+    return response.blob();
   }
 
   async exportPaperExcelBlob(): Promise<Blob> {

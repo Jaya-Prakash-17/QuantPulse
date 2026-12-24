@@ -84,6 +84,7 @@ function createMockFetch(options?: {
   const capaUnlocks: unknown[] = [];
   const sizePreviewBodies: Array<Record<string, unknown>> = [];
   const backtestRunBodies: Array<Record<string, unknown>> = [];
+  const deleteCalls: string[] = [];
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (options?.delayMs) {
@@ -255,7 +256,7 @@ function createMockFetch(options?: {
           {
             id: "sahil_5param",
             key: "sahil_5param",
-            name: "Sahil 5-Param MTF",
+            name: "MASTER 5-Param MTF",
             description: "Wilder ADX + RSI5/Stoch5 + ATR + OBV + Price Action",
             default_style: "swing_core",
             eod_compatible: true,
@@ -490,6 +491,16 @@ function createMockFetch(options?: {
       });
     }
 
+    if (url.includes("/api/v1/paper/trades/") && init?.method === "DELETE") {
+      deleteCalls.push(url);
+      return jsonResp({ status: "deleted", deleted_ids: [11] });
+    }
+
+    if (url.includes("/api/v1/paper/trades/bulk-delete")) {
+      deleteCalls.push(url);
+      return jsonResp({ status: "deleted", deleted_ids: [11, 12] });
+    }
+
     if (url.includes("/api/v1/paper/trades")) {
       return jsonResp({
         fill_badge: "PAPER TRADING — SIMULATED FILLS",
@@ -549,6 +560,17 @@ function createMockFetch(options?: {
               },
             ]
           : [],
+      });
+    }
+
+    if (url.endsWith("/api/v1/paper/simulate-eod")) {
+      return jsonResp({
+        trades_checked: 1,
+        triggered_count: 1,
+        lot1_hit_count: 0,
+        closed_count: 0,
+        expired_count: 0,
+        updates: [],
       });
     }
 
@@ -719,6 +741,7 @@ function createMockFetch(options?: {
     capaUnlocks,
     sizePreviewBodies,
     backtestRunBodies,
+    deleteCalls,
   };
 }
 
@@ -803,7 +826,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: "Performance Summary" }));
-    expect(screen.getByText("12-Metric Sahil P&L Audit (All / Long / Short)")).toBeTruthy();
+    expect(screen.getByText("12-Metric MASTER P&L Audit (All / Long / Short)")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "List of Trades" }));
     expect(screen.getByText("Breakeven-Trailed")).toBeTruthy();
@@ -911,7 +934,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     render(<App apiClient={api} />);
     await waitFor(() => expect(screen.getByTestId("active-scan-context-strip")).toBeTruthy());
     expect(screen.getByTestId("active-scan-context-strip").textContent).toContain(
-      "Sahil 5-Param MTF",
+      "MASTER 5-Param MTF",
     );
     expect(screen.getByTestId("universe-select").textContent).toContain("NSE F&O Universe");
 
@@ -1086,5 +1109,54 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     await waitFor(() => expect(screen.queryByTestId("backtest-loading-overlay")).toBeNull());
     expect(screen.getByTestId("backtest-results-body").getAttribute("aria-busy")).toBe("false");
     expect((screen.getByRole("tab", { name: "List of Trades" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("requires confirmation modal before deleting a paper trade", async () => {
+    const { fetchMock, deleteCalls } = createMockFetch({
+      withSignals: true,
+      withTrades: true,
+    });
+    const api = new QuantPulseApiClient("", fetchMock as unknown as typeof fetch);
+
+    render(<App apiClient={api} />);
+    await waitFor(() => expect(screen.getByLabelText("Paper Book")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Paper Book"));
+
+    const delBtn = await screen.findByTestId("delete-trade-btn-11");
+    fireEvent.click(delBtn);
+
+    // Confirmation modal opens; DELETE must NOT have fired yet
+    const modal = await screen.findByTestId("delete-trade-modal");
+    expect(modal.textContent).toContain("CUMMINSIND");
+    expect(deleteCalls).toHaveLength(0);
+
+    // Confirm triggers DELETE
+    fireEvent.click(screen.getByTestId("confirm-delete-trade-btn"));
+    await waitFor(() => expect(deleteCalls.length).toBe(1));
+    expect(deleteCalls[0]).toContain("/api/v1/paper/trades/11");
+  });
+
+  it("renders IST dates, duration, export buttons, and MASTER branding without visible Sahil text", async () => {
+    const { fetchMock } = createMockFetch({ withSignals: true });
+    const api = new QuantPulseApiClient("", fetchMock as unknown as typeof fetch);
+
+    const { container } = render(<App apiClient={api} />);
+    await waitFor(() => expect(screen.getByTestId("active-scan-context-strip")).toBeTruthy());
+    expect(container.textContent).not.toMatch(/\bsahil\b/i);
+
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    await waitFor(() => expect(screen.getByTestId("bt-export-csv-btn")).toBeTruthy());
+    expect(screen.getByTestId("bt-export-xlsx-btn")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(screen.getByTestId("selected-trade-details-strip")).toBeTruthy());
+    expect(screen.getByTestId("selected-trade-details-strip").textContent).toContain("IST");
+    expect(screen.getByTestId("selected-trade-details-strip").textContent).toContain("Duration:");
+
+    fireEvent.click(screen.getByRole("tab", { name: "List of Trades" }));
+    expect(screen.getByText("Entry Date (IST)")).toBeTruthy();
+    expect(screen.getByText("Exit Date (IST)")).toBeTruthy();
+    expect(screen.getByText("Duration")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/\bsahil\b/i);
   });
 });

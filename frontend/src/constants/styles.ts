@@ -164,3 +164,41 @@ export function formatTriggerDateMeta(opts: {
 
   return { isoDate, dateLabel, timeLabel, nextSessionLabel };
 }
+
+const IST_SHORT_DATE = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "2-digit",
+});
+
+export function formatIstDateTime(isoUtc: string | null | undefined): string {
+  if (!isoUtc) return "—";
+  const dt = new Date(isoUtc);
+  if (Number.isNaN(dt.getTime())) return "—";
+  return `${IST_DATE_PARTS.format(dt)}, ${IST_TIME_HM.format(dt)} IST`;
+}
+
+export function formatIstDateShort(isoUtc: string | null | undefined): string {
+  if (!isoUtc) return "—";
+  const dt = new Date(isoUtc);
+  if (Number.isNaN(dt.getTime())) return "—";
+  return IST_SHORT_DATE.format(dt);
+}
+
+export function formatHoldingDuration(
+  entryIsoUtc: string | null | undefined,
+  exitIsoUtc: string | null | undefined,
+): string {
+  if (!entryIsoUtc || !exitIsoUtc) return "—";
+  const eMs = Date.parse(entryIsoUtc);
+  const xMs = Date.parse(exitIsoUtc);
+  if (!Number.isFinite(eMs) || !Number.isFinite(xMs)) return "—";
+  const totalSec = Math.max(0, Math.floor((xMs - eMs) / 1000));
+  const days = Math.floor(totalSec / 86_400);
+  const hours = Math.floor((totalSec % 86_400) / 3_600);
+  const mins = Math.floor((totalSec % 3_600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}

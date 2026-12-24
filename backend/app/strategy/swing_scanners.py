@@ -60,7 +60,7 @@ class ScannerMetadata:
 SCANNER_CATALOG: tuple[ScannerMetadata, ...] = (
     ScannerMetadata(
         key="sahil_5param",
-        label="Sahil 5-Param MTF",
+        label="MASTER 5-Param MTF",
         description="Full Trend → Momentum → ATR(5) → OBV → Price Action Confluence.",
         default_style="swing_core",
         badge="MTF Core",

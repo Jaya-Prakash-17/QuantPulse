@@ -17,11 +17,13 @@ from typing import Any, Literal
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from backend.app.backtest.cost_engine import CostOverrides, IndianCostEngine
 from backend.app.backtest.engine import BacktestEngine, BacktestReport
+from backend.app.backtest.exporter import export_batch_backtest, export_single_backtest
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.risk.matrix import RiskCapitalMode
@@ -584,6 +586,86 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             risk_capital_mode=payload.risk_capital_mode,
         )
         return await loop.run_in_executor(pool, fn)
+
+
+class SingleBacktestExportRequest(BaseModel):
+    format: Literal["xlsx", "csv"] = "xlsx"
+    report: dict[str, Any] | None = None
+    run_id: int | None = Field(default=None, ge=1)
+
+
+class BatchBacktestExportRequest(BaseModel):
+    format: Literal["xlsx", "csv"] = "xlsx"
+    batch_report: dict[str, Any]
+
+
+@router.post("/export")
+async def export_single_backtest_endpoint(
+    payload: SingleBacktestExportRequest,
+) -> FileResponse:
+    """Export single-symbol backtest report to Excel (.xlsx) or CSV (.csv)."""
+    report_dict = payload.report
+    if report_dict is None and payload.run_id is not None:
+        async with AsyncSessionLocal() as session:
+            row = (
+                await session.execute(
+                    select(BacktestRun).where(BacktestRun.id == payload.run_id)
+                )
+            ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail=f"BacktestRun {payload.run_id} not found."
+            )
+        report_dict = {
+            "overview": {
+                "symbol": row.universe_name,
+                "style_profile": row.style_profile,
+            },
+            "performance_summary": {
+                "all": json.loads(row.summary_metrics_json)
+                if row.summary_metrics_json
+                else {}
+            },
+            "list_of_trades": [],
+            "monte_carlo": json.loads(row.monte_carlo_json)
+            if row.monte_carlo_json
+            else {},
+            "properties": {
+                "start_date": row.start_date,
+                "end_date": row.end_date,
+            },
+            "data_hash": row.data_hash,
+            "engine_version": row.engine_version,
+            "cost_schedule_version": row.cost_schedule_version,
+        }
+    if not report_dict:
+        raise HTTPException(status_code=422, detail="Either report or run_id is required.")
+
+    out_path = await asyncio.to_thread(
+        export_single_backtest, report_dict, fmt=payload.format
+    )
+    media = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if payload.format == "xlsx"
+        else "text/csv; charset=utf-8"
+    )
+    return FileResponse(path=str(out_path), filename=out_path.name, media_type=media)
+
+
+@router.post("/batch/export")
+async def export_batch_backtest_endpoint(
+    payload: BatchBacktestExportRequest,
+) -> FileResponse:
+    """Export F&O batch backtest leaderboard to Excel (.xlsx) or CSV (.csv)."""
+    out_path = await asyncio.to_thread(
+        export_batch_backtest, payload.batch_report, fmt=payload.format
+    )
+    media = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if payload.format == "xlsx"
+        else "text/csv; charset=utf-8"
+    )
+    return FileResponse(path=str(out_path), filename=out_path.name, media_type=media)
 
 
 @router.get("/runs")

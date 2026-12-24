@@ -56,6 +56,17 @@ class ClosePaperTradeBody(BaseModel):
     capa_notes: str | None = Field(default=None, max_length=2000)
 
 
+class BulkDeletePaperTradesBody(BaseModel):
+    trade_ids: list[int] = Field(min_length=1, max_length=500)
+    recalculate_risk_state: bool = False
+
+
+class SimulateEodBody(BaseModel):
+    exchange: Literal["NSE", "BSE"] = "NSE"
+    simulate_fno_rollover: bool = True
+    rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
+
+
 @router.get("/trades")
 async def list_paper_trades(limit: int = 200) -> dict[str, Any]:
     safe_limit = max(1, min(limit, 1000))
@@ -65,40 +76,59 @@ async def list_paper_trades(limit: int = 200) -> dict[str, Any]:
     return {
         "fill_badge": SIMULATED_FILLS_BADGE,
         "trades": [
-            {
-                "id": t.id,
-                "symbol": t.symbol,
-                "segment": t.segment,
-                "strategy_key": t.strategy_key,
-                "style_profile": t.style_profile,
-                "direction": t.direction,
-                "order_type": t.order_type,
-                "entry_time_utc": t.entry_time_utc.isoformat() if t.entry_time_utc else None,
-                "entry_price": t.entry_price,
-                "initial_sl": t.initial_sl,
-                "current_sl": t.current_sl,
-                "planned_r_rupees": t.planned_r_rupees,
-                "lot_size": (
-                    json.loads(t.five_param_snapshot_json).get("lot_size", 1)
-                    if t.five_param_snapshot_json
-                    else 1
-                ),
-                "total_qty": t.total_qty,
-                "lot1_qty": t.lot1_qty,
-                "lot2_qty": t.lot2_qty,
-                "lot1_status": t.lot1_status,
-                "lot1_exit_price": t.lot1_exit_price,
-                "lot2_exit_price": t.lot2_exit_price,
-                "gross_pnl": t.gross_pnl,
-                "total_charges": t.total_charges,
-                "net_pnl": t.net_pnl,
-                "realized_r": t.realized_r,
-                "behavior_penalty": t.behavior_penalty,
-                "capa_notes": t.capa_notes,
-                "status": t.status,
-            }
+            _serialize_paper_trade(t)
             for t in rows
         ],
+    }
+
+
+def _serialize_paper_trade(t: PaperTrade) -> dict[str, Any]:
+    snap: dict[str, Any] = {}
+    if t.five_param_snapshot_json:
+        try:
+            loaded = json.loads(t.five_param_snapshot_json)
+            if isinstance(loaded, dict):
+                snap = loaded
+        except json.JSONDecodeError:
+            snap = {}
+    return {
+        "id": t.id,
+        "symbol": t.symbol,
+        "segment": t.segment,
+        "strategy_key": t.strategy_key,
+        "style_profile": t.style_profile,
+        "direction": t.direction,
+        "order_type": t.order_type,
+        "entry_time_utc": t.entry_time_utc.isoformat() if t.entry_time_utc else None,
+        "entry_price": t.entry_price,
+        "initial_sl": t.initial_sl,
+        "current_sl": t.current_sl,
+        "planned_r_rupees": t.planned_r_rupees,
+        "lot_size": snap.get("lot_size", 1),
+        "total_qty": t.total_qty,
+        "lot1_qty": t.lot1_qty,
+        "lot2_qty": t.lot2_qty,
+        "lot1_status": t.lot1_status,
+        "lot1_exit_price": t.lot1_exit_price,
+        "lot1_exit_time_utc": (
+            t.lot1_exit_time_utc.isoformat() if t.lot1_exit_time_utc else None
+        ),
+        "lot2_exit_price": t.lot2_exit_price,
+        "lot2_exit_time_utc": (
+            t.lot2_exit_time_utc.isoformat() if t.lot2_exit_time_utc else None
+        ),
+        "gross_pnl": t.gross_pnl,
+        "total_charges": t.total_charges,
+        "net_pnl": t.net_pnl,
+        "realized_r": t.realized_r,
+        "behavior_penalty": t.behavior_penalty,
+        "capa_notes": t.capa_notes,
+        "status": t.status,
+        "mtm_price": snap.get("mtm_price"),
+        "mtm_bar_close_utc": snap.get("mtm_bar_close_utc"),
+        "mtm_unrealized_pnl": snap.get("mtm_unrealized_pnl"),
+        "last_simulated_bar_utc": snap.get("last_simulated_bar_utc"),
+        "staged_at_utc": snap.get("staged_at_utc"),
     }
 
 
@@ -160,6 +190,47 @@ async def close_paper_trade(
         status_code = 404 if "not found" in msg.lower() else 409
         raise HTTPException(status_code=status_code, detail=msg) from exc
     return asdict(res)
+
+
+@router.delete("/trades/{trade_id}")
+async def delete_paper_trade(
+    trade_id: int, recalculate_risk_state: bool = False
+) -> dict[str, Any]:
+    """Delete one paper trade row cleanly (404 if missing)."""
+    sim = PaperTradingSimulator()
+    deleted = await sim.delete_trades(
+        [trade_id], recalculate_risk_state=recalculate_risk_state
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"PaperTrade {trade_id} not found.")
+    return {"status": "deleted", "deleted_ids": deleted}
+
+
+@router.post("/trades/bulk-delete")
+async def bulk_delete_paper_trades(payload: BulkDeletePaperTradesBody) -> dict[str, Any]:
+    """Delete multiple paper trades in one atomic SQLite transaction."""
+    sim = PaperTradingSimulator()
+    deleted = await sim.delete_trades(
+        payload.trade_ids,
+        recalculate_risk_state=payload.recalculate_risk_state,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="No matching PaperTrade rows found.")
+    return {"status": "deleted", "deleted_ids": deleted}
+
+
+@router.post("/simulate-eod")
+async def simulate_paper_trades_eod(
+    payload: SimulateEodBody | None = None,
+) -> dict[str, Any]:
+    """Replay new closed Parquet candles across PENDING/OPEN paper trades."""
+    opts = payload or SimulateEodBody()
+    sim = PaperTradingSimulator()
+    return await sim.simulate_from_parquet_candles(
+        exchange=opts.exchange,
+        simulate_fno_rollover=opts.simulate_fno_rollover,
+        rollover_basis_pct=opts.rollover_basis_pct,
+    )
 
 
 @router.get("/export")

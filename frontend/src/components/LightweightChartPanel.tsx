@@ -12,6 +12,11 @@ import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from "lightweigh
 import { formatTriggerDateMeta } from "../constants/styles";
 import { DEFAULT_CHART_FX } from "../store/useQuantStore";
 import type { ChartCandlePoint, ChartFxConfig } from "../types/api";
+import {
+  ChartZoomControls,
+  resetChartView,
+  zoomChartLogicalRange,
+} from "./ChartZoomControls";
 
 export interface ChartPriceLevels {
   entryPrice?: number | null;
@@ -791,7 +796,15 @@ export function LightweightChartPanel({
           </div>
         </div>
       ) : (
-        <div ref={containerRef} style={{ height, width: "100%" }} />
+        <div className="relative" style={{ height, width: "100%" }}>
+          <div ref={containerRef} style={{ height, width: "100%" }} />
+          <ChartZoomControls
+            className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2"
+            onZoomIn={() => zoomChartLogicalRange(chartRef.current, "in", candles.length)}
+            onZoomOut={() => zoomChartLogicalRange(chartRef.current, "out", candles.length)}
+            onReset={() => resetChartView(chartRef.current)}
+          />
+        </div>
       )}
     </div>
   );

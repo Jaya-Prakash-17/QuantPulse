@@ -25,6 +25,7 @@ from backend.app.indicators.technical import (
     sma,
     stochastic_k,
 )
+from backend.app.journal.paper_simulator import PaperTradingSimulator
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import ScreenerSignal, Watchlist
 from backend.app.risk.nse_margin import (
@@ -582,6 +583,7 @@ async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
         symbols_filter=symbols_filter,
         rebuild_htf=payload.rebuild_htf,
     )
+    paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(exchange="NSE")
     return {
         "status": "ok",
         "start_date": start_dt.isoformat(),
@@ -592,6 +594,7 @@ async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
         "dates_failed": report.dates_failed,
         "rows_written_cm": report.rows_written_cm,
         "rows_written_fo": report.rows_written_fo,
+        "paper_simulation": paper_sim,
     }
 
 
@@ -663,11 +666,15 @@ async def backfill_screener_candles(
                     }
                 )
 
+    paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(
+        exchange=payload.exchange
+    )
     return {
         "status": "ok",
         "broker_mode": runtime.broker_mode,
         "total_bars_saved": total_bars,
         "results": results,
+        "paper_simulation": paper_sim,
     }
 
 

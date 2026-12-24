@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { Layers, Loader2, Play, SlidersHorizontal } from "lucide-react";
+import { Download, Layers, Loader2, Play, SlidersHorizontal } from "lucide-react";
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
-import { DEFAULT_SCAN_SYMBOLS, formatInr, formatNum, getStyleMeta } from "../constants/styles";
+import {
+  DEFAULT_SCAN_SYMBOLS,
+  formatHoldingDuration,
+  formatInr,
+  formatIstDateTime,
+  formatNum,
+  getStyleMeta,
+} from "../constants/styles";
 import type {
   BacktestReportResponse,
   BacktestRunHistoryItem,
@@ -152,6 +159,7 @@ export function BacktestLab({
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isBatchRunning, setIsBatchRunning] = useState<boolean>(false);
   const [isChartLoading, setIsChartLoading] = useState<boolean>(false);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
   const [showGlobalProps, setShowGlobalProps] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -441,6 +449,38 @@ export function BacktestLab({
     }
   }
 
+  async function handleExport(fmt: "xlsx" | "csv") {
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    setIsExporting(true);
+    setError(null);
+    try {
+      let blob: Blob;
+      let filename: string;
+      if (mode === "batch" && batchReport) {
+        blob = await api.exportBatchBacktestBlob(batchReport, fmt);
+        filename = `quantpulse_batch_fno_${stamp}.${fmt}`;
+      } else if (report) {
+        blob = await api.exportBacktestBlob(report, fmt);
+        const symSlug = report.overview.symbol.replace(/[^A-Za-z0-9_-]/g, "_");
+        filename = `quantpulse_backtest_${symSlug}_${stamp}.${fmt}`;
+      } else {
+        return;
+      }
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Backtest export failed");
+    } finally {
+      setIsExporting(false);
+    }
+  }
+
   const selectedTrade =
     report?.list_of_trades.find((t) => t.trade_id === selectedTradeId) ?? null;
   const expectedStyleProfile =
@@ -469,7 +509,7 @@ export function BacktestLab({
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>
             {strategyKey === "sahil_5param"
-              ? "Sahil Strategy Properties"
+              ? "MASTER Strategy Properties"
               : `${strategyKey} Properties`}
           </span>
         </div>
@@ -741,7 +781,7 @@ export function BacktestLab({
             onChange={(e) => setStrategyKey(e.target.value)}
             className="rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1.5 text-xs text-slate-200"
           >
-            <option value="sahil_5param">Sahil 5-Param MTF</option>
+            <option value="sahil_5param">MASTER 5-Param MTF</option>
             <option value="adx_3atr_swing">ADX + 3xATR Swing</option>
             <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
             <option value="range_retest">Range Breakout Retest</option>
@@ -869,7 +909,31 @@ export function BacktestLab({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="bt-export-csv-btn"
+            disabled={
+              isExporting || (mode === "batch" ? !batchReport : !report)
+            }
+            onClick={() => void handleExport("csv")}
+            className="inline-flex items-center gap-1 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-cyan-500/40 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            data-testid="bt-export-xlsx-btn"
+            disabled={
+              isExporting || (mode === "batch" ? !batchReport : !report)
+            }
+            onClick={() => void handleExport("xlsx")}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Export Excel (.xlsx)
+          </button>
           <button
             type="button"
             onClick={() => setShowGlobalProps((prev) => !prev)}
@@ -1263,7 +1327,7 @@ export function BacktestLab({
               {activeTab === "summary" && report && (
                 <div className="overflow-x-auto">
                   <h2 className="mb-2 text-xs font-semibold text-slate-100">
-                    12-Metric Sahil P&amp;L Audit (All / Long / Short)
+                    12-Metric MASTER P&amp;L Audit (All / Long / Short)
                   </h2>
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
@@ -1302,15 +1366,18 @@ export function BacktestLab({
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-[#1E2430] text-[10px] uppercase text-slate-400">
-                          <th className="py-1.5 pr-2">#</th>
-                          <th className="py-1.5 pr-2">Dir</th>
-                          <th className="py-1.5 pr-2">Entry → Exit</th>
-                          <th className="py-1.5 pr-2">Trigger / Grade</th>
-                          <th className="py-1.5 pr-2">Qty (L1/L2)</th>
-                          <th className="py-1.5 pr-2">Trail</th>
-                          <th className="py-1.5 pr-2">Charges</th>
-                          <th className="py-1.5 pr-2">Net P&amp;L</th>
-                          <th className="py-1.5">R</th>
+                          <th className="py-2 pr-2">#</th>
+                          <th className="py-2 pr-2">Dir</th>
+                          <th className="py-2 pr-2">Entry Date (IST)</th>
+                          <th className="py-2 pr-2">Exit Date (IST)</th>
+                          <th className="py-2 pr-2">Duration</th>
+                          <th className="py-2 pr-2">Entry → Exit</th>
+                          <th className="py-2 pr-2">Trigger / Grade</th>
+                          <th className="py-2 pr-2">Qty (L1/L2)</th>
+                          <th className="py-2 pr-2">Trail</th>
+                          <th className="py-2 pr-2">Charges</th>
+                          <th className="py-2 pr-2">Net P&amp;L</th>
+                          <th className="py-2">R</th>
                         </tr>
                       </thead>
                       <tbody
@@ -1330,10 +1397,24 @@ export function BacktestLab({
                               }`}
                             >
                               <td className="tabular-mono py-1.5 pr-2 text-slate-400">#{tr.trade_id}</td>
-                              <td className={`py-1.5 pr-2 font-bold ${tr.direction === "LONG" ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                              <td className={`py-2 pr-2 font-bold ${tr.direction === "LONG" ? "text-[#10B981]" : "text-[#EF4444]"}`}>
                                 {tr.direction}
                               </td>
-                              <td className="tabular-mono py-1.5 pr-2 text-slate-200">
+                              <td className="tabular-mono whitespace-nowrap py-2 pr-2 text-[11px] text-slate-200">
+                                {formatIstDateTime(tr.entry_time_utc)}
+                              </td>
+                              <td className="tabular-mono whitespace-nowrap py-2 pr-2 text-[11px] text-slate-200">
+                                <div>{formatIstDateTime(tr.exit_time_utc)}</div>
+                                {tr.lot1_exit_price !== null && tr.lot1_exit_time_utc && (
+                                  <div className="text-[9px] text-cyan-300">
+                                    L1: {formatIstDateTime(tr.lot1_exit_time_utc)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="tabular-mono whitespace-nowrap py-2 pr-2 text-[11px] text-amber-200">
+                                {formatHoldingDuration(tr.entry_time_utc, tr.exit_time_utc)}
+                              </td>
+                              <td className="tabular-mono py-2 pr-2 text-slate-200">
                                 {tr.lot1_exit_price !== null ? (
                                   <div>
                                     {formatNum(tr.entry_price)} → L1:{formatNum(tr.lot1_exit_price)} / L2:{formatNum(tr.lot2_exit_price)}

@@ -12,7 +12,7 @@ import {
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
-import { formatNum, formatTriggerDateMeta, getStyleMeta } from "../constants/styles";
+import { formatInr, formatIstDateTime, formatNum, formatTriggerDateMeta, getStyleMeta } from "../constants/styles";
 import { useQuantStore } from "../store/useQuantStore";
 import type {
   ChartInterval,
@@ -21,6 +21,7 @@ import type {
   Direction,
   Exchange,
   LiveTickItem,
+  PaperTradeRow,
   ScreenerSignalRow,
   Segment,
   StyleProfile,
@@ -94,9 +95,31 @@ export function ChartInspector({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [symbolInput, setSymbolInput] = useState<string>(symbol);
-  const [showTicketDrawer, setShowTicketDrawer] = useState<boolean>(false);
+  const [showTicketDrawer, setShowTicketDrawer] = useState<boolean>(true);
   const [directionOverride, setDirectionOverride] = useState<Direction | null>(null);
   const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
+  const [activePaperTrade, setActivePaperTrade] = useState<PaperTradeRow | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .fetchPaperTrades(200)
+      .then((res) => {
+        if (cancelled) return;
+        const match = res.trades.find(
+          (t) =>
+            t.symbol.toUpperCase() === symbol.toUpperCase() &&
+            (t.status === "PENDING" || t.status === "OPEN" || t.status === "PARTIAL"),
+        );
+        setActivePaperTrade(match ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setActivePaperTrade(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, symbol]);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -438,30 +461,32 @@ export function ChartInspector({
               {error}
             </div>
           ) : isLoading ? (
-            <div className="h-[520px] animate-pulse rounded-lg bg-[#0B0F17]" aria-busy="true" />
+            <div className="min-h-[540px] h-[560px] animate-pulse rounded-lg bg-[#0B0F17]" aria-busy="true" />
           ) : (
-            <LightweightChartPanel
-              candles={candles}
-              multiPane={true}
-              pane2Indicator={pane2Indicator}
-              height={520}
-              obvState={chartData?.obv_state ?? "CLOSED"}
-              fxConfig={chartFx}
-              levels={{
-                direction: effectiveDirection,
-                entryPrice: selectedSignal?.entry_price ?? lastCandle?.close ?? null,
-                stopLoss: selectedSignal?.stop_loss ?? null,
-                lot1Target: selectedSignal?.lot1_target ?? null,
-              }}
-            />
+            <div className="min-h-[540px]">
+              <LightweightChartPanel
+                candles={candles}
+                multiPane={true}
+                pane2Indicator={pane2Indicator}
+                height={560}
+                obvState={chartData?.obv_state ?? "CLOSED"}
+                fxConfig={chartFx}
+                levels={{
+                  direction: effectiveDirection,
+                  entryPrice: selectedSignal?.entry_price ?? lastCandle?.close ?? null,
+                  stopLoss: selectedSignal?.stop_loss ?? null,
+                  lot1Target: selectedSignal?.lot1_target ?? null,
+                }}
+              />
+            </div>
           )}
         </div>
 
-        {/* Sahil 5-Parameter HUD */}
+        {/* MASTER 5-Parameter HUD + Docked Paper Ticket */}
         <aside className="flex flex-col gap-4 xl:col-span-3">
           <div className="bento-card p-4" data-testid="sahil-5param-hud">
             <h2 className="border-b border-[#1F2937] pb-2.5 text-sm font-semibold text-slate-100">
-              Sahil 5-Parameter HUD
+              MASTER 5-Parameter HUD
             </h2>
 
             <div className="mt-3 space-y-2.5 text-xs">
@@ -543,6 +568,58 @@ export function ChartInspector({
               {showTicketDrawer ? "Hide 2-Lot Paper Ticket" : "Stage 2-Lot Paper Trade"}
             </button>
           </div>
+
+          {activePaperTrade && (
+            <div
+              data-testid="chart-active-paper-card"
+              className="bento-card border-cyan-500/40 bg-[#0E131D] p-3 text-xs space-y-1.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-cyan-300">
+                  Active Paper Position #{activePaperTrade.id}
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    activePaperTrade.status === "OPEN" || activePaperTrade.status === "PARTIAL"
+                      ? "bg-[#10B981]/20 text-[#10B981]"
+                      : "bg-[#F59E0B]/20 text-[#F59E0B]"
+                  }`}
+                >
+                  {activePaperTrade.status}
+                </span>
+              </div>
+              <div className="tabular-mono grid grid-cols-2 gap-1 text-[11px] text-slate-300">
+                <div>
+                  {activePaperTrade.direction} • Qty {activePaperTrade.total_qty}
+                </div>
+                <div className="text-right">
+                  Entry {formatNum(activePaperTrade.entry_price)}
+                </div>
+                <div>SL {formatNum(activePaperTrade.current_sl ?? activePaperTrade.initial_sl)}</div>
+                <div className="text-right">
+                  {activePaperTrade.mtm_unrealized_pnl !== null &&
+                  activePaperTrade.mtm_unrealized_pnl !== undefined ? (
+                    <span
+                      className={
+                        activePaperTrade.mtm_unrealized_pnl >= 0
+                          ? "font-semibold text-[#10B981]"
+                          : "font-semibold text-[#EF4444]"
+                      }
+                    >
+                      MTM {formatInr(activePaperTrade.mtm_unrealized_pnl)}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">L1: {activePaperTrade.lot1_status ?? "—"}</span>
+                  )}
+                </div>
+              </div>
+              {activePaperTrade.last_simulated_bar_utc && (
+                <div className="tabular-mono text-[10px] text-slate-400">
+                  Last eval: {formatIstDateTime(activePaperTrade.last_simulated_bar_utc)}
+                </div>
+              )}
+            </div>
+          )}
 
           {showTicketDrawer && (
             <PaperTradeTicket
