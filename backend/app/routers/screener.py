@@ -42,6 +42,12 @@ from backend.app.storage.corporate_actions import summarize_recent_corporate_act
 from backend.app.storage.duckdb_client import shared_live_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
+from backend.app.strategy.regime_gate import (
+    RegimeArrays,
+    get_latest_nifty_regime_status,
+    load_nifty_daily_regime_df,
+    precompute_regime_arrays,
+)
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     STYLE_MATRIX,
@@ -119,7 +125,8 @@ class ScreenerScanRequest(BaseModel):
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     persist: bool = False
-    # Optional V2.2a MASTER MTF (Custom) overrides
+    # Optional V2.2a / V2.2a.1 MASTER MTF (Custom) overrides
+    sl_mode: Literal["atr", "swing_low", "daily_swing_low"] | None = None
     candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] | None = None
     candle_confirm_mode: Literal["high_break_stop", "close_above_high"] | None = None
     swing_lookback: int | None = Field(default=None, ge=3, le=20)
@@ -128,6 +135,8 @@ class ScreenerScanRequest(BaseModel):
     lot1_rr: float | None = Field(default=None, ge=0.5, le=5.0)
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] | None = None
     skip_last_15m_entries: bool | None = None
+    regime_gate_enabled: bool | None = None
+    block_opposing_divergence: bool | None = None
 
 
 class BhavcopySyncRequest(BaseModel):
@@ -243,6 +252,7 @@ def _scan_symbol_sync(
     directions: list[str],
     split_suspect_symbols: set[str] | None = None,
     sahil_params: SahilParams | None = None,
+    nifty_regime_arrays: RegimeArrays | None = None,
 ) -> list[dict[str, Any]]:
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
@@ -318,6 +328,7 @@ def _scan_symbol_sync(
             daily_df=daily_df,
             ca_warning=ca_warning,
             sahil_params=sahil_params,
+            nifty_regime_arrays=nifty_regime_arrays,
         )
         if is_split_suspect:
             row["status"] = "REJECTED"
@@ -519,7 +530,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             atr_period=base_c.atr_period,
             require_r5_candle=base_c.require_r5_candle,
             lot1_rr=payload.lot1_rr if payload.lot1_rr is not None else base_c.lot1_rr,
-            sl_mode="swing_low",
+            sl_mode=payload.sl_mode if payload.sl_mode is not None else base_c.sl_mode,
             swing_lookback=(
                 payload.swing_lookback
                 if payload.swing_lookback is not None
@@ -556,8 +567,18 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
                 else base_c.skip_last_15m_entries
             ),
             use_ranked_patterns=True,
+            regime_gate_enabled=(
+                payload.regime_gate_enabled
+                if payload.regime_gate_enabled is not None
+                else base_c.regime_gate_enabled
+            ),
+            block_opposing_divergence=(
+                payload.block_opposing_divergence
+                if payload.block_opposing_divergence is not None
+                else base_c.block_opposing_divergence
+            ),
         )
-    split_suspects, lot_map = await asyncio.gather(
+    split_suspects, lot_map, nifty_daily_df = await asyncio.gather(
         asyncio.to_thread(get_split_suspect_symbols),
         asyncio.to_thread(
             get_fno_lot_map,
@@ -565,7 +586,10 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
         )
         if payload.segment == "FNO"
         else asyncio.sleep(0, result={}),
+        asyncio.to_thread(load_nifty_daily_regime_df, payload.exchange),
     )
+    nifty_regime_arrays = precompute_regime_arrays(nifty_daily_df)
+    nifty_regime_status = get_latest_nifty_regime_status(nifty_daily_df)
     all_rows: list[dict[str, Any]] = []
     for sym in clean_syms:
         rows = await asyncio.to_thread(
@@ -578,6 +602,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             directions=list(payload.directions),
             split_suspect_symbols=split_suspects,
             sahil_params=custom_params,
+            nifty_regime_arrays=nifty_regime_arrays,
         )
         lot_meta = lot_map.get(sym) if payload.segment == "FNO" else None
         for r in rows:
@@ -638,6 +663,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
         "count": len(ranked),
         "strategy_key": payload.strategy_key,
         "persisted_count": persisted_count,
+        "nifty_regime": nifty_regime_status,
         "signals": ranked,
     }
 

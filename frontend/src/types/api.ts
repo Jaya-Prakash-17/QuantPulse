@@ -253,6 +253,11 @@ export interface ScreenerSignalRow {
   confirm_level?: number | null;
   pattern_badge?: string;
   rsi_div_tag?: "BULL_DIV" | "BEAR_DIV" | "HID_BULL" | "HID_BEAR" | "NONE" | string;
+  rsi_div_daily?: string;
+  rsi_div_hourly?: string;
+  divergence_priority?: number;
+  regime_status?: string;
+  sl_mode?: "atr" | "swing_low" | "daily_swing_low" | string;
   runner_trail_mode?: "atr_pivot" | "daily_swing_low" | string;
   entry_price: number | null;
   stop_loss: number | null;
@@ -273,10 +278,19 @@ export interface ScreenerSignalRow {
   rank_audit?: RankAuditItem[];
 }
 
+export interface NiftyRegimeStatus {
+  status: "BULL" | "BEAR" | "NEUTRAL" | "UNAVAILABLE" | string;
+  close: number | null;
+  ema50: number | null;
+  ema200: number | null;
+  as_of_date: string | null;
+}
+
 export interface ScreenerScanResponse {
   count: number;
   strategy_key?: string;
   persisted_count?: number;
+  nifty_regime?: NiftyRegimeStatus;
   signals: ScreenerSignalRow[];
 }
 
@@ -550,6 +564,10 @@ export interface StagePaperOrderPayload {
   total_capital: number;
   risk_capital_mode?: RiskCapitalMode;
   runner_trail_mode?: "atr_pivot" | "daily_swing_low";
+  sl_mode?: "atr" | "swing_low" | "daily_swing_low";
+  rsi_div_daily?: string;
+  rsi_div_hourly?: string;
+  divergence_priority?: number;
   capa_notes?: string | null;
 }
 
@@ -599,6 +617,10 @@ export interface PaperTradeRow {
   last_simulated_bar_utc?: string | null;
   staged_at_utc?: string | null;
   runner_trail_mode?: "atr_pivot" | "daily_swing_low" | string;
+  sl_mode?: "atr" | "swing_low" | "daily_swing_low" | string;
+  rsi_div_daily?: string;
+  rsi_div_hourly?: string;
+  divergence_priority?: number;
 }
 
 export interface PaperSimulationSummary {
@@ -695,6 +717,9 @@ export interface SimulatedBacktestTrade {
   rollover_slippage?: number;
   candle_pattern?: string;
   rsi_div_tag?: string;
+  rsi_div_daily?: string;
+  rsi_div_hourly?: string;
+  divergence_priority?: number;
 }
 
 export interface SahilParamsPayload {
@@ -713,7 +738,7 @@ export interface SahilParamsPayload {
   atr_period: number;
   require_r5_candle: boolean;
   lot1_rr: number;
-  sl_mode?: "atr" | "swing_low";
+  sl_mode?: "atr" | "swing_low" | "daily_swing_low";
   swing_lookback?: number;
   sl_buffer_atr?: number;
   max_sl_pct?: number;
@@ -722,6 +747,8 @@ export interface SahilParamsPayload {
   runner_trail_mode?: "atr_pivot" | "daily_swing_low";
   skip_last_15m_entries?: boolean;
   use_ranked_patterns?: boolean;
+  regime_gate_enabled?: boolean;
+  block_opposing_divergence?: boolean;
 }
 
 export interface BatchBacktestPayload {
@@ -779,6 +806,8 @@ export interface BatchBacktestDiagnostics {
   cash_fallback_used: number;
   gap_chase_rejected: number;
   open_mtm_count: number;
+  regime_gate_blocked?: number;
+  opposing_divergence_blocked?: number;
 }
 
 export interface BatchBacktestResponse {
@@ -863,6 +892,8 @@ export interface BacktestDiagnostic {
   cash_fallback_used_count: number;
   sizing_mode: string;
   eod_fallback_used?: boolean;
+  regime_gate_blocked?: number;
+  opposing_divergence_blocked?: number;
   blocked_counts: Record<string, number>;
   summary_note: string;
 }

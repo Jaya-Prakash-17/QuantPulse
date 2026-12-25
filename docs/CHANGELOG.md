@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.47] - 2026-12-25
+### Added & Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2a.1** (off `79c3f32`) — `sl_mode="daily_swing_low"` (5-bar closed 1D Swing SL, `8.0%` cap, causal slicing, `data_hash` binding), `backend/app/strategy/regime_gate.py` (NIFTY 50 `Close > EMA(50/200)` gate loaded once per scan/batch w/ fail-open warmup & `nifty_regime` UI pill), dual-TF `1D`/`1H` RSI(14) divergence gate & `divergence_priority` (`2 > 1 > 0`) ranking + CSV/XLSX columns + Paper snapshot parity, keeping `sahil_5param` / V2.1 untouched (`284/284` pytest, `17/17` Vitest, `mypy` `74` files clean, `ruff` clean, `vite build` `542ms`, `live_db_count_after_suite: 2`).
+
 ## [2.0.46] - 2026-12-25
 ### Fixed & Optimized
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged Audit #13 remediation (`AUDIT13-01`–`AUDIT13-05`, off `c4910f8`) plus chart query latency optimizations (`_detect_bullish/bearish_from_arrays`, `shared_live_connection()`, `precomputed_rsi`, pure-Python UTC/IST formatting) keeping Phase 10 chart `p95 <= 100 ms` (`276/276` pytest, `17/17` Vitest, `mypy` `73` files clean, `ruff` clean, `vite build` `1.21s`, `live_db_count_after_suite: 2`).

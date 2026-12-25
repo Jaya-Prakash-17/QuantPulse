@@ -108,12 +108,14 @@ const DEFAULT_SAHIL_PARAMS: SahilParamsPayload = {
   runner_trail_mode: "atr_pivot",
   skip_last_15m_entries: false,
   use_ranked_patterns: false,
+  regime_gate_enabled: false,
+  block_opposing_divergence: false,
 };
 
 const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   ...DEFAULT_SAHIL_PARAMS,
-  sl_mode: "swing_low",
-  swing_lookback: 7,
+  sl_mode: "daily_swing_low",
+  swing_lookback: 5,
   sl_buffer_atr: 0.25,
   max_sl_pct: 8.0,
   lot1_rr: 2.0,
@@ -122,6 +124,8 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   runner_trail_mode: "atr_pivot",
   skip_last_15m_entries: true,
   use_ranked_patterns: true,
+  regime_gate_enabled: true,
+  block_opposing_divergence: true,
 };
 
 export function BacktestLab({
@@ -351,7 +355,14 @@ export function BacktestLab({
       reclaim_max_rsi: clamp(p.reclaim_max_rsi, 45, 20, 65),
       atr_period: Math.round(clamp(p.atr_period, 5, 2, 30)),
       lot1_rr: clamp(p.lot1_rr, strategyKey === "master_mtf_custom" ? 2.0 : 1.5, 0.5, 5.0),
-      swing_lookback: Math.round(clamp(p.swing_lookback ?? 7, 7, 3, 20)),
+      swing_lookback: Math.round(
+        clamp(
+          p.swing_lookback ?? (strategyKey === "master_mtf_custom" ? 5 : 7),
+          strategyKey === "master_mtf_custom" ? 5 : 7,
+          3,
+          20,
+        ),
+      ),
       sl_buffer_atr: clamp(p.sl_buffer_atr ?? 0.25, 0.25, 0, 2.0),
       max_sl_pct: clamp(p.max_sl_pct ?? 8.0, 8.0, 1.0, 25.0),
     };
@@ -599,16 +610,17 @@ export function BacktestLab({
               <span className="font-sans text-[10px] text-cyan-300">SL Mode</span>
               <select
                 data-testid="bt-sl-mode"
-                value={sahilParams.sl_mode ?? "swing_low"}
+                value={sahilParams.sl_mode ?? "daily_swing_low"}
                 onChange={(e) =>
                   setSahilParams((p) => ({
                     ...p,
-                    sl_mode: e.target.value as "atr" | "swing_low",
+                    sl_mode: e.target.value as "atr" | "swing_low" | "daily_swing_low",
                   }))
                 }
                 className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
               >
-                <option value="swing_low">Swing Low / High</option>
+                <option value="daily_swing_low">Daily Swing Low / High</option>
+                <option value="swing_low">1H Swing Low / High</option>
                 <option value="atr">1x ATR(5)</option>
               </select>
             </label>
@@ -735,6 +747,28 @@ export function BacktestLab({
                 }
               />
               Skip 15:15 IST Closing-Bar Entries
+            </label>
+            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                data-testid="bt-regime-gate"
+                checked={Boolean(sahilParams.regime_gate_enabled)}
+                onChange={(e) =>
+                  setSahilParams((p) => ({ ...p, regime_gate_enabled: e.target.checked }))
+                }
+              />
+              NIFTY 50 Regime Gate (Close &gt; 50 &amp; 200 EMA)
+            </label>
+            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                data-testid="bt-block-opposing-div"
+                checked={Boolean(sahilParams.block_opposing_divergence)}
+                onChange={(e) =>
+                  setSahilParams((p) => ({ ...p, block_opposing_divergence: e.target.checked }))
+                }
+              />
+              Block Opposing RSI(14) Divergence (1D / 1H)
             </label>
           </div>
         )}
@@ -1241,6 +1275,8 @@ export function BacktestLab({
                     {batchReport.diagnostics.signals_fired} signals •{" "}
                     {batchReport.diagnostics.pending_expired} expired •{" "}
                     {batchReport.diagnostics.blocked_by_capital_sizing} sized-out •{" "}
+                    {batchReport.diagnostics.regime_gate_blocked ?? 0} regime-blk •{" "}
+                    {batchReport.diagnostics.opposing_divergence_blocked ?? 0} div-blk •{" "}
                     {batchReport.diagnostics.open_mtm_count} open MTM
                   </span>
                 )}
@@ -1433,6 +1469,12 @@ export function BacktestLab({
                     {report.overview.diagnostic.summary_note}
                     {report.overview.diagnostic.cash_fallback_used_count > 0
                       ? " • Cash-Equivalent Sizing"
+                      : ""}
+                    {(report.overview.diagnostic.regime_gate_blocked ?? 0) > 0
+                      ? ` • Regime blk: ${report.overview.diagnostic.regime_gate_blocked}`
+                      : ""}
+                    {(report.overview.diagnostic.opposing_divergence_blocked ?? 0) > 0
+                      ? ` • Div blk: ${report.overview.diagnostic.opposing_divergence_blocked}`
                       : ""}
                     {report.overview.data_mode === "POSITIONAL_EOD_FALLBACK"
                       ? " • POSITIONAL_EOD_FALLBACK (1W/1D/1D)"

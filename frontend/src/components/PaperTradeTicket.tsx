@@ -33,6 +33,10 @@ interface PaperTradeTicketProps {
   isFeedStale: boolean;
   circuitState: CircuitState | null;
   runnerTrailMode?: "atr_pivot" | "daily_swing_low";
+  slMode?: "atr" | "swing_low" | "daily_swing_low";
+  rsiDivDaily?: string;
+  rsiDivHourly?: string;
+  divergencePriority?: number;
   drawerRef?: RefObject<HTMLDivElement | null>;
   onDirectionChange?: (dir: Direction) => void;
   onTradeStaged?: (receipt: PaperTradeUpdateResponse) => void;
@@ -54,6 +58,10 @@ export function PaperTradeTicket({
   isFeedStale,
   circuitState,
   runnerTrailMode = "atr_pivot",
+  slMode = "atr",
+  rsiDivDaily = "NONE",
+  rsiDivHourly = "NONE",
+  divergencePriority = 0,
   drawerRef,
   onDirectionChange,
   onTradeStaged,
@@ -256,6 +264,10 @@ export function PaperTradeTicket({
         total_capital: parsedCapital,
         risk_capital_mode: riskCapitalMode,
         runner_trail_mode: runnerTrailMode,
+        sl_mode: slMode,
+        rsi_div_daily: rsiDivDaily,
+        rsi_div_hourly: rsiDivHourly,
+        divergence_priority: divergencePriority,
       });
       setReceipt(res);
       onTradeStaged?.(res);

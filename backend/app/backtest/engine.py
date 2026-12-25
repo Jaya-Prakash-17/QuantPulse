@@ -54,6 +54,11 @@ from backend.app.strategy.price_action import (
     evaluate_price_action,
     tier_passes_filter,
 )
+from backend.app.strategy.regime_gate import (
+    RegimeArrays,
+    evaluate_regime_at,
+    precompute_regime_arrays,
+)
 from backend.app.strategy.runner_trail import (
     RunnerTrailMode,
     compute_runner_trail_stop,
@@ -68,6 +73,7 @@ from backend.app.strategy.sahil_5param import (
     StrategySignalResult,
     StyleProfile,
     compute_custom_trade_levels,
+    compute_divergence_alignment,
     is_last_15m_ist,
 )
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
@@ -149,6 +155,9 @@ class SimulatedBacktestTrade:
     r5_confluence_grade: str = "C"
     candle_pattern: str = ""
     rsi_div_tag: str = "NONE"
+    rsi_div_daily: str = "NONE"
+    rsi_div_hourly: str = "NONE"
+    divergence_priority: int = 0
     is_open_mtm: bool = False
     rollover_count: int = 0
     rollover_charges: float = 0.0
@@ -187,6 +196,9 @@ class _PendingOrder:
     r5_confluence_grade: str = "C"
     candle_pattern: str = ""
     rsi_div_tag: str = "NONE"
+    rsi_div_daily: str = "NONE"
+    rsi_div_hourly: str = "NONE"
+    divergence_priority: int = 0
     pattern_invalidation_level: float | None = None
 
 
@@ -216,6 +228,9 @@ class _OpenPosition:
     r5_confluence_grade: str = "C"
     candle_pattern: str = ""
     rsi_div_tag: str = "NONE"
+    rsi_div_daily: str = "NONE"
+    rsi_div_hourly: str = "NONE"
+    divergence_priority: int = 0
     rollover_count: int = 0
     rollover_charges: float = 0.0
     rollover_slippage: float = 0.0
@@ -291,6 +306,7 @@ class BacktestEngine:
         immediate_breakeven_on_lot1: bool = True,
         run_mc: bool = True,
         risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
+        nifty_daily_df: pd.DataFrame | None = None,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         if sahil_params is not None:
@@ -345,6 +361,13 @@ class BacktestEngine:
             date_end_idx = -1
 
         data_hash = compute_candles_sha256(exec_closed)
+        if strategy_key == "master_mtf_custom":
+            cfg_tag = (
+                f"|sl_mode={cfg.sl_mode}"
+                f"|regime={cfg.regime_gate_enabled}"
+                f"|div_block={cfg.block_opposing_divergence}"
+            )
+            data_hash = hashlib.sha256(f"{data_hash}{cfg_tag}".encode()).hexdigest()
         trend_closed, trend_close_ns = _prepare_closed_htf(trend_df)
         mom_closed, mom_close_ns = _prepare_closed_htf(momentum_df)
         daily_closed, daily_close_ns = (
@@ -406,6 +429,7 @@ class BacktestEngine:
                 exec_close_ns=exec_close_ns,
                 atr_period=atr_period,
                 cfg=cfg,
+                nifty_daily_df=nifty_daily_df,
             )
             if precomputed_signals is None and not exec_closed.empty
             else None
@@ -475,6 +499,8 @@ class BacktestEngine:
             "missing_htf_data": 0,
             "sl_too_wide": 0,
             "last_15m_skipped": 0,
+            "regime_gate_blocked": 0,
+            "opposing_divergence_blocked": 0,
         }
 
         cost_sched_version = str(
@@ -841,6 +867,9 @@ class BacktestEngine:
                                 r5_confluence_grade=pending.r5_confluence_grade,
                                 candle_pattern=pending.candle_pattern,
                                 rsi_div_tag=pending.rsi_div_tag,
+                                rsi_div_daily=pending.rsi_div_daily,
+                                rsi_div_hourly=pending.rsi_div_hourly,
+                                divergence_priority=pending.divergence_priority,
                             )
                             # Conservative intra-bar check on entry bar (BT-001)
                             closed_same = self._step_open_position(
@@ -960,6 +989,9 @@ class BacktestEngine:
                         r5_confluence_grade=sig.r5_confluence_grade,
                         candle_pattern=sig.price_action_tag,
                         rsi_div_tag=sig.rsi_div_tag,
+                        rsi_div_daily=sig.rsi_div_daily,
+                        rsi_div_hourly=sig.rsi_div_hourly,
+                        divergence_priority=sig.divergence_priority,
                         pattern_invalidation_level=pat_inv_lvl,
                     )
 
@@ -1090,6 +1122,8 @@ class BacktestEngine:
             "circuit_breaker_events": cb_events,
             "sizing_mode": sizing_mode,
             "eod_fallback_used": eod_fallback_used,
+            "regime_gate_blocked": blocked_counts["regime_gate_blocked"],
+            "opposing_divergence_blocked": blocked_counts["opposing_divergence_blocked"],
             "blocked_counts": blocked_counts,
             "summary_note": summary_note,
         }
@@ -1155,6 +1189,9 @@ class BacktestEngine:
             "rollover_flat_inr_per_lot": rollover_flat_inr_per_lot,
             "skip_rollover_within_days": skip_rollover_within_days,
             "immediate_breakeven_on_lot1": immediate_breakeven_on_lot1,
+            "sl_mode": cfg.sl_mode,
+            "regime_gate_enabled": cfg.regime_gate_enabled,
+            "block_opposing_divergence": cfg.block_opposing_divergence,
             "runner_min_base_bars": runner_min_base_bars,
             "runner_pivot_lookback": runner_pivot_lookback,
             "data_hash": data_hash,
@@ -1498,6 +1535,9 @@ class BacktestEngine:
             trade_r=trade_r,
             candle_pattern=pos.candle_pattern,
             rsi_div_tag=pos.rsi_div_tag,
+            rsi_div_daily=pos.rsi_div_daily,
+            rsi_div_hourly=pos.rsi_div_hourly,
+            divergence_priority=pos.divergence_priority,
         )
 
     @staticmethod
@@ -1559,6 +1599,7 @@ class BacktestEngine:
         exec_close_ns: NDArray[np.int64] | None = None,
         atr_period: int = 5,
         cfg: SahilParams | None = None,
+        nifty_daily_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         params = cfg or SahilParams()
         e_len = len(exec_closed)
@@ -1690,10 +1731,31 @@ class BacktestEngine:
         e_low_arr = exec_closed["low"].to_numpy(dtype=float)
         e_full_hi = np.maximum.accumulate(e_high_arr) if e_len > 0 else np.empty(0, dtype=float)
         e_full_lo = np.minimum.accumulate(e_low_arr) if e_len > 0 else np.empty(0, dtype=float)
+        is_custom_cache = strategy_key == "master_mtf_custom"
         e_div_tags = (
             divergence_tags_by_bar(exec_closed, rsi_period=14)
-            if e_len > 0
+            if e_len > 0 and (is_custom_cache or params.block_opposing_divergence)
             else []
+        )
+        d_div_raw: list[str] = []
+        d_close_idx_arr: NDArray[np.int64] = np.full(e_len, -1, dtype=np.int64)
+        if (
+            daily_closed is not None
+            and daily_close_ns is not None
+            and not daily_closed.empty
+            and len(daily_close_ns) > 0
+            and len(exec_ns) == e_len
+        ):
+            d_close_idx_arr = np.asarray(
+                np.searchsorted(daily_close_ns, exec_ns, side="right") - 1,
+                dtype=np.int64,
+            )
+            if is_custom_cache or params.block_opposing_divergence:
+                d_div_raw = [str(t) for t in divergence_tags_by_bar(daily_closed, rsi_period=14)]
+        nifty_regime_arrays: RegimeArrays | None = (
+            precompute_regime_arrays(nifty_daily_df)
+            if params.regime_gate_enabled
+            else None
         )
         e_open_times = (
             exec_closed["bar_open_time"].tolist()
@@ -1740,6 +1802,17 @@ class BacktestEngine:
             "e_full_hi": e_full_hi,
             "e_full_lo": e_full_lo,
             "e_div_tags": e_div_tags,
+            "d_div_raw": d_div_raw,
+            "d_close_idx": d_close_idx_arr,
+            "daily_closed_ref": (
+                daily_closed
+                if daily_closed is not None
+                and daily_close_ns is not None
+                and len(daily_close_ns) > 0
+                else None
+            ),
+            "exec_close_ns": exec_ns,
+            "nifty_regime_arrays": nifty_regime_arrays,
             "e_open_times": e_open_times,
         }
 
@@ -1777,6 +1850,9 @@ class BacktestEngine:
             confirm_status: str = "NONE",
             confirm_level: float | None = None,
             rsi_div_tag: str = "NONE",
+            rsi_div_daily: str = "NONE",
+            rsi_div_hourly: str = "NONE",
+            divergence_priority: int = 0,
             pattern_high: float | None = None,
             pattern_low: float | None = None,
         ) -> StrategySignalResult:
@@ -1808,6 +1884,9 @@ class BacktestEngine:
                 confirm_status=confirm_status,
                 confirm_level=confirm_level,
                 rsi_div_tag=rsi_div_tag,
+                rsi_div_daily=rsi_div_daily,
+                rsi_div_hourly=rsi_div_hourly,
+                divergence_priority=divergence_priority,
                 pattern_high=pattern_high,
                 pattern_low=pattern_low,
             )
@@ -1973,6 +2052,20 @@ class BacktestEngine:
             return None, "scope_guard"
         if style == StyleProfile.DAY_TRADING:
             return None, "scope_guard"
+        regime_arrays: RegimeArrays | None = cache.get("nifty_regime_arrays")
+        exec_ns_arr = cache.get("exec_close_ns")
+        exec_ts_ns = (
+            int(exec_ns_arr[bar_idx])
+            if exec_ns_arr is not None and bar_idx < len(exec_ns_arr)
+            else int(bar_close_t.as_unit("ns").value)
+        )
+        eff_directions = directions
+        if params.regime_gate_enabled:
+            eff_directions = tuple(
+                d for d in directions if evaluate_regime_at(exec_ts_ns, regime_arrays, d)[0]
+            )
+            if not eff_directions:
+                return None, "regime_gate_blocked"
         if t_idx < 27 or m_idx < 9:
             return None, "trend_adx_lt_20"
 
@@ -2000,10 +2093,29 @@ class BacktestEngine:
         short_rec_hi = 100.0 - params.reclaim_min_rsi
         short_rec_lo = 100.0 - params.reclaim_max_rsi
         div_tags = cache.get("e_div_tags") or []
-        div_tag_i = str(div_tags[bar_idx]) if bar_idx < len(div_tags) else "NONE"
+        hourly_div_i = str(div_tags[bar_idx]) if bar_idx < len(div_tags) else "NONE"
+        d_close_idx_arr = cache.get("d_close_idx")
+        d_idx_i = (
+            int(d_close_idx_arr[bar_idx])
+            if d_close_idx_arr is not None and bar_idx < len(d_close_idx_arr)
+            else -1
+        )
+        d_div_raw = cache.get("d_div_raw") or []
+        daily_div_i = (
+            str(d_div_raw[d_idx_i])
+            if 0 <= d_idx_i < len(d_div_raw)
+            else "NONE"
+        )
+        daily_closed_ref = cache.get("daily_closed_ref")
+        daily_slice: pd.DataFrame | None = (
+            daily_closed_ref.iloc[: d_idx_i + 1]
+            if daily_closed_ref is not None and d_idx_i >= 0
+            else None
+        )
+        div_tag_i = hourly_div_i if hourly_div_i != "NONE" else daily_div_i
 
         first_block: str | None = None
-        for d in directions:
+        for d in eff_directions:
             # Strict R1: ADX > adx_min & <= adx_max, +DI > di_dom_min & -DI < di_opp_max (no EMA)
             if d == "LONG":
                 trend_ok = pdi_v > params.di_dom_min and mdi_v < params.di_opp_max
@@ -2086,6 +2198,18 @@ class BacktestEngine:
             if not obv_ok:
                 first_block = first_block or "obv_divergence"
                 continue
+            is_opp_div, div_prio = (
+                compute_divergence_alignment(
+                    direction=d,
+                    daily_div=daily_div_i,
+                    hourly_div=hourly_div_i,
+                )
+                if is_custom or params.block_opposing_divergence
+                else (False, 0)
+            )
+            if params.block_opposing_divergence and is_opp_div:
+                first_block = first_block or "opposing_divergence_blocked"
+                continue
             if (
                 is_custom
                 and pa.confirm_status == "WAIT_CLOSE_CONFIRM"
@@ -2117,6 +2241,7 @@ class BacktestEngine:
                     max_sl_pct=params.max_sl_pct,
                     confirm_status=pa.confirm_status,
                     confirm_level=pa.confirm_level,
+                    daily_closed=daily_slice,
                 )
                 if c_err is not None or c_entry is None or c_sl is None or c_tgt is None:
                     first_block = first_block or (
@@ -2137,6 +2262,9 @@ class BacktestEngine:
                         confirm_status=pa.confirm_status,
                         confirm_level=pa.confirm_level,
                         rsi_div_tag=div_tag_i,
+                        rsi_div_daily=daily_div_i,
+                        rsi_div_hourly=hourly_div_i,
+                        divergence_priority=div_prio,
                         pattern_high=pa.pattern_high,
                         pattern_low=pa.pattern_low,
                     ),

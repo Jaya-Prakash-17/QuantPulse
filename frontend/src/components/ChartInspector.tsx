@@ -681,6 +681,16 @@ export function ChartInspector({
                   ? "daily_swing_low"
                   : "atr_pivot"
               }
+              slMode={
+                selectedSignal?.sl_mode === "daily_swing_low" ||
+                selectedSignal?.sl_mode === "swing_low" ||
+                selectedSignal?.sl_mode === "atr"
+                  ? selectedSignal.sl_mode
+                  : "atr"
+              }
+              rsiDivDaily={selectedSignal?.rsi_div_daily ?? "NONE"}
+              rsiDivHourly={selectedSignal?.rsi_div_hourly ?? "NONE"}
+              divergencePriority={selectedSignal?.divergence_priority ?? 0}
               onDirectionChange={setDirectionOverride}
               onTradeStaged={() => void refreshActivePaperTrades()}
             />

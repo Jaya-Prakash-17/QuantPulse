@@ -82,15 +82,16 @@ _STRATEGY_RULE_BOOK: dict[str, dict[str, Any]] = {
                 "HIGH_BREAK_STOP (Signal High + 1 tick, 3-bar TTL) or CLOSE_ABOVE_HIGH."
             ),
             (
-                "R4 Volume & Divergence: Closed-bar OBV divergence rejection + TradingView "
-                "strictly causal RSI(14) divergence badge (Reg/Hidden Bull & Bear)."
+                "R4 Volume, Regime & Dual-TF Divergence: Closed-bar OBV divergence rejection, "
+                "NIFTY 50 Daily Close > EMA(50/200) regime gate (mirrored for Short), and "
+                "causal 1D/1H RSI(14) opposing divergence blocking + priority ranking."
             ),
         ],
         "stop_loss_rules": [
             (
-                "Swing Low/High SL: 7-bar Swing Low - 0.25xATR(5) (Long) / Swing High + "
-                "0.25xATR(5) (Short), floor >= 1.0xATR(5), cap <= 8.0% "
-                "(SL_TOO_WIDE_EXCEEDS_MAX_PCT)."
+                "Daily Swing Low/High SL (default): 5-bar closed Daily Swing Low - 0.25xATR(5) "
+                "(Long) / Swing High + 0.25xATR(5) (Short), floor >= 1.0xATR(5), cap <= 8.0% "
+                "(SL_TOO_WIDE_EXCEEDS_MAX_PCT). Switchable to 1H Swing or 1xATR."
             ),
         ],
         "target_rules": [

@@ -1288,6 +1288,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
           JSON.stringify({
             count: 1,
             strategy_key: "master_mtf_custom",
+            nifty_regime: {
+              status: "BULL",
+              close: 25400.5,
+              ema50: 24900.1,
+              ema200: 23850.0,
+              as_of_date: "2026-12-22",
+            },
             signals: [
               {
                 symbol: "INFY",
@@ -1312,6 +1319,10 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
                 confirm_level: 1542.1,
                 pattern_badge: "T1 · HAMMER [BUY STOP > ₹1,542.10]",
                 rsi_div_tag: "BULL_DIV",
+                rsi_div_daily: "BULL_DIV",
+                rsi_div_hourly: "HID_BULL",
+                divergence_priority: 2,
+                sl_mode: "daily_swing_low",
                 runner_trail_mode: "daily_swing_low",
                 entry_price: 1542.1,
                 stop_loss: 1510.0,
@@ -1340,10 +1351,15 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     await waitFor(() => {
       expect(screen.getByTestId("candle-pattern-badge-INFY").textContent).toContain("BUY STOP >");
       expect(screen.getByTestId("rsi-div-badge-BULL_DIV")).toBeTruthy();
+      expect(screen.getByTestId("div-priority-badge-INFY").textContent).toBe("DIV 1D+1H");
+      expect(screen.getByTestId("nifty-regime-pill").textContent).toContain("NIFTY: BULL");
     });
     expect(lastScanBody?.["runner_trail_mode"]).toBe("daily_swing_low");
+    expect(lastScanBody?.["sl_mode"]).toBe("daily_swing_low");
+    expect(lastScanBody?.["regime_gate_enabled"]).toBe(true);
+    expect(lastScanBody?.["block_opposing_divergence"]).toBe(true);
 
-    // Stage paper trade forwards runner_trail_mode from Screener row / toolbar
+    // Stage paper trade forwards runner_trail_mode, sl_mode & dual-TF div from Screener row
     await waitFor(() => {
       expect((screen.getByTestId("stage-paper-trade-btn") as HTMLButtonElement).disabled).toBe(
         false,
@@ -1352,6 +1368,10 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     fireEvent.click(screen.getByTestId("stage-paper-trade-btn"));
     await waitFor(() => expect(lastStageBody).not.toBeNull());
     expect(lastStageBody?.["runner_trail_mode"]).toBe("daily_swing_low");
+    expect(lastStageBody?.["sl_mode"]).toBe("daily_swing_low");
+    expect(lastStageBody?.["rsi_div_daily"]).toBe("BULL_DIV");
+    expect(lastStageBody?.["rsi_div_hourly"]).toBe("HID_BULL");
+    expect(lastStageBody?.["divergence_priority"]).toBe(2);
 
     // Chart Inspector overlay toggles
     fireEvent.click(screen.getByLabelText("Charts"));
@@ -1360,7 +1380,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect(screen.getByTestId("chart-toggle-rsi-div-btn")).toBeTruthy();
     });
 
-    // Backtest Lab auto-populates master_mtf_custom preset (2.0R, swing_low)
+    // Backtest Lab auto-populates master_mtf_custom V2.2a.1 preset
     fireEvent.click(screen.getByLabelText("Backtest"));
     const btSelect = await screen.findByTestId("backtest-strategy-select");
     fireEvent.change(btSelect, { target: { value: "master_mtf_custom" } });
@@ -1368,6 +1388,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     await waitFor(() => {
       expect(screen.getByTestId("bt-custom-controls")).toBeTruthy();
       expect((screen.getByTestId("bt-lot1-rr") as HTMLInputElement).value).toBe("2");
+      expect((screen.getByTestId("bt-sl-mode") as HTMLSelectElement).value).toBe(
+        "daily_swing_low",
+      );
+      expect((screen.getByTestId("bt-regime-gate") as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByTestId("bt-block-opposing-div") as HTMLInputElement).checked).toBe(
+        true,
+      );
     });
 
     fireEvent.click(screen.getByTestId("run-backtest-btn"));
@@ -1375,7 +1402,10 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     const sent = backtestRunBodies[backtestRunBodies.length - 1] as Record<string, unknown>;
     expect(sent.strategy_key).toBe("master_mtf_custom");
     const sp = sent.sahil_params as Record<string, unknown>;
-    expect(sp.sl_mode).toBe("swing_low");
+    expect(sp.sl_mode).toBe("daily_swing_low");
+    expect(sp.swing_lookback).toBe(5);
+    expect(sp.regime_gate_enabled).toBe(true);
+    expect(sp.block_opposing_divergence).toBe(true);
     expect(sp.lot1_rr).toBe(2);
     expect(sp.candle_tier_filter).toBe("TIER_1_2");
   });

@@ -46,6 +46,10 @@ class StagePaperOrderBody(BaseModel):
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
+    sl_mode: Literal["atr", "swing_low", "daily_swing_low"] = "atr"
+    rsi_div_daily: str = Field(default="NONE", max_length=24)
+    rsi_div_hourly: str = Field(default="NONE", max_length=24)
+    divergence_priority: int = Field(default=0, ge=0, le=2)
     capa_notes: str | None = Field(default=None, max_length=2000)
     expires_at_utc: datetime | None = None
     ttl_minutes: int | None = Field(default=None, ge=1)
@@ -131,6 +135,10 @@ def _serialize_paper_trade(t: PaperTrade) -> dict[str, Any]:
         "last_simulated_bar_utc": snap.get("last_simulated_bar_utc"),
         "staged_at_utc": snap.get("staged_at_utc"),
         "runner_trail_mode": snap.get("runner_trail_mode", "atr_pivot"),
+        "sl_mode": snap.get("sl_mode", "atr"),
+        "rsi_div_daily": snap.get("rsi_div_daily", "NONE"),
+        "rsi_div_hourly": snap.get("rsi_div_hourly", "NONE"),
+        "divergence_priority": int(snap.get("divergence_priority") or 0),
     }
 
 
@@ -160,6 +168,10 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
                 capa_notes=payload.capa_notes,
                 risk_capital_mode=payload.risk_capital_mode.value,
                 runner_trail_mode=payload.runner_trail_mode,
+                sl_mode=payload.sl_mode,
+                rsi_div_daily=payload.rsi_div_daily,
+                rsi_div_hourly=payload.rsi_div_hourly,
+                divergence_priority=payload.divergence_priority,
                 expires_at_utc=payload.expires_at_utc,
                 ttl_minutes=payload.ttl_minutes,
             ),

@@ -38,6 +38,28 @@ from backend.app.strategy.price_action import (
     evaluate_price_action,
     tier_passes_filter,
 )
+from backend.app.strategy.regime_gate import (
+    RegimeArrays,
+    evaluate_regime_at,
+    precompute_regime_arrays,
+)
+
+BULL_DIV_TAGS: frozenset[str] = frozenset({"BULL_DIV", "HID_BULL"})
+BEAR_DIV_TAGS: frozenset[str] = frozenset({"BEAR_DIV", "HID_BEAR"})
+
+
+def compute_divergence_alignment(
+    *,
+    direction: str,
+    daily_div: str,
+    hourly_div: str,
+) -> tuple[bool, int]:
+    """Return ``(is_opposing, priority_0_to_2)`` across Daily and Hourly RSI(14) divs."""
+    opposing_set = BEAR_DIV_TAGS if direction == "LONG" else BULL_DIV_TAGS
+    aligned_set = BULL_DIV_TAGS if direction == "LONG" else BEAR_DIV_TAGS
+    is_opposing = (daily_div in opposing_set) or (hourly_div in opposing_set)
+    priority = int(daily_div in aligned_set) + int(hourly_div in aligned_set)
+    return is_opposing, priority
 
 
 class StyleProfile(str, Enum):
@@ -81,8 +103,8 @@ class SahilParams:
     atr_period: int = 5
     require_r5_candle: bool = False
     lot1_rr: float = 1.5
-    # V2.2a MASTER MTF (Custom) parameters — defaults preserve exact V2.1 sahil_5param
-    sl_mode: Literal["atr", "swing_low"] = "atr"
+    # V2.2a / V2.2a.1 MASTER MTF (Custom) parameters — defaults preserve exact V2.1 sahil_5param
+    sl_mode: Literal["atr", "swing_low", "daily_swing_low"] = "atr"
     swing_lookback: int = 7
     sl_buffer_atr: float = 0.25
     max_sl_pct: float = 8.0
@@ -91,11 +113,13 @@ class SahilParams:
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     skip_last_15m_entries: bool = False
     use_ranked_patterns: bool = False
+    regime_gate_enabled: bool = False
+    block_opposing_divergence: bool = False
 
 
 MASTER_CUSTOM_DEFAULT_PARAMS = SahilParams(
-    sl_mode="swing_low",
-    swing_lookback=7,
+    sl_mode="daily_swing_low",
+    swing_lookback=5,
     sl_buffer_atr=0.25,
     max_sl_pct=8.0,
     lot1_rr=2.0,
@@ -104,6 +128,8 @@ MASTER_CUSTOM_DEFAULT_PARAMS = SahilParams(
     runner_trail_mode="atr_pivot",
     skip_last_15m_entries=True,
     use_ranked_patterns=True,
+    regime_gate_enabled=True,
+    block_opposing_divergence=True,
 )
 
 
@@ -131,6 +157,7 @@ def compute_custom_trade_levels(
     max_sl_pct: float = 8.0,
     confirm_status: str = "NONE",
     confirm_level: float | None = None,
+    daily_closed: pd.DataFrame | None = None,
 ) -> tuple[float | None, float | None, float | None, str | None]:
     """Compute entry/SL/Lot-1 target for ``master_mtf_custom`` with SL floor & max-% cap."""
     if exec_closed.empty or atr_val is None or atr_val <= 0:
@@ -140,7 +167,7 @@ def compute_custom_trade_levels(
     sig_low = float(exec_closed["low"].iloc[-1])
     sig_close = float(exec_closed["close"].iloc[-1])
 
-    if sl_mode != "swing_low":
+    if sl_mode not in ("swing_low", "daily_swing_low"):
         if direction == "LONG":
             entry = round_to_tick(sig_high + atr_val, tick_size)
             sl = round_to_tick(sig_low - atr_val, tick_size)
@@ -165,7 +192,10 @@ def compute_custom_trade_levels(
         entry = round_to_tick(sig_low - tick_size, tick_size)
 
     lookback = max(3, min(20, int(swing_lookback)))
-    win = exec_closed.tail(lookback)
+    if sl_mode == "daily_swing_low" and daily_closed is not None and len(daily_closed) >= 2:
+        win = daily_closed.tail(lookback)
+    else:
+        win = exec_closed.tail(lookback)
     buf = max(0.0, float(sl_buffer_atr)) * atr_val
     if direction == "LONG":
         raw_sl = float(win["low"].min()) - buf
@@ -291,6 +321,10 @@ class StrategySignalResult:
     runner_trail_mode: str = "atr_pivot"
     pattern_high: float | None = None
     pattern_low: float | None = None
+    rsi_div_daily: str = "NONE"
+    rsi_div_hourly: str = "NONE"
+    divergence_priority: int = 0
+    regime_status: str = "BYPASSED"
 
 
 class BaseStrategy(Protocol):
@@ -506,6 +540,8 @@ class Sahil5ParamStrategy:
         daily_df: pd.DataFrame | None = None,
         manual_macro_tag: str | None = None,
         params: SahilParams | None = None,
+        nifty_daily_df: pd.DataFrame | None = None,
+        nifty_regime_arrays: RegimeArrays | None = None,
     ) -> StrategySignalResult:
         cfg = params or self._params
         if direction not in ("LONG", "SHORT"):
@@ -605,8 +641,19 @@ class Sahil5ParamStrategy:
             if not atr_series.empty and np.isfinite(atr_series.iloc[-1])
             else None
         )
+        # Strictly causal closed Daily bars for daily_swing_low SL & Daily RSI(14) divergence
+        daily_closed_eval: pd.DataFrame | None
+        if daily_df is not None and not daily_df.empty:
+            daily_closed_eval = filter_closed_htf_bars(daily_df, as_of_close_time=bar_close_ts)
+        elif style == StyleProfile.SWING_CORE:
+            daily_closed_eval = trend_closed
+        elif style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST):
+            daily_closed_eval = exec_closed
+        else:
+            daily_closed_eval = None
+
         sl_cap_reason: str | None = None
-        if use_ranked or cfg.sl_mode == "swing_low":
+        if use_ranked or cfg.sl_mode in ("swing_low", "daily_swing_low"):
             entry_px, stop_px, target_px, sl_cap_reason = compute_custom_trade_levels(
                 exec_closed=exec_closed,
                 atr_val=atr_val,
@@ -619,6 +666,7 @@ class Sahil5ParamStrategy:
                 max_sl_pct=cfg.max_sl_pct,
                 confirm_status=pa.confirm_status,
                 confirm_level=pa.confirm_level,
+                daily_closed=daily_closed_eval,
             )
         else:
             entry_px, stop_px, target_px = self._compute_trade_levels(
@@ -631,7 +679,39 @@ class Sahil5ParamStrategy:
 
         # Rank #4: OBV Divergence Filter (closed bars only, DATA-006)
         obv_ok, obv_status = check_obv_divergence(exec_closed, direction=direction)
-        div_tag = detect_rsi_divergences(exec_closed).latest_tag if use_ranked else "NONE"
+        if use_ranked or cfg.block_opposing_divergence:
+            hourly_div_tag = str(detect_rsi_divergences(exec_closed).latest_tag)
+            daily_div_tag = (
+                str(detect_rsi_divergences(daily_closed_eval).latest_tag)
+                if daily_closed_eval is not None and not daily_closed_eval.empty
+                else "NONE"
+            )
+            is_opp_div, div_priority = compute_divergence_alignment(
+                direction=direction,
+                daily_div=daily_div_tag,
+                hourly_div=hourly_div_tag,
+            )
+            div_tag = hourly_div_tag if hourly_div_tag != "NONE" else daily_div_tag
+        else:
+            hourly_div_tag = "NONE"
+            daily_div_tag = "NONE"
+            is_opp_div = False
+            div_priority = 0
+            div_tag = "NONE"
+
+        if cfg.regime_gate_enabled:
+            eff_regime_arrays = (
+                nifty_regime_arrays
+                if nifty_regime_arrays is not None
+                else precompute_regime_arrays(nifty_daily_df)
+            )
+            bar_close_ns = int(bar_close_ts.as_unit("ns").value)
+            regime_ok, regime_reason = evaluate_regime_at(
+                bar_close_ns, eff_regime_arrays, direction
+            )
+        else:
+            regime_ok, regime_reason = True, "BYPASSED"
+
         latest_open_time = (
             exec_closed["bar_open_time"].iloc[-1]
             if not exec_closed.empty and "bar_open_time" in exec_closed.columns
@@ -677,6 +757,10 @@ class Sahil5ParamStrategy:
                 runner_trail_mode=cfg.runner_trail_mode,
                 pattern_high=pa.pattern_high,
                 pattern_low=pa.pattern_low,
+                rsi_div_daily=daily_div_tag,
+                rsi_div_hourly=hourly_div_tag,
+                divergence_priority=div_priority,
+                regime_status=regime_reason,
             )
 
         # Never trigger confirmed entries on PROVISIONAL forming bars (STRAT-002)
@@ -689,6 +773,8 @@ class Sahil5ParamStrategy:
             return _result("WATCHING", "OPTIONS_REGIME_ALERT_ONLY_IN_V1", False)
         if cfg.skip_last_15m_entries and is_last_15m_ist(latest_open_time):
             return _result("REJECTED", "SKIPPED_LAST_15M_ENTRY", False)
+        if not regime_ok:
+            return _result("REJECTED", regime_reason, False)
         if not trend_ok:
             status = "WATCHING" if trend_reason == "ADX_WATCHLIST_20_25" else "REJECTED"
             return _result(status, trend_reason, False)
@@ -700,6 +786,8 @@ class Sahil5ParamStrategy:
             return _result("REJECTED", "INSUFFICIENT_ATR_WARMUP", False)
         if not obv_ok:
             return _result("REJECTED", obv_status, False)
+        if cfg.block_opposing_divergence and is_opp_div:
+            return _result("REJECTED", "OPPOSING_RSI_DIVERGENCE", False)
         if (
             use_ranked
             and pa.confirm_status == "WAIT_CLOSE_CONFIRM"

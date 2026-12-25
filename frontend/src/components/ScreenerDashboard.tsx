@@ -38,6 +38,7 @@ import type {
   Direction,
   Exchange,
   LiveTickItem,
+  NiftyRegimeStatus,
   PaperTradeRow,
   RankAuditItem,
   ScreenerSignalRow,
@@ -104,6 +105,78 @@ function renderRsiDivBadge(tag?: string) {
       className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${info.cls}`}
     >
       {info.label}
+    </span>
+  );
+}
+
+function renderDivPriorityBadge(item: ScreenerSignalRow) {
+  const prio = item.divergence_priority ?? 0;
+  const dTag = item.rsi_div_daily ?? "NONE";
+  const hTag = item.rsi_div_hourly ?? "NONE";
+  if (prio < 1) return null;
+  const alignedSet =
+    item.direction === "SHORT"
+      ? new Set(["BEAR_DIV", "HID_BEAR"])
+      : new Set(["BULL_DIV", "HID_BULL"]);
+  const hasD = alignedSet.has(dTag);
+  const hasH = alignedSet.has(hTag);
+  const label = hasD && hasH ? "DIV 1D+1H" : hasD ? "DIV 1D" : "DIV 1H";
+  const cls =
+    prio >= 2
+      ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
+      : "border-cyan-400/60 bg-cyan-500/15 text-cyan-200";
+  return (
+    <span
+      data-testid={`div-priority-badge-${item.symbol}`}
+      title={`Dual-TF RSI(14) Divergence — 1D: ${dTag} | 1H: ${hTag} (Priority ${prio})`}
+      className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${cls}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+function renderNiftyRegimePill(regime: NiftyRegimeStatus | null) {
+  if (!regime || regime.status === "UNAVAILABLE") {
+    return (
+      <span
+        data-testid="nifty-regime-pill"
+        className="rounded border border-slate-600/50 bg-slate-800/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300"
+      >
+        NIFTY: UNAVAILABLE
+      </span>
+    );
+  }
+  const tip = `NIFTY 50 Close ${regime.close ?? "—"} | EMA50 ${regime.ema50 ?? "—"} | EMA200 ${regime.ema200 ?? "—"} (${regime.as_of_date ?? "—"})`;
+  if (regime.status === "BULL") {
+    return (
+      <span
+        data-testid="nifty-regime-pill"
+        title={tip}
+        className="rounded border border-emerald-500/50 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
+      >
+        NIFTY: BULL &gt;50/200
+      </span>
+    );
+  }
+  if (regime.status === "BEAR") {
+    return (
+      <span
+        data-testid="nifty-regime-pill"
+        title={tip}
+        className="rounded border border-rose-500/50 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-300"
+      >
+        NIFTY: BEAR &lt;50/200
+      </span>
+    );
+  }
+  return (
+    <span
+      data-testid="nifty-regime-pill"
+      title={tip}
+      className="rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
+    >
+      NIFTY: NEUTRAL
     </span>
   );
 }
@@ -239,11 +312,15 @@ export function ScreenerDashboard({
   const [showCreateWatchlist, setShowCreateWatchlist] = useState<boolean>(false);
   const [newWatchlistName, setNewWatchlistName] = useState<string>("");
   const [sorting, setSorting] = useState<SortingState>([]);
+  const [customSlMode, setCustomSlMode] = useState<"atr" | "swing_low" | "daily_swing_low">("daily_swing_low");
   const [customTierFilter, setCustomTierFilter] = useState<"OFF" | "TIER_1" | "TIER_1_2" | "ALL">("TIER_1_2");
   const [customConfirmMode, setCustomConfirmMode] = useState<"high_break_stop" | "close_above_high">("high_break_stop");
-  const [customSwingLb, setCustomSwingLb] = useState<number>(7);
+  const [customSwingLb, setCustomSwingLb] = useState<number>(5);
   const [customLot1Rr, setCustomLot1Rr] = useState<number>(2.0);
   const [customRunnerTrailMode, setCustomRunnerTrailMode] = useState<"atr_pivot" | "daily_swing_low">("atr_pivot");
+  const [customRegimeGateEnabled, setCustomRegimeGateEnabled] = useState<boolean>(true);
+  const [customBlockOpposingDiv, setCustomBlockOpposingDiv] = useState<boolean>(true);
+  const [niftyRegime, setNiftyRegime] = useState<NiftyRegimeStatus | null>(null);
 
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
   const [miniLoading, setMiniLoading] = useState<boolean>(false);
@@ -464,15 +541,21 @@ export function ScreenerDashboard({
         persist: true,
         ...(strategyKey === "master_mtf_custom"
           ? {
+              sl_mode: customSlMode,
               candle_tier_filter: customTierFilter,
               candle_confirm_mode: customConfirmMode,
               swing_lookback: customSwingLb,
               lot1_rr: customLot1Rr,
               runner_trail_mode: customRunnerTrailMode,
+              regime_gate_enabled: customRegimeGateEnabled,
+              block_opposing_divergence: customBlockOpposingDiv,
             }
           : {}),
       });
       setScreenerSignals(result.signals, new Date().toISOString());
+      if (result.nifty_regime) {
+        setNiftyRegime(result.nifty_regime);
+      }
       setExpandedAuditKey(null);
       setSyncMessage(
         `Scanned ${scanSymbols.length} ${scanSegment} symbol(s) with ${STRATEGY_LABELS[strategyKey] ?? strategyKey} -> ${result.count} rows.`,
@@ -490,9 +573,12 @@ export function ScreenerDashboard({
     activeScanSymbols,
     activeWatchlist,
     api,
+    customBlockOpposingDiv,
     customConfirmMode,
     customLot1Rr,
+    customRegimeGateEnabled,
     customRunnerTrailMode,
+    customSlMode,
     customSwingLb,
     customTierFilter,
     exchange,
@@ -694,6 +780,7 @@ export function ScreenerDashboard({
                 >
                   {item.pattern_badge || item.price_action_tag}
                 </span>
+                {renderDivPriorityBadge(item)}
                 {renderRsiDivBadge(item.rsi_div_tag)}
               </div>
             </div>
@@ -1002,12 +1089,15 @@ export function ScreenerDashboard({
               </strong>
             </span>
           </div>
-          <span className="tabular-mono text-[10px] text-slate-400">
-            Feed:{" "}
-            <strong className={isFeedStale ? "text-amber-300" : "text-emerald-300"}>
-              {isFeedStale ? "Parquet Cache / Free EOD" : "Live Groww"}
-            </strong>
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {renderNiftyRegimePill(niftyRegime)}
+            <span className="tabular-mono text-[10px] text-slate-400">
+              Feed:{" "}
+              <strong className={isFeedStale ? "text-amber-300" : "text-emerald-300"}>
+                {isFeedStale ? "Parquet Cache / Free EOD" : "Live Groww"}
+              </strong>
+            </span>
+          </div>
         </div>
 
         {strategyKey === "master_mtf_custom" && (
@@ -1016,6 +1106,24 @@ export function ScreenerDashboard({
             className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-950/15 px-3 py-1.5 text-[11px]"
           >
             <span className="font-semibold text-cyan-300">Custom V2.2a:</span>
+            <label className="inline-flex items-center gap-1 text-slate-300">
+              SL
+              <select
+                aria-label="Stop Loss Mode"
+                data-testid="screener-sl-mode"
+                value={customSlMode}
+                onChange={(e) =>
+                  setCustomSlMode(
+                    e.target.value as "atr" | "swing_low" | "daily_swing_low",
+                  )
+                }
+                className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              >
+                <option value="daily_swing_low">Daily Swing</option>
+                <option value="swing_low">1H Swing</option>
+                <option value="atr">ATR</option>
+              </select>
+            </label>
             <label className="inline-flex items-center gap-1 text-slate-300">
               Tier
               <select
@@ -1091,6 +1199,24 @@ export function ScreenerDashboard({
                 <option value="atr_pivot">ATR Pivot</option>
                 <option value="daily_swing_low">Daily Swing</option>
               </select>
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-200">
+              <input
+                type="checkbox"
+                data-testid="screener-regime-gate"
+                checked={customRegimeGateEnabled}
+                onChange={(e) => setCustomRegimeGateEnabled(e.target.checked)}
+              />
+              NIFTY &gt;50/200
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-200">
+              <input
+                type="checkbox"
+                data-testid="screener-block-opposing-div"
+                checked={customBlockOpposingDiv}
+                onChange={(e) => setCustomBlockOpposingDiv(e.target.checked)}
+              />
+              Block Bear Div
             </label>
           </div>
         )}
@@ -1417,6 +1543,18 @@ export function ScreenerDashboard({
             ? "daily_swing_low"
             : "atr_pivot"
         }
+        slMode={
+          selectedRow?.sl_mode === "daily_swing_low" ||
+          selectedRow?.sl_mode === "swing_low" ||
+          selectedRow?.sl_mode === "atr"
+            ? selectedRow.sl_mode
+            : strategyKey === "master_mtf_custom"
+              ? customSlMode
+              : "atr"
+        }
+        rsiDivDaily={selectedRow?.rsi_div_daily ?? "NONE"}
+        rsiDivHourly={selectedRow?.rsi_div_hourly ?? "NONE"}
+        divergencePriority={selectedRow?.divergence_priority ?? 0}
         drawerRef={ticketDrawerRef}
         onDirectionChange={setTicketDirectionOverride}
         onTradeStaged={() => void refreshActivePaperTrades()}

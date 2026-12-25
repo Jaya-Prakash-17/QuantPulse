@@ -29,6 +29,7 @@ from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.risk.matrix import RiskCapitalMode
 from backend.app.storage.parquet_store import read_candles
+from backend.app.strategy.regime_gate import load_nifty_daily_regime_df
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     STYLE_MATRIX,
@@ -58,8 +59,8 @@ class SahilParamsSchema(BaseModel):
     atr_period: int = Field(default=5, ge=2, le=30)
     require_r5_candle: bool = False
     lot1_rr: float = Field(default=1.5, ge=0.5, le=5.0)
-    # V2.2a MASTER MTF (Custom) parameters
-    sl_mode: Literal["atr", "swing_low"] = "atr"
+    # V2.2a / V2.2a.1 MASTER MTF (Custom) parameters
+    sl_mode: Literal["atr", "swing_low", "daily_swing_low"] = "atr"
     swing_lookback: int = Field(default=7, ge=3, le=20)
     sl_buffer_atr: float = Field(default=0.25, ge=0.0, le=2.0)
     max_sl_pct: float = Field(default=8.0, ge=1.0, le=25.0)
@@ -68,6 +69,8 @@ class SahilParamsSchema(BaseModel):
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     skip_last_15m_entries: bool = False
     use_ranked_patterns: bool = False
+    regime_gate_enabled: bool = False
+    block_opposing_divergence: bool = False
 
 
 def _resolve_strategy_params(
@@ -259,6 +262,7 @@ def _run_backtest_subprocess(
     skip_rollover_within_days: int = 3,
     immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
+    nifty_daily_df: pd.DataFrame | None = None,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
     engine = BacktestEngine()
@@ -295,6 +299,7 @@ def _run_backtest_subprocess(
         skip_rollover_within_days=skip_rollover_within_days,
         immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
         risk_capital_mode=risk_capital_mode,
+        nifty_daily_df=nifty_daily_df,
     )
 
 
@@ -349,6 +354,11 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         explicit_lot_size=payload.lot_size,
     )
     s_params = _resolve_strategy_params(payload.strategy_key, payload.sahil_params)
+    nifty_daily_df = (
+        await asyncio.to_thread(load_nifty_daily_regime_df, payload.exchange)
+        if s_params is not None and s_params.regime_gate_enabled
+        else None
+    )
 
     loop = asyncio.get_running_loop()
     try:
@@ -387,6 +397,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 skip_rollover_within_days=payload.skip_rollover_within_days,
                 immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
                 risk_capital_mode=payload.risk_capital_mode,
+                nifty_daily_df=nifty_daily_df,
             )
             report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
@@ -471,7 +482,15 @@ def _run_batch_backtest_sync(
         "cash_fallback_used": 0,
         "gap_chase_rejected": 0,
         "open_mtm_count": 0,
+        "regime_gate_blocked": 0,
+        "opposing_divergence_blocked": 0,
     }
+    # Load NIFTY 50 Daily once per batch backtest (never re-query per symbol)
+    nifty_daily_df = (
+        load_nifty_daily_regime_df(exchange)
+        if sahil_params is not None and sahil_params.regime_gate_enabled
+        else None
+    )
     for raw_sym in symbols:
         sym = raw_sym.strip().upper()
         if not sym:
@@ -536,6 +555,7 @@ def _run_batch_backtest_sync(
                 skip_rollover_within_days=skip_rollover_within_days,
                 immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                 risk_capital_mode=risk_capital_mode,
+                nifty_daily_df=nifty_daily_df,
             )
             ov = rep.overview
             rep_sched = str(rep.properties.get("cost_schedule_applied") or "")
@@ -557,6 +577,10 @@ def _run_batch_backtest_sync(
             )
             diag_totals["cash_fallback_used"] += int(diag.get("cash_fallback_used_count", 0))
             diag_totals["gap_chase_rejected"] += int(diag.get("gap_chase_rejected_count", 0))
+            diag_totals["regime_gate_blocked"] += int(diag.get("regime_gate_blocked", 0))
+            diag_totals["opposing_divergence_blocked"] += int(
+                diag.get("opposing_divergence_blocked", 0)
+            )
             if has_open_mtm:
                 diag_totals["open_mtm_count"] += 1
 

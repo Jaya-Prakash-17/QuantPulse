@@ -30,12 +30,14 @@ from backend.app.indicators.technical import (
     rsi,
 )
 from backend.app.strategy.price_action import evaluate_price_action, format_pattern_badge
+from backend.app.strategy.regime_gate import RegimeArrays
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     Sahil5ParamStrategy,
     SahilParams,
     StyleProfile,
     compute_directional_3tf_ema_score,
+    compute_divergence_alignment,
 )
 
 _STATUS_RANK: dict[str, int] = {
@@ -135,17 +137,18 @@ def routing_bucket_for_score(tf_score: int) -> str:
 
 
 def rank_scanner_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Deterministically rank shortlisted rows (best setups first)."""
-    def _key(r: dict[str, Any]) -> tuple[int, int, float, str]:
+    """Deterministically rank shortlisted rows (best setups + aligned RSI Div first)."""
+    def _key(r: dict[str, Any]) -> tuple[int, int, int, float, str]:
         status_r = _STATUS_RANK.get(str(r.get("status", "REJECTED")), 9)
         tf_s = int(r.get("tf_score") or 0)
+        div_p = int(r.get("divergence_priority") or 0)
         adx_raw = r.get("adx_14")
         adx_num = (
             float(adx_raw)
             if isinstance(adx_raw, int | float) and np.isfinite(adx_raw)
             else -1.0
         )
-        return (status_r, -tf_s, -adx_num, str(r.get("symbol", "")))
+        return (status_r, -tf_s, -div_p, -adx_num, str(r.get("symbol", "")))
 
     return sorted(rows, key=_key)
 
@@ -194,6 +197,11 @@ def _base_row(
     confirm_status: str = "NONE",
     confirm_level: float | None = None,
     rsi_div_tag: str = "NONE",
+    rsi_div_daily: str = "NONE",
+    rsi_div_hourly: str = "NONE",
+    divergence_priority: int = 0,
+    regime_status: str = "BYPASSED",
+    sl_mode: str = "atr",
     runner_trail_mode: str = "atr_pivot",
 ) -> dict[str, Any]:
     # P0-3 invariant: Never emit SIGNAL_FIRED with missing entry / SL / target levels
@@ -233,6 +241,11 @@ def _base_row(
         "confirm_level": confirm_level,
         "pattern_badge": pattern_badge,
         "rsi_div_tag": rsi_div_tag,
+        "rsi_div_daily": rsi_div_daily,
+        "rsi_div_hourly": rsi_div_hourly,
+        "divergence_priority": divergence_priority,
+        "regime_status": regime_status,
+        "sl_mode": sl_mode,
         "runner_trail_mode": runner_trail_mode,
         "entry_price": entry_px,
         "stop_loss": sl_px,
@@ -882,11 +895,12 @@ def _enrich_v22_badges(
     row: dict[str, Any],
     *,
     exec_df: pd.DataFrame,
+    daily_df: pd.DataFrame | None = None,
     direction: str,
     tick_size: float,
     candle_confirm_mode: str = "high_break_stop",
 ) -> dict[str, Any]:
-    """Attach ranked V2.2a Candle Pattern & RSI(14) Divergence display metadata."""
+    """Attach ranked V2.2a/V2.2a.1 Candle Pattern & Dual-TF RSI(14) Divergence metadata."""
     if not row.get("pattern_badge"):
         pa_v22 = evaluate_price_action(
             exec_df,
@@ -907,8 +921,22 @@ def _enrich_v22_badges(
                 pa_v22.confirm_level,
                 direction=direction,
             )
+    hourly_div = str(detect_rsi_divergences(exec_df).latest_tag)
+    daily_div = (
+        str(detect_rsi_divergences(daily_df).latest_tag)
+        if daily_df is not None and not daily_df.empty and daily_df is not exec_df
+        else hourly_div
+    )
+    _, div_priority = compute_divergence_alignment(
+        direction=direction,
+        daily_div=daily_div,
+        hourly_div=hourly_div,
+    )
+    row["rsi_div_hourly"] = hourly_div
+    row["rsi_div_daily"] = daily_div
+    row["divergence_priority"] = div_priority
     if not row.get("rsi_div_tag") or row.get("rsi_div_tag") == "NONE":
-        row["rsi_div_tag"] = detect_rsi_divergences(exec_df).latest_tag
+        row["rsi_div_tag"] = hourly_div if hourly_div != "NONE" else daily_div
     return row
 
 
@@ -928,6 +956,8 @@ def evaluate_scanner_strategy(
     ca_warning: dict[str, object] | None = None,
     tick_size: float = 0.05,
     sahil_params: SahilParams | None = None,
+    nifty_daily_df: pd.DataFrame | None = None,
+    nifty_regime_arrays: RegimeArrays | None = None,
 ) -> dict[str, Any]:
     """Dispatch scan evaluation to the requested strategy key in SCANNER_CATALOG."""
     if strategy_key == "adx_3atr_swing":
@@ -1027,6 +1057,8 @@ def evaluate_scanner_strategy(
         weekly_df=weekly_df,
         daily_df=daily_df,
         tick_size=tick_size,
+        nifty_daily_df=nifty_daily_df,
+        nifty_regime_arrays=nifty_regime_arrays,
     )
     opt_alert = (
         {
@@ -1112,10 +1144,19 @@ def evaluate_scanner_strategy(
         confirm_status=sig.confirm_status,
         confirm_level=sig.confirm_level,
         rsi_div_tag=sig.rsi_div_tag,
+        rsi_div_daily=sig.rsi_div_daily,
+        rsi_div_hourly=sig.rsi_div_hourly,
+        divergence_priority=sig.divergence_priority,
+        regime_status=sig.regime_status,
+        sl_mode=sig.sl_mode,
         runner_trail_mode=sig.runner_trail_mode,
     )
     if not is_custom:
         row = _enrich_v22_badges(
-            row, exec_df=exec_df, direction=direction, tick_size=tick_size
+            row,
+            exec_df=exec_df,
+            daily_df=daily_df,
+            direction=direction,
+            tick_size=tick_size,
         )
     return row
