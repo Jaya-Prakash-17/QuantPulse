@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.48] - 2026-12-25
+### Fixed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged Audit #15 (`AUDIT15-01`, off `067b225`) eliminating single-TF RSI(14) divergence double-counting (`divergence_priority == 2` / `DIV 1D+1H`) on daily-execution styles (`POSITIONAL`, `TREND_INVEST`) and missing `daily_df` across Screener, Strategy, and Backtest Engine (`287/287` pytest, `45/45` targeted, `mypy` `74` files clean, `ruff` clean, `live_db_count_after_suite: 2`).
+
 ## [2.0.47] - 2026-12-25
 ### Added & Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2a.1** (off `79c3f32`) — `sl_mode="daily_swing_low"` (5-bar closed 1D Swing SL, `8.0%` cap, causal slicing, `data_hash` binding), `backend/app/strategy/regime_gate.py` (NIFTY 50 `Close > EMA(50/200)` gate loaded once per scan/batch w/ fail-open warmup & `nifty_regime` UI pill), dual-TF `1D`/`1H` RSI(14) divergence gate & `divergence_priority` (`2 > 1 > 0`) ranking + CSV/XLSX columns + Paper snapshot parity, keeping `sahil_5param` / V2.1 untouched (`284/284` pytest, `17/17` Vitest, `mypy` `74` files clean, `ruff` clean, `vite build` `542ms`, `live_db_count_after_suite: 2`).

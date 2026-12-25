@@ -557,3 +557,166 @@ class TestV21ParityGuard:
         assert rep.properties["sl_mode"] == "atr"
         assert rep.properties["regime_gate_enabled"] is False
         assert rep.properties["block_opposing_divergence"] is False
+
+
+class TestAudit15SingleTfDivergence:
+    """AUDIT15-01: Prevent single-TF RSI(14) divergence double-counting."""
+
+    def test_audit15_enrich_v22_badges_no_double_count(self) -> None:
+        from backend.app.strategy.swing_scanners import _enrich_v22_badges
+
+        exec_df = _make_daily_bars(
+            [100.0 + i * 0.4 for i in range(40)],
+            start=datetime(2026, 4, 1, 3, 45, tzinfo=UTC),
+        )
+        distinct_daily = exec_df.copy()
+        bull_res = DivergenceScanResult(latest_tag="BULL_DIV", latest_event=None, events=())
+
+        with patch(
+            "backend.app.strategy.swing_scanners.detect_rsi_divergences",
+            return_value=bull_res,
+        ):
+            row_none = _enrich_v22_badges(
+                {"pattern_badge": "T1 · HAMMER"},
+                exec_df=exec_df,
+                daily_df=None,
+                direction="LONG",
+                tick_size=0.05,
+            )
+            row_same = _enrich_v22_badges(
+                {"pattern_badge": "T1 · HAMMER"},
+                exec_df=exec_df,
+                daily_df=exec_df,
+                direction="LONG",
+                tick_size=0.05,
+            )
+            row_distinct = _enrich_v22_badges(
+                {"pattern_badge": "T1 · HAMMER"},
+                exec_df=exec_df,
+                daily_df=distinct_daily,
+                direction="LONG",
+                tick_size=0.05,
+            )
+
+        assert row_none["rsi_div_hourly"] == "BULL_DIV"
+        assert row_none["rsi_div_daily"] == "NONE"
+        assert row_none["divergence_priority"] == 1
+
+        assert row_same["rsi_div_daily"] == "BULL_DIV"
+        assert row_same["rsi_div_hourly"] == "NONE"
+        assert row_same["divergence_priority"] == 1
+
+        assert row_distinct["rsi_div_daily"] == "BULL_DIV"
+        assert row_distinct["rsi_div_hourly"] == "BULL_DIV"
+        assert row_distinct["divergence_priority"] == 2
+
+    def test_audit15_evaluate_positional_single_daily_no_double_count(self) -> None:
+        daily = _make_daily_bars(
+            [100.0 + i * 0.4 for i in range(60)],
+            start=datetime(2026, 4, 1, 3, 45, tzinfo=UTC),
+        )
+        strat = Sahil5ParamStrategy(
+            strategy_key="master_mtf_custom",
+            params=SahilParams(
+                sl_mode="daily_swing_low",
+                swing_lookback=5,
+                regime_gate_enabled=False,
+                block_opposing_divergence=True,
+                candle_tier_filter="OFF",
+                skip_last_15m_entries=False,
+                use_ranked_patterns=True,
+            ),
+        )
+        bull_res = DivergenceScanResult(latest_tag="BULL_DIV", latest_event=None, events=())
+        with patch(
+            "backend.app.strategy.sahil_5param.detect_rsi_divergences",
+            return_value=bull_res,
+        ) as mock_div:
+            sig = strat.evaluate(
+                symbol="POSDIV",
+                segment="CASH",
+                style=StyleProfile.POSITIONAL,
+                direction="LONG",
+                trend_df=daily,
+                momentum_df=daily,
+                exec_df=daily,
+                daily_df=daily,
+            )
+        assert mock_div.call_count == 1
+        assert sig.rsi_div_daily in {"BULL_DIV", "HID_BULL"}
+        assert sig.rsi_div_hourly == "NONE"
+        assert sig.divergence_priority == 1
+
+    def test_audit15_backtest_positional_never_double_counts_divergence(self) -> None:
+        import numpy as np
+
+        from backend.app.backtest.engine import _prepare_closed_htf
+        from backend.app.indicators.technical import atr
+
+        daily = _make_daily_bars(
+            [100.0 + i * 0.4 for i in range(60)],
+            start=datetime(2026, 4, 1, 3, 45, tzinfo=UTC),
+        )
+        daily_closed, daily_close_ns = _prepare_closed_htf(daily)
+        engine = BacktestEngine()
+        params = SahilParams(
+            sl_mode="daily_swing_low",
+            swing_lookback=5,
+            regime_gate_enabled=False,
+            block_opposing_divergence=True,
+            candle_tier_filter="OFF",
+            skip_last_15m_entries=False,
+            use_ranked_patterns=True,
+        )
+        with patch(
+            "backend.app.backtest.engine.divergence_tags_by_bar",
+            side_effect=lambda df, rsi_period=14: ["BULL_DIV"] * len(df),
+        ):
+            cache_with_daily = engine._build_fast_signal_cache(
+                strategy_key="master_mtf_custom",
+                style=StyleProfile.POSITIONAL,
+                trend_closed=daily_closed,
+                mom_closed=daily_closed,
+                exec_closed=daily_closed,
+                atr_series=atr(daily_closed, 5),
+                atr_14_series=atr(daily_closed, 14),
+                daily_closed=daily_closed,
+                daily_close_ns=daily_close_ns,
+                exec_close_ns=daily_close_ns,
+                cfg=params,
+            )
+            cache_no_daily = engine._build_fast_signal_cache(
+                strategy_key="master_mtf_custom",
+                style=StyleProfile.POSITIONAL,
+                trend_closed=daily_closed,
+                mom_closed=daily_closed,
+                exec_closed=daily_closed,
+                atr_series=atr(daily_closed, 5),
+                atr_14_series=atr(daily_closed, 14),
+                daily_closed=None,
+                daily_close_ns=np.empty(0, dtype="int64"),
+                exec_close_ns=daily_close_ns,
+                cfg=params,
+            )
+            rep = engine.run(
+                symbol="POSBT",
+                segment="CASH",
+                strategy_key="master_mtf_custom",
+                style=StyleProfile.POSITIONAL,
+                trend_df=daily,
+                momentum_df=daily,
+                exec_df=daily,
+                daily_df=daily,
+                directions=("LONG",),
+                run_mc=False,
+                sahil_params=params,
+            )
+
+        assert cache_with_daily["e_div_tags"] == []
+        assert cache_with_daily["d_div_raw"][-1] == "BULL_DIV"
+        assert cache_no_daily["e_div_tags"] == []
+        assert cache_no_daily["d_div_raw"][-1] == "BULL_DIV"
+        assert int(cache_no_daily["d_close_idx"][-1]) == len(daily_closed) - 1
+        for tr in rep.list_of_trades:
+            assert tr.rsi_div_hourly == "NONE"
+            assert tr.divergence_priority <= 1

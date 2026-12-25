@@ -1732,9 +1732,11 @@ class BacktestEngine:
         e_full_hi = np.maximum.accumulate(e_high_arr) if e_len > 0 else np.empty(0, dtype=float)
         e_full_lo = np.minimum.accumulate(e_low_arr) if e_len > 0 else np.empty(0, dtype=float)
         is_custom_cache = strategy_key == "master_mtf_custom"
+        is_daily_exec = style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+        need_div = is_custom_cache or params.block_opposing_divergence
         e_div_tags = (
             divergence_tags_by_bar(exec_closed, rsi_period=14)
-            if e_len > 0 and (is_custom_cache or params.block_opposing_divergence)
+            if e_len > 0 and need_div and not is_daily_exec
             else []
         )
         d_div_raw: list[str] = []
@@ -1750,8 +1752,12 @@ class BacktestEngine:
                 np.searchsorted(daily_close_ns, exec_ns, side="right") - 1,
                 dtype=np.int64,
             )
-            if is_custom_cache or params.block_opposing_divergence:
+            if need_div:
                 d_div_raw = [str(t) for t in divergence_tags_by_bar(daily_closed, rsi_period=14)]
+        elif is_daily_exec and need_div and e_len > 0:
+            # Daily-exec style without separate daily_df: map 1:1 from exec_closed
+            d_close_idx_arr = np.arange(e_len, dtype=np.int64)
+            d_div_raw = [str(t) for t in divergence_tags_by_bar(exec_closed, rsi_period=14)]
         nifty_regime_arrays: RegimeArrays | None = (
             precompute_regime_arrays(nifty_daily_df)
             if params.regime_gate_enabled

@@ -921,12 +921,15 @@ def _enrich_v22_badges(
                 pa_v22.confirm_level,
                 direction=direction,
             )
-    hourly_div = str(detect_rsi_divergences(exec_df).latest_tag)
-    daily_div = (
-        str(detect_rsi_divergences(daily_df).latest_tag)
-        if daily_df is not None and not daily_df.empty and daily_df is not exec_df
-        else hourly_div
-    )
+    if daily_df is exec_df:
+        daily_div = str(detect_rsi_divergences(exec_df).latest_tag)
+        hourly_div = "NONE"
+    elif daily_df is None or daily_df.empty:
+        hourly_div = str(detect_rsi_divergences(exec_df).latest_tag)
+        daily_div = "NONE"
+    else:
+        hourly_div = str(detect_rsi_divergences(exec_df).latest_tag)
+        daily_div = str(detect_rsi_divergences(daily_df).latest_tag)
     _, div_priority = compute_divergence_alignment(
         direction=direction,
         daily_div=daily_div,

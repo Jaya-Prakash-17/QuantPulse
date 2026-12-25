@@ -680,12 +680,16 @@ class Sahil5ParamStrategy:
         # Rank #4: OBV Divergence Filter (closed bars only, DATA-006)
         obv_ok, obv_status = check_obv_divergence(exec_closed, direction=direction)
         if use_ranked or cfg.block_opposing_divergence:
-            hourly_div_tag = str(detect_rsi_divergences(exec_closed).latest_tag)
-            daily_div_tag = (
-                str(detect_rsi_divergences(daily_closed_eval).latest_tag)
-                if daily_closed_eval is not None and not daily_closed_eval.empty
-                else "NONE"
-            )
+            if style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST):
+                daily_div_tag = str(detect_rsi_divergences(exec_closed).latest_tag)
+                hourly_div_tag = "NONE"
+            else:
+                hourly_div_tag = str(detect_rsi_divergences(exec_closed).latest_tag)
+                daily_div_tag = (
+                    str(detect_rsi_divergences(daily_closed_eval).latest_tag)
+                    if daily_closed_eval is not None and not daily_closed_eval.empty
+                    else "NONE"
+                )
             is_opp_div, div_priority = compute_divergence_alignment(
                 direction=direction,
                 daily_div=daily_div_tag,
