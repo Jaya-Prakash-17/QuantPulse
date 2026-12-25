@@ -201,21 +201,23 @@ def _make_match(
     )
 
 
-def detect_bullish_pattern_at(
-    df: pd.DataFrame,
+def _detect_bullish_from_arrays(
+    opens: list[float],
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
     idx: int,
+    eff_atr: float,
     *,
-    atr5_val: float | None = None,
     enforce_pullback_context: bool = True,
 ) -> CandlePatternMatch | None:
-    """Evaluate ranked 10-pattern bullish detector at closed-bar index ``idx``."""
-    if idx < 0 or idx >= len(df):
+    """Pure-Python ranked 10-pattern bullish detector (zero pandas overhead)."""
+    if idx < 0 or idx >= len(closes):
         return None
-    curr = df.iloc[idx]
-    c_open = float(curr["open"])
-    c_high = float(curr["high"])
-    c_low = float(curr["low"])
-    c_close = float(curr["close"])
+    c_open = opens[idx]
+    c_high = highs[idx]
+    c_low = lows[idx]
+    c_close = closes[idx]
     c_range = c_high - c_low
     if c_range <= 0.0:
         return None
@@ -225,35 +227,33 @@ def detect_bullish_pattern_at(
     upper_wick = c_high - max(c_open, c_close)
     close_pos = (c_close - c_low) / c_range
     is_green = c_close > c_open
-    eff_atr = atr5_val if (atr5_val is not None and atr5_val > 0.0) else _resolve_atr5(
-        df, idx, c_range
-    )
-    in_pullback = (
-        _pullback_context_ok(df, idx, "LONG") if enforce_pullback_context else True
-    )
+
+    if enforce_pullback_context:
+        ws = max(0, idx - 9)
+        w_high = max(highs[ws : idx + 1])
+        w_low = min(lows[ws : idx + 1])
+        span = w_high - w_low
+        in_pullback = span > 0.0 and c_low <= w_low + 0.40 * span
+    else:
+        in_pullback = True
 
     has_prev = idx >= 1
     has_prev2 = idx >= 2
+    p_open = p_high = p_low = p_close = p_range = p_body = p_mid = 0.0
+    p_red = False
     if has_prev:
-        prev = df.iloc[idx - 1]
-        p_open = float(prev["open"])
-        p_high = float(prev["high"])
-        p_low = float(prev["low"])
-        p_close = float(prev["close"])
+        p_open = opens[idx - 1]
+        p_high = highs[idx - 1]
+        p_low = lows[idx - 1]
+        p_close = closes[idx - 1]
         p_range = p_high - p_low
         p_body = abs(p_close - p_open)
         p_red = p_close < p_open
         p_mid = (p_open + p_close) / 2.0
 
-    # Tier 1 #1: MORNING_STAR (3-bar, self-confirmed, pullback-gated)
+    # Tier 1 #1: MORNING_STAR
     if has_prev2 and in_pullback:
-        b1 = df.iloc[idx - 2]
-        b1_o, b1_h, b1_l, b1_c = (
-            float(b1["open"]),
-            float(b1["high"]),
-            float(b1["low"]),
-            float(b1["close"]),
-        )
+        b1_o, b1_h, b1_l, b1_c = opens[idx - 2], highs[idx - 2], lows[idx - 2], closes[idx - 2]
         b1_r = b1_h - b1_l
         b1_body = abs(b1_c - b1_o)
         b1_mid = (b1_o + b1_c) / 2.0
@@ -270,7 +270,7 @@ def detect_bullish_pattern_at(
         ):
             return _make_match("MORNING_STAR", "LONG", c_high, c_low)
 
-    # Tier 1 #2: BULLISH_ENGULFING (2-bar, self-confirmed, 1H flat-open tol)
+    # Tier 1 #2: BULLISH_ENGULFING (1H flat-open tol)
     if (
         has_prev
         and p_red
@@ -283,7 +283,7 @@ def detect_bullish_pattern_at(
     ):
         return _make_match("BULLISH_ENGULFING", "LONG", c_high, c_low)
 
-    # Tier 1 #4 checked before #3 so pure dragonfly doji isn't shadowed by HAMMER
+    # Tier 1 #4 before #3 so pure dragonfly doji isn't shadowed by HAMMER
     if (
         in_pullback
         and body <= 0.10 * c_range
@@ -292,15 +292,14 @@ def detect_bullish_pattern_at(
     ):
         return _make_match("DRAGONFLY_DOJI", "LONG", c_high, c_low)
 
-    # Tier 1 #3: HAMMER (1-bar, needs confirm, pullback-gated)
-    wick_ok = (
-        (body > 0.0 and lower_wick >= 2.0 * body)
-        or (body == 0.0 and lower_wick >= 0.55 * c_range)
+    # Tier 1 #3: HAMMER
+    wick_ok = (body > 0.0 and lower_wick >= 2.0 * body) or (
+        body == 0.0 and lower_wick >= 0.55 * c_range
     )
     if in_pullback and close_pos >= 0.65 and upper_wick <= 0.25 * c_range and wick_ok:
         return _make_match("HAMMER", "LONG", c_high, c_low)
 
-    # Tier 2 #5: PIERCING (2-bar, self-confirmed, pullback-gated)
+    # Tier 2 #5: PIERCING
     if (
         has_prev
         and in_pullback
@@ -314,7 +313,7 @@ def detect_bullish_pattern_at(
     ):
         return _make_match("PIERCING", "LONG", c_high, c_low)
 
-    # Tier 2 #6: TWEEZER_BOTTOM (2-bar, self-confirmed, pullback-gated)
+    # Tier 2 #6: TWEEZER_BOTTOM
     if (
         has_prev
         and in_pullback
@@ -325,21 +324,15 @@ def detect_bullish_pattern_at(
     ):
         return _make_match("TWEEZER_BOTTOM", "LONG", c_high, c_low)
 
-    # Tier 2 #7: BULLISH_MARUBOZU (1-bar, self-confirmed)
+    # Tier 2 #7: BULLISH_MARUBOZU
     if is_green and body >= 0.75 * c_range and c_range >= 1.0 * eff_atr and close_pos >= 0.90:
         return _make_match("BULLISH_MARUBOZU", "LONG", c_high, c_low)
 
-    # Tier 2 #8: DOJI_GAP_UP (2-bar, self-confirmed)
-    if (
-        has_prev
-        and p_range > 0.0
-        and p_body <= 0.10 * p_range
-        and c_open > p_close
-        and is_green
-    ):
+    # Tier 2 #8: DOJI_GAP_UP
+    if has_prev and p_range > 0.0 and p_body <= 0.10 * p_range and c_open > p_close and is_green:
         return _make_match("DOJI_GAP_UP", "LONG", c_high, c_low)
 
-    # Tier 3 #9: BULLISH_HARAMI (2-bar, needs confirm, pullback-gated)
+    # Tier 3 #9: BULLISH_HARAMI
     if (
         has_prev
         and in_pullback
@@ -352,10 +345,9 @@ def detect_bullish_pattern_at(
     ):
         return _make_match("BULLISH_HARAMI", "LONG", c_high, c_low)
 
-    # Tier 3 #10: INVERTED_HAMMER (1-bar, needs confirm, pullback-gated)
-    inv_wick_ok = (
-        (body > 0.0 and upper_wick >= 2.0 * body)
-        or (body == 0.0 and upper_wick >= 0.55 * c_range)
+    # Tier 3 #10: INVERTED_HAMMER
+    inv_wick_ok = (body > 0.0 and upper_wick >= 2.0 * body) or (
+        body == 0.0 and upper_wick >= 0.55 * c_range
     )
     if in_pullback and inv_wick_ok and lower_wick <= 0.20 * c_range and close_pos <= 0.35:
         return _make_match("INVERTED_HAMMER", "LONG", c_high, c_low)
@@ -363,21 +355,23 @@ def detect_bullish_pattern_at(
     return None
 
 
-def detect_bearish_pattern_at(
-    df: pd.DataFrame,
+def _detect_bearish_from_arrays(
+    opens: list[float],
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
     idx: int,
+    eff_atr: float,
     *,
-    atr5_val: float | None = None,
     enforce_pullback_context: bool = True,
 ) -> CandlePatternMatch | None:
-    """Evaluate symmetric 10-pattern bearish detector at closed-bar index ``idx``."""
-    if idx < 0 or idx >= len(df):
+    """Pure-Python symmetric 10-pattern bearish detector (zero pandas overhead)."""
+    if idx < 0 or idx >= len(closes):
         return None
-    curr = df.iloc[idx]
-    c_open = float(curr["open"])
-    c_high = float(curr["high"])
-    c_low = float(curr["low"])
-    c_close = float(curr["close"])
+    c_open = opens[idx]
+    c_high = highs[idx]
+    c_low = lows[idx]
+    c_close = closes[idx]
     c_range = c_high - c_low
     if c_range <= 0.0:
         return None
@@ -387,35 +381,33 @@ def detect_bearish_pattern_at(
     lower_wick = min(c_open, c_close) - c_low
     close_pos = (c_close - c_low) / c_range
     is_red = c_close < c_open
-    eff_atr = atr5_val if (atr5_val is not None and atr5_val > 0.0) else _resolve_atr5(
-        df, idx, c_range
-    )
-    in_pullback = (
-        _pullback_context_ok(df, idx, "SHORT") if enforce_pullback_context else True
-    )
+
+    if enforce_pullback_context:
+        ws = max(0, idx - 9)
+        w_high = max(highs[ws : idx + 1])
+        w_low = min(lows[ws : idx + 1])
+        span = w_high - w_low
+        in_pullback = span > 0.0 and c_high >= w_high - 0.40 * span
+    else:
+        in_pullback = True
 
     has_prev = idx >= 1
     has_prev2 = idx >= 2
+    p_open = p_high = p_low = p_close = p_range = p_body = p_mid = 0.0
+    p_green = False
     if has_prev:
-        prev = df.iloc[idx - 1]
-        p_open = float(prev["open"])
-        p_high = float(prev["high"])
-        p_low = float(prev["low"])
-        p_close = float(prev["close"])
+        p_open = opens[idx - 1]
+        p_high = highs[idx - 1]
+        p_low = lows[idx - 1]
+        p_close = closes[idx - 1]
         p_range = p_high - p_low
         p_body = abs(p_close - p_open)
         p_green = p_close > p_open
         p_mid = (p_open + p_close) / 2.0
 
-    # Tier 1 #1: EVENING_STAR (3-bar, self-confirmed, pullback-gated)
+    # Tier 1 #1: EVENING_STAR
     if has_prev2 and in_pullback:
-        b1 = df.iloc[idx - 2]
-        b1_o, b1_h, b1_l, b1_c = (
-            float(b1["open"]),
-            float(b1["high"]),
-            float(b1["low"]),
-            float(b1["close"]),
-        )
+        b1_o, b1_h, b1_l, b1_c = opens[idx - 2], highs[idx - 2], lows[idx - 2], closes[idx - 2]
         b1_r = b1_h - b1_l
         b1_body = abs(b1_c - b1_o)
         b1_mid = (b1_o + b1_c) / 2.0
@@ -432,7 +424,7 @@ def detect_bearish_pattern_at(
         ):
             return _make_match("EVENING_STAR", "SHORT", c_high, c_low)
 
-    # Tier 1 #2: BEARISH_ENGULFING (2-bar, self-confirmed, 1H flat-open tol)
+    # Tier 1 #2: BEARISH_ENGULFING (1H flat-open tol)
     if (
         has_prev
         and p_green
@@ -445,7 +437,7 @@ def detect_bearish_pattern_at(
     ):
         return _make_match("BEARISH_ENGULFING", "SHORT", c_high, c_low)
 
-    # Tier 1 #4 checked before #3 so pure gravestone doji isn't shadowed by SHOOTING_STAR
+    # Tier 1 #4 before #3 so pure gravestone doji isn't shadowed by SHOOTING_STAR
     if (
         in_pullback
         and body <= 0.10 * c_range
@@ -454,15 +446,14 @@ def detect_bearish_pattern_at(
     ):
         return _make_match("GRAVESTONE_DOJI", "SHORT", c_high, c_low)
 
-    # Tier 1 #3: SHOOTING_STAR (1-bar, needs confirm, pullback-gated)
-    wick_ok = (
-        (body > 0.0 and upper_wick >= 2.0 * body)
-        or (body == 0.0 and upper_wick >= 0.55 * c_range)
+    # Tier 1 #3: SHOOTING_STAR
+    wick_ok = (body > 0.0 and upper_wick >= 2.0 * body) or (
+        body == 0.0 and upper_wick >= 0.55 * c_range
     )
     if in_pullback and close_pos <= 0.35 and lower_wick <= 0.25 * c_range and wick_ok:
         return _make_match("SHOOTING_STAR", "SHORT", c_high, c_low)
 
-    # Tier 2 #5: DARK_CLOUD (2-bar, self-confirmed, pullback-gated)
+    # Tier 2 #5: DARK_CLOUD
     if (
         has_prev
         and in_pullback
@@ -476,7 +467,7 @@ def detect_bearish_pattern_at(
     ):
         return _make_match("DARK_CLOUD", "SHORT", c_high, c_low)
 
-    # Tier 2 #6: TWEEZER_TOP (2-bar, self-confirmed, pullback-gated)
+    # Tier 2 #6: TWEEZER_TOP
     if (
         has_prev
         and in_pullback
@@ -487,21 +478,15 @@ def detect_bearish_pattern_at(
     ):
         return _make_match("TWEEZER_TOP", "SHORT", c_high, c_low)
 
-    # Tier 2 #7: BEARISH_MARUBOZU (1-bar, self-confirmed)
+    # Tier 2 #7: BEARISH_MARUBOZU
     if is_red and body >= 0.75 * c_range and c_range >= 1.0 * eff_atr and close_pos <= 0.10:
         return _make_match("BEARISH_MARUBOZU", "SHORT", c_high, c_low)
 
-    # Tier 2 #8: DOJI_GAP_DOWN (2-bar, self-confirmed)
-    if (
-        has_prev
-        and p_range > 0.0
-        and p_body <= 0.10 * p_range
-        and c_open < p_close
-        and is_red
-    ):
+    # Tier 2 #8: DOJI_GAP_DOWN
+    if has_prev and p_range > 0.0 and p_body <= 0.10 * p_range and c_open < p_close and is_red:
         return _make_match("DOJI_GAP_DOWN", "SHORT", c_high, c_low)
 
-    # Tier 3 #9: BEARISH_HARAMI (2-bar, needs confirm, pullback-gated)
+    # Tier 3 #9: BEARISH_HARAMI
     if (
         has_prev
         and in_pullback
@@ -514,15 +499,86 @@ def detect_bearish_pattern_at(
     ):
         return _make_match("BEARISH_HARAMI", "SHORT", c_high, c_low)
 
-    # Tier 3 #10: HANGING_MAN (1-bar, needs confirm, pullback-gated)
-    hm_wick_ok = (
-        (body > 0.0 and lower_wick >= 2.0 * body)
-        or (body == 0.0 and lower_wick >= 0.55 * c_range)
+    # Tier 3 #10: HANGING_MAN
+    hm_wick_ok = (body > 0.0 and lower_wick >= 2.0 * body) or (
+        body == 0.0 and lower_wick >= 0.55 * c_range
     )
     if in_pullback and hm_wick_ok and upper_wick <= 0.20 * c_range and close_pos >= 0.65:
         return _make_match("HANGING_MAN", "SHORT", c_high, c_low)
 
     return None
+
+
+def detect_bullish_pattern_at(
+    df: pd.DataFrame,
+    idx: int,
+    *,
+    atr5_val: float | None = None,
+    enforce_pullback_context: bool = True,
+) -> CandlePatternMatch | None:
+    """Evaluate ranked 10-pattern bullish detector at closed-bar index ``idx``."""
+    if idx < 0 or idx >= len(df):
+        return None
+    ws = max(0, idx - 10)
+    sub = df.iloc[ws : idx + 1]
+    opens = sub["open"].to_numpy(dtype=float).tolist()
+    highs = sub["high"].to_numpy(dtype=float).tolist()
+    lows = sub["low"].to_numpy(dtype=float).tolist()
+    closes = sub["close"].to_numpy(dtype=float).tolist()
+    local_idx = idx - ws
+    c_range = highs[local_idx] - lows[local_idx]
+    if c_range <= 0.0:
+        return None
+    eff_atr = (
+        atr5_val
+        if (atr5_val is not None and atr5_val > 0.0)
+        else _resolve_atr5(df, idx, c_range)
+    )
+    return _detect_bullish_from_arrays(
+        opens,
+        highs,
+        lows,
+        closes,
+        local_idx,
+        eff_atr,
+        enforce_pullback_context=enforce_pullback_context,
+    )
+
+
+def detect_bearish_pattern_at(
+    df: pd.DataFrame,
+    idx: int,
+    *,
+    atr5_val: float | None = None,
+    enforce_pullback_context: bool = True,
+) -> CandlePatternMatch | None:
+    """Evaluate symmetric 10-pattern bearish detector at closed-bar index ``idx``."""
+    if idx < 0 or idx >= len(df):
+        return None
+    ws = max(0, idx - 10)
+    sub = df.iloc[ws : idx + 1]
+    opens = sub["open"].to_numpy(dtype=float).tolist()
+    highs = sub["high"].to_numpy(dtype=float).tolist()
+    lows = sub["low"].to_numpy(dtype=float).tolist()
+    closes = sub["close"].to_numpy(dtype=float).tolist()
+    local_idx = idx - ws
+    c_range = highs[local_idx] - lows[local_idx]
+    if c_range <= 0.0:
+        return None
+    eff_atr = (
+        atr5_val
+        if (atr5_val is not None and atr5_val > 0.0)
+        else _resolve_atr5(df, idx, c_range)
+    )
+    return _detect_bearish_from_arrays(
+        opens,
+        highs,
+        lows,
+        closes,
+        local_idx,
+        eff_atr,
+        enforce_pullback_context=enforce_pullback_context,
+    )
 
 
 def _detect_bullish_legacy(df: pd.DataFrame) -> str | None:
@@ -658,12 +714,18 @@ def _check_prior_close_confirmation(
             continue
         intervening = df.iloc[p_idx + 1 : idx + 1]
         if direction == "LONG":
-            # Invalidated if any intervening bar closed/dropped below pattern low
+            # AUDIT13-05: Skip t+2 if t+1 already confirmed close > pattern_high
+            if back == 2 and float(df["close"].iloc[p_idx + 1]) > pat.pattern_high:
+                continue
+            # Invalidated if any intervening bar dropped below pattern low
             if float(intervening["low"].min()) < pat.pattern_low:
                 continue
             if curr_close > pat.pattern_high:
                 return pat
         else:
+            # AUDIT13-05: Skip t+2 if t+1 already confirmed close < pattern_low
+            if back == 2 and float(df["close"].iloc[p_idx + 1]) < pat.pattern_low:
+                continue
             if float(intervening["high"].max()) > pat.pattern_high:
                 continue
             if curr_close < pat.pattern_low:
@@ -841,6 +903,7 @@ def format_pattern_badge(
     tier: int | None,
     confirm_status: str = "NONE",
     confirm_level: float | None = None,
+    direction: str = "LONG",
 ) -> str:
     """Format compact Screener/UI badge matching V2.2a spec."""
     if not tag or tag in ("NO_TRIGGER", "WAIT_CANDLE_CONFIRM"):
@@ -848,6 +911,8 @@ def format_pattern_badge(
     pretty = tag.replace("_", " ")
     prefix = f"T{tier} · " if tier is not None else ""
     if confirm_status == "HIGH_BREAK_STOP" and confirm_level is not None:
+        if direction == "SHORT":
+            return f"{prefix}{pretty} [SELL STOP < ₹{confirm_level:,.2f}]"
         return f"{prefix}{pretty} [BUY STOP > ₹{confirm_level:,.2f}]"
     if confirm_status == "WAIT_CLOSE_CONFIRM":
         return f"{prefix}{pretty} [WAIT CLOSE]"
@@ -908,47 +973,15 @@ def scan_candle_patterns_for_chart(
     markers: list[dict[str, Any]] = []
     start_idx = max(0, n - 180)
     for i in range(start_idx, n):
-        c_o, c_h, c_l, c_c = opens[i], highs[i], lows[i], closes[i]
-        c_r = c_h - c_l
+        c_r = highs[i] - lows[i]
         if c_r <= 0.0:
             continue
         av_raw = atr_vals[i]
         eff_atr = av_raw if np.isfinite(av_raw) and av_raw > 0.0 else c_r
-        win_start = max(0, i - 9)
-        w_hi = max(highs[win_start : i + 1])
-        w_lo = min(lows[win_start : i + 1])
-        w_span = w_hi - w_lo
-        bull_pb = w_span > 0.0 and c_l <= w_lo + 0.40 * w_span
-        bear_pb = w_span > 0.0 and c_h >= w_hi - 0.40 * w_span
-
-        body = abs(c_c - c_o)
-        close_pos = (c_c - c_l) / c_r
-        lower_wick = min(c_o, c_c) - c_l
-        upper_wick = c_h - max(c_o, c_c)
-        # Fast pre-filter: skip plain mid-range small candles with zero reversal geometry
-        has_prev = i >= 1
-        p_body_big = has_prev and abs(closes[i - 1] - opens[i - 1]) > 0.0
-        can_bull = (
-            (bull_pb and (close_pos >= 0.60 or upper_wick >= 2.0 * max(body, 1e-9)))
-            or (c_c > c_o and (close_pos >= 0.75 or p_body_big))
-        )
-        can_bear = (
-            (bear_pb and (close_pos <= 0.40 or lower_wick >= 2.0 * max(body, 1e-9)))
-            or (c_c < c_o and (close_pos <= 0.25 or p_body_big))
-        )
-        if not can_bull and not can_bear:
-            continue
-        sub_start = max(0, i - 10)
-        sub_df = closed.iloc[sub_start : i + 1]
-        sub_idx = i - sub_start
-        bull = (
-            detect_bullish_pattern_at(sub_df, sub_idx, atr5_val=eff_atr)
-            if can_bull
-            else None
-        )
+        bull = _detect_bullish_from_arrays(opens, highs, lows, closes, i, eff_atr)
         bear = (
-            detect_bearish_pattern_at(sub_df, sub_idx, atr5_val=eff_atr)
-            if bull is None and can_bear
+            _detect_bearish_from_arrays(opens, highs, lows, closes, i, eff_atr)
+            if bull is None
             else None
         )
         match = bull or bear

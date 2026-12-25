@@ -1273,9 +1273,17 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
 
   it("exposes V2.2a MASTER MTF (Custom) controls and badges across Screener, Chart, and Backtest Lab", async () => {
     const { fetchMock, backtestRunBodies } = createMockFetch({ withSignals: true });
+    let lastScanBody: Record<string, unknown> | null = null;
+    let lastStageBody: Record<string, unknown> | null = null;
     const v22Fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith("/api/v1/paper/stage") && init?.body) {
+        lastStageBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+      }
       if (url.endsWith("/api/v1/screener/scan")) {
+        if (init?.body) {
+          lastScanBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        }
         return new Response(
           JSON.stringify({
             count: 1,
@@ -1304,6 +1312,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
                 confirm_level: 1542.1,
                 pattern_badge: "T1 · HAMMER [BUY STOP > ₹1,542.10]",
                 rsi_div_tag: "BULL_DIV",
+                runner_trail_mode: "daily_swing_low",
                 entry_price: 1542.1,
                 stop_loss: 1510.0,
                 lot1_target: 1606.3,
@@ -1324,11 +1333,25 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     fireEvent.change(stratSelect, { target: { value: "master_mtf_custom" } });
     await waitFor(() => expect(screen.getByTestId("screener-custom-controls")).toBeTruthy());
 
+    fireEvent.change(screen.getByTestId("screener-runner-trail-mode"), {
+      target: { value: "daily_swing_low" },
+    });
     fireEvent.click(screen.getByTestId("run-scan-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("candle-pattern-badge-INFY").textContent).toContain("BUY STOP >");
       expect(screen.getByTestId("rsi-div-badge-BULL_DIV")).toBeTruthy();
     });
+    expect(lastScanBody?.["runner_trail_mode"]).toBe("daily_swing_low");
+
+    // Stage paper trade forwards runner_trail_mode from Screener row / toolbar
+    await waitFor(() => {
+      expect((screen.getByTestId("stage-paper-trade-btn") as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+    });
+    fireEvent.click(screen.getByTestId("stage-paper-trade-btn"));
+    await waitFor(() => expect(lastStageBody).not.toBeNull());
+    expect(lastStageBody?.["runner_trail_mode"]).toBe("daily_swing_low");
 
     // Chart Inspector overlay toggles
     fireEvent.click(screen.getByLabelText("Charts"));

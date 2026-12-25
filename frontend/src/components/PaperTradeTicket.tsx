@@ -32,6 +32,7 @@ interface PaperTradeTicketProps {
   barState: string;
   isFeedStale: boolean;
   circuitState: CircuitState | null;
+  runnerTrailMode?: "atr_pivot" | "daily_swing_low";
   drawerRef?: RefObject<HTMLDivElement | null>;
   onDirectionChange?: (dir: Direction) => void;
   onTradeStaged?: (receipt: PaperTradeUpdateResponse) => void;
@@ -52,6 +53,7 @@ export function PaperTradeTicket({
   barState,
   isFeedStale,
   circuitState,
+  runnerTrailMode = "atr_pivot",
   drawerRef,
   onDirectionChange,
   onTradeStaged,
@@ -253,6 +255,7 @@ export function PaperTradeTicket({
         tick_size: 0.05,
         total_capital: parsedCapital,
         risk_capital_mode: riskCapitalMode,
+        runner_trail_mode: runnerTrailMode,
       });
       setReceipt(res);
       onTradeStaged?.(res);

@@ -7,8 +7,10 @@ Single Responsibility: DuckDB connection lifecycle and pragma enforcement.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from enum import Enum
@@ -21,6 +23,7 @@ from backend.app.core.config import settings
 logger = logging.getLogger(__name__)
 
 _SAFE_VIEW_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_THREAD_LOCAL_LIVE = threading.local()
 
 
 class DuckDBMode(str, Enum):
@@ -78,6 +81,36 @@ def duckdb_connection(
         yield conn
     finally:
         conn.close()
+
+
+@contextmanager
+def shared_live_connection() -> Generator[duckdb.DuckDBPyConnection, None, None]:
+    """Yield a reusable thread-local LIVE DuckDB connection (ARCH-005).
+
+    Avoids per-request ``duckdb.connect(':memory:')`` startup overhead on hot
+    read-only Parquet queries (e.g. Chart Inspector) while guaranteeing zero
+    cross-thread sharing and enforcing LIVE memory/thread pragmas.
+    """
+    desired_cfg = (settings.duckdb.live_limit_mb, settings.duckdb.threads)
+    cached: tuple[duckdb.DuckDBPyConnection, tuple[int, int]] | None = getattr(
+        _THREAD_LOCAL_LIVE, "entry", None
+    )
+    if cached is None or cached[1] != desired_cfg:
+        if cached is not None:
+            with contextlib.suppress(Exception):
+                cached[0].close()
+        conn = get_connection(mode=DuckDBMode.LIVE, database=":memory:")
+        _THREAD_LOCAL_LIVE.entry = (conn, desired_cfg)
+    else:
+        conn = cached[0]
+
+    try:
+        yield conn
+    except Exception:
+        _THREAD_LOCAL_LIVE.entry = None
+        with contextlib.suppress(Exception):
+            conn.close()
+        raise
 
 
 def register_parquet_view(

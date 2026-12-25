@@ -506,3 +506,260 @@ class TestMasterMtfCustomAndParity:
         assert "RSI Divergence" in text
         assert "HAMMER" in text
         assert "BULL_DIV" in text
+
+
+class TestAudit13Fixes:
+    """AUDIT13-01 through AUDIT13-05 regression coverage."""
+
+    def test_audit13_01_skip_last_15m_blocks_1515_fill_not_0915_next_day(self) -> None:
+        from backend.app.strategy.sahil_5param import StrategySignalResult
+
+        # 4 bars: 0=14:15 IST (signal), 1=15:15 IST (09:45 UTC - hits trigger, MUST skip fill),
+        # 2=next day 09:15 IST (03:45 UTC - fills cleanly), 3=next day 10:15 IST (end MTM)
+        rows = [
+            (100.0, 102.0, 99.0, 101.0),
+            (101.0, 105.0, 100.5, 104.0),  # 15:15 IST bar crosses 103.0 trigger
+            (103.2, 106.0, 102.5, 105.0),  # next day 09:15 IST bar fills
+            (105.0, 107.0, 104.0, 106.0),
+        ]
+        times = [
+            datetime(2026, 10, 1, 8, 45, tzinfo=UTC),
+            datetime(2026, 10, 1, 9, 45, tzinfo=UTC),  # 15:15 IST
+            datetime(2026, 10, 2, 3, 45, tzinfo=UTC),  # 09:15 IST next day
+            datetime(2026, 10, 2, 4, 45, tzinfo=UTC),
+        ]
+        df = pd.DataFrame(
+            [
+                {
+                    "bar_open_time": pd.Timestamp(t),
+                    "bar_close_time": pd.Timestamp(t + timedelta(minutes=60)),
+                    "open": o,
+                    "high": h,
+                    "low": lo,
+                    "close": c,
+                    "volume": 10_000,
+                    "is_closed": True,
+                }
+                for t, (o, h, lo, c) in zip(times, rows, strict=True)
+            ]
+        )
+        sig = StrategySignalResult(
+            symbol="INFY",
+            segment="CASH",
+            strategy_key="master_mtf_custom",
+            style_profile=StyleProfile.SWING_CORE,
+            direction="LONG",
+            bar_state="CONFIRMED",
+            is_confirmed_entry=True,
+            status="SIGNAL_FIRED",
+            rejection_reason=None,
+            tf_score=3,
+            adx_14=30.0,
+            plus_di=30.0,
+            minus_di=10.0,
+            rsi_5=28.0,
+            atr_value=2.0,
+            obv_status="PASS",
+            price_action_tag="HAMMER",
+            fib_zone="STRONG_FIB_38",
+            entry_price=103.0,
+            stop_loss=98.0,
+            lot1_target=113.0,
+            bar_close_time_utc=pd.Timestamp(times[0] + timedelta(minutes=60)),
+            confirm_status="HIGH_BREAK_STOP",
+            confirm_level=103.0,
+            pattern_high=102.95,
+            pattern_low=99.0,
+        )
+        rep = BacktestEngine().run(
+            symbol="INFY",
+            segment="CASH",
+            strategy_key="master_mtf_custom",
+            style=StyleProfile.SWING_CORE,
+            trend_df=df,
+            momentum_df=df,
+            exec_df=df,
+            warmup_bars=0,
+            precomputed_signals={0: sig},
+            sahil_params=SahilParams(
+                sl_mode="swing_low",
+                skip_last_15m_entries=True,
+                use_ranked_patterns=True,
+            ),
+            run_mc=False,
+        )
+        diag = rep.overview["diagnostic"]
+        assert diag["blocked_counts"]["last_15m_skipped"] == 1
+        assert rep.open_position_mtm is not None
+        assert rep.open_position_mtm.entry_time_utc.startswith("2026-10-02T03:45:00")
+
+    def test_audit13_02_high_break_stop_cancelled_when_pattern_low_broken_before_fill(self) -> None:
+        from backend.app.strategy.sahil_5param import StrategySignalResult
+
+        # pattern_low = 99.0, initial_sl = 96.0 (lower than pattern_low).
+        # Bar 1 dips to 98.5 (breaks pattern_low WITHOUT breaching initial_sl) -> must cancel!
+        df = _bars(
+            [
+                (100.0, 102.0, 99.0, 101.0),
+                (100.5, 101.0, 98.5, 100.0),
+                (100.5, 106.0, 100.0, 105.0),
+            ],
+            start=datetime(2026, 10, 1, 3, 45, tzinfo=UTC),
+            step_minutes=60,
+        )
+        sig = StrategySignalResult(
+            symbol="TCS",
+            segment="CASH",
+            strategy_key="master_mtf_custom",
+            style_profile=StyleProfile.SWING_CORE,
+            direction="LONG",
+            bar_state="CONFIRMED",
+            is_confirmed_entry=True,
+            status="SIGNAL_FIRED",
+            rejection_reason=None,
+            tf_score=3,
+            adx_14=30.0,
+            plus_di=30.0,
+            minus_di=10.0,
+            rsi_5=28.0,
+            atr_value=2.0,
+            obv_status="PASS",
+            price_action_tag="HAMMER",
+            fib_zone="STRONG_FIB_38",
+            entry_price=102.05,
+            stop_loss=96.0,
+            lot1_target=114.15,
+            bar_close_time_utc=pd.Timestamp(datetime(2026, 10, 1, 4, 45, tzinfo=UTC)),
+            confirm_status="HIGH_BREAK_STOP",
+            confirm_level=102.05,
+            pattern_high=102.0,
+            pattern_low=99.0,
+        )
+        rep = BacktestEngine().run(
+            symbol="TCS",
+            segment="CASH",
+            strategy_key="master_mtf_custom",
+            style=StyleProfile.SWING_CORE,
+            trend_df=df,
+            momentum_df=df,
+            exec_df=df,
+            warmup_bars=0,
+            precomputed_signals={0: sig},
+            sahil_params=SahilParams(
+                sl_mode="swing_low",
+                skip_last_15m_entries=True,
+                use_ranked_patterns=True,
+            ),
+            run_mc=False,
+        )
+        diag = rep.overview["diagnostic"]
+        assert diag["pending_invalidated_sl_count"] == 1
+        assert len(rep.list_of_trades) == 0
+        assert rep.open_position_mtm is None
+
+    def test_audit13_03_format_pattern_badge_short_uses_sell_stop(self) -> None:
+        short_badge = format_pattern_badge(
+            "SHOOTING_STAR", 1, "HIGH_BREAK_STOP", 1420.5, direction="SHORT"
+        )
+        assert "[SELL STOP < ₹1,420.50]" in short_badge
+        long_badge = format_pattern_badge(
+            "HAMMER", 1, "HIGH_BREAK_STOP", 1420.5, direction="LONG"
+        )
+        assert "[BUY STOP > ₹1,420.50]" in long_badge
+
+    @pytest.mark.asyncio
+    async def test_audit13_04_paper_stage_persists_runner_trail_mode_in_snapshot(
+        self, tmp_path: Path
+    ) -> None:
+        import json
+
+        from sqlalchemy import select
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from backend.app.journal.paper_simulator import PaperOrderStageRequest
+        from backend.app.models.tables import Base
+        from backend.app.risk.circuit_breaker import RiskEngineService
+
+        db_file = tmp_path / "audit13_paper.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+
+        sim = PaperTradingSimulator(
+            session_factory=maker,
+            risk_engine=RiskEngineService(session_factory=maker),
+        )
+        upd = await sim.stage_order(
+            PaperOrderStageRequest(
+                symbol="INFY",
+                segment="CASH",
+                strategy_key="master_mtf_custom",
+                style_profile="swing_core",
+                direction="LONG",
+                order_type="BUY_STOP",
+                trigger_price=1500.0,
+                initial_sl=1450.0,
+                lot1_target=1600.0,
+                lot_size=1,
+                runner_trail_mode="daily_swing_low",
+            ),
+            total_capital=1_000_000.0,
+            open_positions_count=0,
+        )
+        async with maker() as s:
+            row = (
+                await s.execute(select(PaperTrade).where(PaperTrade.id == upd.trade_id))
+            ).scalar_one()
+            snap = json.loads(row.five_param_snapshot_json or "{}")
+            assert snap["runner_trail_mode"] == "daily_swing_low"
+        await engine.dispose()
+
+    def test_audit13_05_close_above_high_does_not_double_fire_on_t_plus_2_and_atr_mode_keeps_confirm(  # noqa: E501
+        self,
+    ) -> None:
+        hammer_bars = _bars(
+            [*_pullback_prefix_bull(), (96, 96.5, 92, 93), (95.0, 96.5, 89.0, 96.2)]
+        )
+        t1 = _bars(
+            [(96.0, 98.0, 95.5, 97.5)],
+            start=datetime(2026, 10, 2, 3, 45, tzinfo=UTC),
+        )
+        t2 = _bars(
+            [(97.5, 99.0, 97.0, 98.5)],
+            start=datetime(2026, 10, 2, 4, 45, tzinfo=UTC),
+        )
+        df_t1 = pd.concat([hammer_bars, t1], ignore_index=True)
+        df_t2 = pd.concat([hammer_bars, t1, t2], ignore_index=True)
+        pa_t1 = evaluate_price_action(
+            df_t1,
+            direction="LONG",
+            candle_confirm_mode="close_above_high",
+            ranked_v22=True,
+        )
+        assert pa_t1.triggered is True
+        assert pa_t1.tag == "HAMMER"
+        assert pa_t1.confirm_status == "CONFIRMED"
+
+        pa_t2 = evaluate_price_action(
+            df_t2,
+            direction="LONG",
+            candle_confirm_mode="close_above_high",
+            ranked_v22=True,
+        )
+        assert pa_t2.confirm_status != "CONFIRMED" or pa_t2.tag != "HAMMER"
+
+        # Route master_mtf_custom with sl_mode="atr" through compute_custom_trade_levels
+        e, s, t, err = compute_custom_trade_levels(
+            exec_closed=hammer_bars,
+            atr_val=2.0,
+            direction="LONG",
+            tick_size=0.05,
+            lot1_rr=2.0,
+            sl_mode="atr",
+            confirm_status="HIGH_BREAK_STOP",
+            confirm_level=96.55,
+        )
+        assert err is None
+        assert e is not None and s is not None and t is not None
+        assert round(t - e, 2) == pytest.approx(2.0 * (e - s), abs=0.1)

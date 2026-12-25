@@ -194,6 +194,7 @@ def _base_row(
     confirm_status: str = "NONE",
     confirm_level: float | None = None,
     rsi_div_tag: str = "NONE",
+    runner_trail_mode: str = "atr_pivot",
 ) -> dict[str, Any]:
     # P0-3 invariant: Never emit SIGNAL_FIRED with missing entry / SL / target levels
     if status == "SIGNAL_FIRED" and (
@@ -204,7 +205,7 @@ def _base_row(
         rejection_reason = rejection_reason or "MISSING_LEVELS_GUARD"
     trigger_meta = build_trigger_date_meta(bar_close_iso)
     pattern_badge = format_pattern_badge(
-        pa_tag, pattern_tier, confirm_status, confirm_level
+        pa_tag, pattern_tier, confirm_status, confirm_level, direction=direction
     )
     return {
         "symbol": symbol,
@@ -232,6 +233,7 @@ def _base_row(
         "confirm_level": confirm_level,
         "pattern_badge": pattern_badge,
         "rsi_div_tag": rsi_div_tag,
+        "runner_trail_mode": runner_trail_mode,
         "entry_price": entry_px,
         "stop_loss": sl_px,
         "lot1_target": target_px,
@@ -903,6 +905,7 @@ def _enrich_v22_badges(
                 pa_v22.pattern_tier,
                 pa_v22.confirm_status,
                 pa_v22.confirm_level,
+                direction=direction,
             )
     if not row.get("rsi_div_tag") or row.get("rsi_div_tag") == "NONE":
         row["rsi_div_tag"] = detect_rsi_divergences(exec_df).latest_tag
@@ -1109,6 +1112,7 @@ def evaluate_scanner_strategy(
         confirm_status=sig.confirm_status,
         confirm_level=sig.confirm_level,
         rsi_div_tag=sig.rsi_div_tag,
+        runner_trail_mode=sig.runner_trail_mode,
     )
     if not is_custom:
         row = _enrich_v22_badges(

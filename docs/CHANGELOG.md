@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.46] - 2026-12-25
+### Fixed & Optimized
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged Audit #13 remediation (`AUDIT13-01`–`AUDIT13-05`, off `c4910f8`) plus chart query latency optimizations (`_detect_bullish/bearish_from_arrays`, `shared_live_connection()`, `precomputed_rsi`, pure-Python UTC/IST formatting) keeping Phase 10 chart `p95 <= 100 ms` (`276/276` pytest, `17/17` Vitest, `mypy` `73` files clean, `ruff` clean, `vite build` `1.21s`, `live_db_count_after_suite: 2`).
+
 ## [2.0.45] - 2026-12-25
 ### Added & Changed
 - **[Antigravity]** `README.md`, 28 folder `README.md` files, `assets/screenshots/01..05*.png`, `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2a** release (off `v2.1.0-stable` / `d0d8c5f`) — ranked 10+10 candle pattern engine (`price_action.py`, preserving V2.1 legacy `sahil_5param`), `master_mtf_custom` (`MASTER MTF Custom` with Swing SL/buffer/floor/cap, `2.0R` Lot-1, `daily_swing_low` trail parity, `skip_last_15m_entries`, CSV/XLSX `Candle Pattern` & `RSI Divergence` columns), strictly causal TradingView RSI(14) divergence (`divergence.py`), Screener/Chart/Backtest UI overlays & controls (`271/271` pytest, `17/17` Vitest, `mypy` `73` files clean, `ruff` clean, `vite build` `401ms`).

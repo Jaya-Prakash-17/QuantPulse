@@ -110,22 +110,32 @@ def detect_rsi_divergences(
     range_upper: int = 60,
     include_hidden: bool = True,
     active_lookback: int = 10,
+    precomputed_rsi: pd.Series | None = None,
 ) -> DivergenceScanResult:
     """Compute strictly causal TradingView-exact RSI(14) divergences on closed bars."""
     if df.empty:
         return DivergenceScanResult(latest_tag="NONE", latest_event=None, events=())
 
-    closed = (
-        df[df["is_closed"].astype(bool)].reset_index(drop=True)
-        if "is_closed" in df.columns
-        else df.reset_index(drop=True)
-    )
+    has_closed_col = "is_closed" in df.columns
+    if has_closed_col:
+        closed_mask = df["is_closed"].astype(bool).to_numpy()
+        closed = df.loc[closed_mask].reset_index(drop=True)
+    else:
+        closed_mask = None
+        closed = df.reset_index(drop=True)
     n = len(closed)
     min_needed = rsi_period + pivot_left + pivot_right + 1
     if n < min_needed:
         return DivergenceScanResult(latest_tag="NONE", latest_event=None, events=())
 
-    r_vals = rsi(closed["close"], period=rsi_period).to_numpy(dtype=float)
+    if precomputed_rsi is not None and len(precomputed_rsi) == len(df):
+        r_vals = (
+            precomputed_rsi.loc[closed_mask].to_numpy(dtype=float)
+            if closed_mask is not None
+            else precomputed_rsi.to_numpy(dtype=float)
+        )
+    else:
+        r_vals = rsi(closed["close"], period=rsi_period).to_numpy(dtype=float)
     lows = closed["low"].to_numpy(dtype=float)
     highs = closed["high"].to_numpy(dtype=float)
     times = (

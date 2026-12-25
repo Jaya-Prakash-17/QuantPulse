@@ -78,6 +78,7 @@ class PaperOrderStageRequest:
     five_param_snapshot: dict[str, Any] | None = None
     capa_notes: str | None = None
     risk_capital_mode: str = "CONSERVATIVE"
+    runner_trail_mode: str = "atr_pivot"
     expires_at_utc: datetime | None = None
     ttl_minutes: int | None = None
 
@@ -235,6 +236,7 @@ class PaperTradingSimulator:
         snapshot_payload["margin_pct"] = sized.margin_pct
         snapshot_payload["margin_source"] = sized.margin_source
         snapshot_payload["risk_capital_mode"] = req.risk_capital_mode
+        snapshot_payload["runner_trail_mode"] = req.runner_trail_mode
         snapshot_payload["staged_at_utc"] = datetime.now(UTC).isoformat()
         snapshot_payload["expires_at_utc"] = exp_dt.isoformat() if exp_dt is not None else None
 

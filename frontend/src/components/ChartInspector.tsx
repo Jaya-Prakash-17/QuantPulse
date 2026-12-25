@@ -676,6 +676,11 @@ export function ChartInspector({
               barState={obvPendingClose ? "PROVISIONAL" : selectedSignal?.bar_state ?? "CONFIRMED"}
               isFeedStale={isFeedStale}
               circuitState={circuitState}
+              runnerTrailMode={
+                selectedSignal?.runner_trail_mode === "daily_swing_low"
+                  ? "daily_swing_low"
+                  : "atr_pivot"
+              }
               onDirectionChange={setDirectionOverride}
               onTradeStaged={() => void refreshActivePaperTrades()}
             />

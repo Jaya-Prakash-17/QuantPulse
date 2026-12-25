@@ -288,6 +288,9 @@ class StrategySignalResult:
     rsi_div_tag: str = "NONE"
     confirm_mode: str = "high_break_stop"
     sl_mode: str = "atr"
+    runner_trail_mode: str = "atr_pivot"
+    pattern_high: float | None = None
+    pattern_low: float | None = None
 
 
 class BaseStrategy(Protocol):
@@ -603,7 +606,7 @@ class Sahil5ParamStrategy:
             else None
         )
         sl_cap_reason: str | None = None
-        if cfg.sl_mode == "swing_low":
+        if use_ranked or cfg.sl_mode == "swing_low":
             entry_px, stop_px, target_px, sl_cap_reason = compute_custom_trade_levels(
                 exec_closed=exec_closed,
                 atr_val=atr_val,
@@ -671,6 +674,9 @@ class Sahil5ParamStrategy:
                 rsi_div_tag=div_tag,
                 confirm_mode=cfg.candle_confirm_mode,
                 sl_mode=cfg.sl_mode,
+                runner_trail_mode=cfg.runner_trail_mode,
+                pattern_high=pa.pattern_high,
+                pattern_low=pa.pattern_low,
             )
 
         # Never trigger confirmed entries on PROVISIONAL forming bars (STRAT-002)

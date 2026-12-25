@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
@@ -38,7 +39,7 @@ from backend.app.risk.nse_margin import (
 from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
-from backend.app.storage.duckdb_client import DuckDBMode, duckdb_connection
+from backend.app.storage.duckdb_client import shared_live_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
 from backend.app.strategy.sahil_5param import (
@@ -61,6 +62,7 @@ from backend.data.fno_lots import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
+_IST = ZoneInfo("Asia/Kolkata")
 logger = logging.getLogger(__name__)
 
 _SAFE_SYMBOL_RE = r"^[A-Za-z0-9._&-]{1,64}$"
@@ -792,7 +794,7 @@ def _load_chart_payload_sync(
         return {"symbol": symbol, "interval": interval, "candles": [], "obv_state": "EMPTY"}
 
     fetch_limit = int(limit) + 250
-    with duckdb_connection(mode=DuckDBMode.LIVE) as conn:
+    with shared_live_connection() as conn:
         df = conn.execute(
             "SELECT * FROM read_parquet(?) ORDER BY bar_open_time DESC LIMIT ?",
             [str(path.resolve()), fetch_limit],
@@ -842,7 +844,7 @@ def _load_chart_payload_sync(
     bb = modified_bollinger(df["close"], max(2, bb_period), max(0.2, bb_std))
     rsi_s = rsi(df["close"], max(2, rsi_period))
     rsi14_s = rsi(df["close"], 14)
-    div_scan = detect_rsi_divergences(df, rsi_period=14)
+    div_scan = detect_rsi_divergences(df, rsi_period=14, precomputed_rsi=rsi14_s)
     obv_s = obv(df, closed_only=True)
     adx_p = max(5, adx_period)
     adx_df = (
@@ -908,10 +910,18 @@ def _load_chart_payload_sync(
         else df["bar_open_time"]
     )
     ref_utc = pd.to_datetime(ref_col, utc=True)
-    close_isos = ref_utc.dt.strftime("%Y-%m-%dT%H:%M:%S+00:00").tolist()
-    ref_ist = ref_utc.dt.tz_convert("Asia/Kolkata")
-    trig_dates = ref_ist.dt.strftime("%Y-%m-%d").tolist()
-    trig_times = [f"{hm} IST" for hm in ref_ist.dt.strftime("%H:%M").tolist()]
+    close_isos: list[str] = []
+    trig_dates: list[str] = []
+    trig_times: list[str] = []
+    for ts in ref_utc.tolist():
+        dt_u = datetime.fromtimestamp(int(ts.timestamp()), tz=UTC)
+        dt_i = dt_u.astimezone(_IST)
+        close_isos.append(
+            f"{dt_u.year:04d}-{dt_u.month:02d}-{dt_u.day:02d}"
+            f"T{dt_u.hour:02d}:{dt_u.minute:02d}:{dt_u.second:02d}+00:00"
+        )
+        trig_dates.append(f"{dt_i.year:04d}-{dt_i.month:02d}-{dt_i.day:02d}")
+        trig_times.append(f"{dt_i.hour:02d}:{dt_i.minute:02d} IST")
 
     candles: list[dict[str, Any]] = [
         {

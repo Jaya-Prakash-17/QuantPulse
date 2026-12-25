@@ -187,6 +187,7 @@ class _PendingOrder:
     r5_confluence_grade: str = "C"
     candle_pattern: str = ""
     rsi_div_tag: str = "NONE"
+    pattern_invalidation_level: float | None = None
 
 
 @dataclass(slots=True)
@@ -707,16 +708,37 @@ class BacktestEngine:
                         )
                     )
                 )
+                pattern_inv_hit = pending.pattern_invalidation_level is not None and (
+                    (pending.direction == "LONG" and b_low < pending.pattern_invalidation_level)
+                    or (
+                        pending.direction == "SHORT"
+                        and b_high > pending.pattern_invalidation_level
+                    )
+                )
+                sl_inv_hit = (
+                    (pending.direction == "LONG" and b_low <= pending.initial_sl)
+                    or (pending.direction == "SHORT" and b_high >= pending.initial_sl)
+                    or pattern_inv_hit
+                )
+                skip_this_1515_bar = (
+                    strategy_key == "master_mtf_custom"
+                    and cfg.skip_last_15m_entries
+                    and is_last_15m_ist(bar_open_t)
+                )
                 if i >= pending.expires_at_idx:
                     pending_expired_count += 1
                     pending = None
+                elif skip_this_1515_bar:
+                    # AUDIT13-01: Still invalidate on SL/pattern breach; skip fill on 15:15 IST bar
+                    if sl_inv_hit:
+                        pending_invalidated_sl_count += 1
+                        pending = None
+                    else:
+                        blocked_counts["last_15m_skipped"] += 1
                 elif gap_open_chase:
                     gap_chase_rejected_count += 1
                     pending = None
-                elif (
-                    (pending.direction == "LONG" and b_low <= pending.initial_sl)
-                    or (pending.direction == "SHORT" and b_high >= pending.initial_sl)
-                ):
+                elif sl_inv_hit:
                     pending_invalidated_sl_count += 1
                     pending = None
                 else:
@@ -917,6 +939,15 @@ class BacktestEngine:
                         and strategy_key == "master_mtf_custom"
                     )
                     ttl_bars = 3 if is_confirm_stop else max(1, eff_max_pending_bars)
+                    pat_inv_lvl = (
+                        (
+                            sig.pattern_low
+                            if sig.direction == "LONG"
+                            else sig.pattern_high
+                        )
+                        if sig.confirm_status == "HIGH_BREAK_STOP"
+                        else None
+                    )
                     pending = _PendingOrder(
                         direction=sig.direction,
                         trigger_price=sig.entry_price,
@@ -929,6 +960,7 @@ class BacktestEngine:
                         r5_confluence_grade=sig.r5_confluence_grade,
                         candle_pattern=sig.price_action_tag,
                         rsi_div_tag=sig.rsi_div_tag,
+                        pattern_invalidation_level=pat_inv_lvl,
                     )
 
         audit_inputs = [
@@ -1745,6 +1777,8 @@ class BacktestEngine:
             confirm_status: str = "NONE",
             confirm_level: float | None = None,
             rsi_div_tag: str = "NONE",
+            pattern_high: float | None = None,
+            pattern_low: float | None = None,
         ) -> StrategySignalResult:
             return StrategySignalResult(
                 symbol=symbol,
@@ -1774,6 +1808,8 @@ class BacktestEngine:
                 confirm_status=confirm_status,
                 confirm_level=confirm_level,
                 rsi_div_tag=rsi_div_tag,
+                pattern_high=pattern_high,
+                pattern_low=pattern_low,
             )
 
         # Non-sahil Swing/Positional scanner strategies
@@ -1937,10 +1973,6 @@ class BacktestEngine:
             return None, "scope_guard"
         if style == StyleProfile.DAY_TRADING:
             return None, "scope_guard"
-        if is_custom and params.skip_last_15m_entries:
-            open_times = cache.get("e_open_times") or []
-            if bar_idx < len(open_times) and is_last_15m_ist(open_times[bar_idx]):
-                return None, "last_15m_skipped"
         if t_idx < 27 or m_idx < 9:
             return None, "trend_adx_lt_20"
 
@@ -2072,7 +2104,7 @@ class BacktestEngine:
                 first_block = first_block or "price_action_wait"
                 continue
 
-            if is_custom and params.sl_mode == "swing_low":
+            if is_custom:
                 c_entry, c_sl, c_tgt, c_err = compute_custom_trade_levels(
                     exec_closed=exec_win,
                     atr_val=atr_v,
@@ -2105,6 +2137,8 @@ class BacktestEngine:
                         confirm_status=pa.confirm_status,
                         confirm_level=pa.confirm_level,
                         rsi_div_tag=div_tag_i,
+                        pattern_high=pa.pattern_high,
+                        pattern_low=pa.pattern_low,
                     ),
                     None,
                 )

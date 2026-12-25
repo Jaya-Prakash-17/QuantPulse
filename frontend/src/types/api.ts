@@ -253,6 +253,7 @@ export interface ScreenerSignalRow {
   confirm_level?: number | null;
   pattern_badge?: string;
   rsi_div_tag?: "BULL_DIV" | "BEAR_DIV" | "HID_BULL" | "HID_BEAR" | "NONE" | string;
+  runner_trail_mode?: "atr_pivot" | "daily_swing_low" | string;
   entry_price: number | null;
   stop_loss: number | null;
   lot1_target: number | null;
@@ -548,6 +549,7 @@ export interface StagePaperOrderPayload {
   tick_size: number;
   total_capital: number;
   risk_capital_mode?: RiskCapitalMode;
+  runner_trail_mode?: "atr_pivot" | "daily_swing_low";
   capa_notes?: string | null;
 }
 
@@ -596,6 +598,7 @@ export interface PaperTradeRow {
   mtm_unrealized_pnl?: number | null;
   last_simulated_bar_utc?: string | null;
   staged_at_utc?: string | null;
+  runner_trail_mode?: "atr_pivot" | "daily_swing_low" | string;
 }
 
 export interface PaperSimulationSummary {

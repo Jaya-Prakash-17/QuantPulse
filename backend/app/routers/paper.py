@@ -45,6 +45,7 @@ class StagePaperOrderBody(BaseModel):
     tick_size: float = Field(default=0.05, gt=0.0)
     total_capital: float = Field(default=1_000_000.0, gt=0.0)
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
+    runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     capa_notes: str | None = Field(default=None, max_length=2000)
     expires_at_utc: datetime | None = None
     ttl_minutes: int | None = Field(default=None, ge=1)
@@ -129,6 +130,7 @@ def _serialize_paper_trade(t: PaperTrade) -> dict[str, Any]:
         "mtm_unrealized_pnl": snap.get("mtm_unrealized_pnl"),
         "last_simulated_bar_utc": snap.get("last_simulated_bar_utc"),
         "staged_at_utc": snap.get("staged_at_utc"),
+        "runner_trail_mode": snap.get("runner_trail_mode", "atr_pivot"),
     }
 
 
@@ -157,6 +159,7 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
                 tick_size=payload.tick_size,
                 capa_notes=payload.capa_notes,
                 risk_capital_mode=payload.risk_capital_mode.value,
+                runner_trail_mode=payload.runner_trail_mode,
                 expires_at_utc=payload.expires_at_utc,
                 ttl_minutes=payload.ttl_minutes,
             ),

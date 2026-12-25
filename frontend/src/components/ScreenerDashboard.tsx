@@ -243,6 +243,7 @@ export function ScreenerDashboard({
   const [customConfirmMode, setCustomConfirmMode] = useState<"high_break_stop" | "close_above_high">("high_break_stop");
   const [customSwingLb, setCustomSwingLb] = useState<number>(7);
   const [customLot1Rr, setCustomLot1Rr] = useState<number>(2.0);
+  const [customRunnerTrailMode, setCustomRunnerTrailMode] = useState<"atr_pivot" | "daily_swing_low">("atr_pivot");
 
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
   const [miniLoading, setMiniLoading] = useState<boolean>(false);
@@ -467,6 +468,7 @@ export function ScreenerDashboard({
               candle_confirm_mode: customConfirmMode,
               swing_lookback: customSwingLb,
               lot1_rr: customLot1Rr,
+              runner_trail_mode: customRunnerTrailMode,
             }
           : {}),
       });
@@ -490,6 +492,7 @@ export function ScreenerDashboard({
     api,
     customConfirmMode,
     customLot1Rr,
+    customRunnerTrailMode,
     customSwingLb,
     customTierFilter,
     exchange,
@@ -1074,6 +1077,21 @@ export function ScreenerDashboard({
                 className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
               />
             </label>
+            <label className="inline-flex items-center gap-1 text-slate-300">
+              Runner
+              <select
+                aria-label="Runner Trail Mode"
+                data-testid="screener-runner-trail-mode"
+                value={customRunnerTrailMode}
+                onChange={(e) =>
+                  setCustomRunnerTrailMode(e.target.value as "atr_pivot" | "daily_swing_low")
+                }
+                className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              >
+                <option value="atr_pivot">ATR Pivot</option>
+                <option value="daily_swing_low">Daily Swing</option>
+              </select>
+            </label>
           </div>
         )}
 
@@ -1393,6 +1411,12 @@ export function ScreenerDashboard({
         barState={selectedRow?.bar_state ?? "CONFIRMED"}
         isFeedStale={isFeedStale}
         circuitState={circuitState}
+        runnerTrailMode={
+          selectedRow?.runner_trail_mode === "daily_swing_low" ||
+          (strategyKey === "master_mtf_custom" && customRunnerTrailMode === "daily_swing_low")
+            ? "daily_swing_low"
+            : "atr_pivot"
+        }
         drawerRef={ticketDrawerRef}
         onDirectionChange={setTicketDirectionOverride}
         onTradeStaged={() => void refreshActivePaperTrades()}
