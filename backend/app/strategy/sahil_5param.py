@@ -192,20 +192,36 @@ def compute_custom_trade_levels(
         entry = round_to_tick(sig_low - tick_size, tick_size)
 
     lookback = max(3, min(20, int(swing_lookback)))
-    if sl_mode == "daily_swing_low" and daily_closed is not None and len(daily_closed) >= 2:
-        win = daily_closed.tail(lookback)
+    buf = max(0.0, float(sl_buffer_atr)) * atr_val
+    use_daily_combo = (
+        sl_mode == "daily_swing_low"
+        and daily_closed is not None
+        and len(daily_closed) >= 2
+    )
+    if use_daily_combo:
+        assert daily_closed is not None
+        daily_win = daily_closed.tail(lookback)
+        exec_win = exec_closed.tail(max(lookback, 7))
+        if direction == "LONG":
+            swing_ref = min(float(daily_win["low"].min()), float(exec_win["low"].min()))
+            raw_sl = swing_ref - buf
+        else:
+            swing_ref = max(float(daily_win["high"].max()), float(exec_win["high"].max()))
+            raw_sl = swing_ref + buf
     else:
         win = exec_closed.tail(lookback)
-    buf = max(0.0, float(sl_buffer_atr)) * atr_val
+        raw_sl = (
+            float(win["low"].min()) - buf
+            if direction == "LONG"
+            else float(win["high"].max()) + buf
+        )
     if direction == "LONG":
-        raw_sl = float(win["low"].min()) - buf
         sl = round_to_tick(raw_sl, tick_size)
         if (entry - sl) < atr_val:
             sl = round_to_tick(entry - atr_val, tick_size)
         risk_pts = entry - sl
         tgt = round_to_tick(entry + lot1_rr * risk_pts, tick_size)
     else:
-        raw_sl = float(win["high"].max()) + buf
         sl = round_to_tick(raw_sl, tick_size)
         if (sl - entry) < atr_val:
             sl = round_to_tick(entry + atr_val, tick_size)

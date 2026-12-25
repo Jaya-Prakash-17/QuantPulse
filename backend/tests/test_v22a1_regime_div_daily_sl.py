@@ -165,7 +165,9 @@ class TestDailySwingLowSL:
         assert round(e_f - sl_f, 2) >= 1.0
 
     def test_short_mirror_and_fallback_without_daily_df(self) -> None:
-        exec_df = _make_hourly_bars(8, start=datetime(2026, 6, 10, 4, 0, tzinfo=UTC))
+        exec_df = _make_hourly_bars(
+            8, start=datetime(2026, 6, 10, 4, 0, tzinfo=UTC), base_price=100.0, step_val=0.0
+        )
         exec_df.loc[exec_df.index[-1], ["open", "high", "low", "close"]] = [
             100.0,
             100.8,
@@ -720,3 +722,83 @@ class TestAudit15SingleTfDivergence:
         for tr in rep.list_of_trades:
             assert tr.rsi_div_hourly == "NONE"
             assert tr.divergence_priority <= 1
+
+
+class TestAudit17DailySwingIntradayPullback:
+    """AUDIT17-01: Include causal intraday closed exec swing extreme in daily_swing_low SL."""
+
+    def test_audit17_long_intraday_pullback_below_prior_daily_lows(self) -> None:
+        daily_df = _make_daily_bars(
+            [102.0, 102.0, 102.0, 102.0, 102.0],
+            start=datetime(2026, 6, 1, 3, 45, tzinfo=UTC),
+        )
+        daily_df["low"] = 100.0
+        exec_df = _make_hourly_bars(
+            8,
+            start=datetime(2026, 6, 6, 3, 45, tzinfo=UTC),
+            base_price=100.5,
+            step_val=0.0,
+        )
+        exec_df.loc[exec_df.index[-3], "low"] = 96.0
+        exec_df.loc[exec_df.index[-1], ["open", "high", "low", "close"]] = [
+            98.8,
+            99.45,
+            98.5,
+            99.4,
+        ]
+        entry, sl, tgt, err = compute_custom_trade_levels(
+            exec_closed=exec_df,
+            atr_val=0.8,
+            direction="LONG",
+            tick_size=0.05,
+            lot1_rr=2.0,
+            sl_mode="daily_swing_low",
+            swing_lookback=5,
+            sl_buffer_atr=0.25,
+            max_sl_pct=8.0,
+            daily_closed=daily_df,
+        )
+        assert err is None
+        assert entry == 99.5
+        # Anchored to min(100.0, 96.0) - 0.25 * 0.8 = 95.80 (NOT 99.5 - 0.8 = 98.70)
+        assert sl is not None and sl <= 95.8
+        assert sl == 95.8
+        assert tgt == 106.9
+
+    def test_audit17_short_intraday_bounce_above_prior_daily_highs(self) -> None:
+        daily_df = _make_daily_bars(
+            [98.0, 98.0, 98.0, 98.0, 98.0],
+            start=datetime(2026, 6, 1, 3, 45, tzinfo=UTC),
+        )
+        daily_df["high"] = 100.0
+        exec_df = _make_hourly_bars(
+            8,
+            start=datetime(2026, 6, 6, 3, 45, tzinfo=UTC),
+            base_price=99.5,
+            step_val=0.0,
+        )
+        exec_df.loc[exec_df.index[-3], "high"] = 104.0
+        exec_df.loc[exec_df.index[-1], ["open", "high", "low", "close"]] = [
+            101.2,
+            101.5,
+            100.55,
+            100.6,
+        ]
+        entry, sl, tgt, err = compute_custom_trade_levels(
+            exec_closed=exec_df,
+            atr_val=0.8,
+            direction="SHORT",
+            tick_size=0.05,
+            lot1_rr=2.0,
+            sl_mode="daily_swing_low",
+            swing_lookback=5,
+            sl_buffer_atr=0.25,
+            max_sl_pct=8.0,
+            daily_closed=daily_df,
+        )
+        assert err is None
+        assert entry == 100.5
+        # Anchored to max(100.0, 104.0) + 0.25 * 0.8 = 104.20 (NOT 100.5 + 0.8 = 101.30)
+        assert sl is not None and sl >= 104.2
+        assert sl == 104.2
+        assert tgt == 93.1
