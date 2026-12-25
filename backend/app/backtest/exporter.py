@@ -151,6 +151,8 @@ _TRADE_HEADERS: list[str] = [
     "Total Charges",
     "Net P&L",
     "Realized R",
+    "Actual Risk (INR)",
+    "Trade R",
 ]
 
 
@@ -184,6 +186,8 @@ def _trade_to_row(tr: dict[str, Any]) -> list[Any]:
         tr.get("total_charges"),
         tr.get("net_pnl"),
         tr.get("realized_r"),
+        tr.get("actual_risk_rupees"),
+        tr.get("trade_r"),
     ]
 
 
@@ -199,6 +203,7 @@ _CURRENCY_HEADER_NAMES: frozenset[str] = frozenset(
         "Gross P&L",
         "Total Charges",
         "Net P&L",
+        "Actual Risk (INR)",
     }
 )
 _BATCH_TRADE_HEADERS: list[str] = ["Batch #", *_TRADE_HEADERS]
@@ -330,6 +335,8 @@ _BATCH_HEADERS: list[str] = [
     "Avg R",
     "Skewness",
     "Rollovers",
+    "Data Start",
+    "Data End",
     "Status / Mode",
 ]
 
@@ -350,6 +357,8 @@ def _batch_row_values(r: dict[str, Any]) -> list[Any]:
         r.get("avg_r", r.get("expectancy_r", 0.0)),
         r.get("skewness"),
         r.get("rollover_count", 0),
+        sanitize_spreadsheet_cell(str(r.get("data_start") or "")),
+        sanitize_spreadsheet_cell(str(r.get("data_end") or "")),
         sanitize_spreadsheet_cell(str(r.get("data_mode") or "")),
     ]
 

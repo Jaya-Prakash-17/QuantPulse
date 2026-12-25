@@ -731,6 +731,8 @@ class PaperTradingSimulator:
         empirical_accuracy_pct: float = 21.0,
         simulate_fno_rollover: bool = True,
         rollover_basis_pct: float = 0.0055,
+        skip_rollover_within_days: int = 3,
+        immediate_breakeven_on_lot1: bool = True,
     ) -> dict[str, Any]:
         """Idempotently replay closed Parquet candles across PENDING/OPEN paper trades."""
         ref_utc = (
@@ -1014,8 +1016,14 @@ class PaperTradingSimulator:
                             if trade.entry_time_utc.tzinfo is None
                             else trade.entry_time_utc.astimezone(UTC)
                         ).astimezone(_IST).date()
+                        days_to_exp = (exp_d - entry_ist_d).days
+                        near_expiry_open = (
+                            skip_rollover_within_days > 0
+                            and 0 <= days_to_exp <= skip_rollover_within_days
+                        )
                         if (
                             bar_ist_d >= roll_d
+                            and not near_expiry_open
                             and entry_ist_d <= roll_d
                             and ym not in rolled_months
                         ):
@@ -1130,6 +1138,7 @@ class PaperTradingSimulator:
                             exec_df=work,
                             exec_tf_override=exec_tf,
                             daily_df=trade_daily_df,
+                            immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                         )
                     snap["last_simulated_bar_utc"] = bar_close_dt.isoformat()
 
@@ -1210,6 +1219,7 @@ class PaperTradingSimulator:
         exec_df: pd.DataFrame | None = None,
         exec_tf_override: str | None = None,
         daily_df: pd.DataFrame | None = None,
+        immediate_breakeven_on_lot1: bool = True,
     ) -> bool:
         """Ratchet & continuously trail Lot 2 SL via shared runner_trail.py (P1-2, RISK-006)."""
         if (
@@ -1373,6 +1383,7 @@ class PaperTradingSimulator:
             daily_atr5_floor=daily_atr5_floor,
             breakeven_already_armed=be_armed,
             tick_size=eff_tick,
+            immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
         )
         if trail.should_ratchet:
             trade.current_sl = round(trail.new_sl, 4)

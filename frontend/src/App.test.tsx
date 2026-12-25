@@ -1030,8 +1030,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     fireEvent.click(screen.getByLabelText("Backtest"));
     await waitFor(() => expect(screen.getByTestId("toggle-global-properties-btn")).toBeTruthy());
 
-    // Open global Properties and switch slippage mode ticks -> percent (resets to "0.05")
+    // Open global Properties — default is now percent (0.05%); verify mode switches reset safely
     fireEvent.click(screen.getByTestId("toggle-global-properties-btn"));
+    expect((screen.getByTestId("slippage-mode-select") as HTMLSelectElement).value).toBe("percent");
+    expect((screen.getByTestId("slippage-value-input") as HTMLInputElement).value).toBe("0.05");
+    fireEvent.change(screen.getByTestId("slippage-mode-select"), {
+      target: { value: "ticks" },
+    });
     expect((screen.getByTestId("slippage-value-input") as HTMLInputElement).value).toBe("2");
     fireEvent.change(screen.getByTestId("slippage-mode-select"), {
       target: { value: "percent" },
@@ -1039,6 +1044,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     expect((screen.getByTestId("slippage-value-input") as HTMLInputElement).value).toBe("0.05");
     expect(screen.getByTestId("slippage-hint").textContent).toContain("0.0005");
     expect(screen.getByTestId("toolbar-slippage-pill").textContent).toContain("0.05%");
+    expect((screen.getByTestId("toggle-immediate-be-lot1") as HTMLInputElement).checked).toBe(true);
 
     fireEvent.change(screen.getByTestId("slippage-value-input"), {
       target: { value: "0.05" },

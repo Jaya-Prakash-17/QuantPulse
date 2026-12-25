@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.43] - 2026-12-25
+### Added & Fixed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged QuantPulse V2.1 Backtest & Data Reliability Upgrade (6 upgrades on `main`, off `71ced77`): vectorized `15:30 IST` clamp on `read_candles`/`heal_engine`, blocked silent `lot_size=1` F&O fallback + anomalous lot-notional audit, `immediate_breakeven_on_lot1=True` (Backtest ↔ Paper parity + UI toggle), dynamic `max_futures_lots=None` + dual `realized_r`/`trade_r` (`Actual Risk (INR)`), `skip_rollover_within_days=3` + default `0.05%` percent slippage, and per-symbol `data_start`/`data_end` coverage (`241/241` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `378ms`).
+
 ## [2.0.42] - 2026-12-25
 ### Fixed & Added
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged `AUDIT8-01`–`AUDIT8-03` batch export reconciliation on `main` (off `3ce8e4d`): separated closed `all_trades` from `open_mtm_trades` (`"Open Positions (MTM)"` 4th `.xlsx` sheet), distinct `_trades_` vs `_summary_` batch CSV filenames, `"Batch #"` + `"Symbol Trade #"` headers with header-name-based `_CURRENCY_HEADER_NAMES` formatting (`235/235` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `998ms`).

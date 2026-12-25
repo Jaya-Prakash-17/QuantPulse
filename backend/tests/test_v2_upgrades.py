@@ -1103,3 +1103,451 @@ def test_batch_backtest_exports_individual_trades_for_verification(
     srows = list(csv.reader(io.StringIO(csv_summary.read_text(encoding="utf-8-sig"))))
     assert srows[0][0] == "Symbol"
     assert "Batch #" not in srows[0]
+
+
+def test_v21_upgrade1_read_candles_clamps_stale_1615_ist_to_1530_ist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    from backend.app.storage.parquet_store import read_candles
+
+    ist = ZoneInfo("Asia/Kolkata")
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    stale_df = pd.DataFrame(
+        [
+            {
+                "bar_open_time": datetime(2026, 12, 22, 15, 15, tzinfo=ist).astimezone(UTC),
+                "bar_close_time": datetime(2026, 12, 22, 16, 15, tzinfo=ist).astimezone(UTC),
+                "open": 100.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": 101.0,
+                "volume": 10_000,
+                "oi": pd.NA,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            },
+            {
+                "bar_open_time": datetime(2026, 12, 22, 14, 15, tzinfo=ist).astimezone(UTC),
+                "bar_close_time": datetime(2026, 12, 22, 15, 15, tzinfo=ist).astimezone(UTC),
+                "open": 99.0,
+                "high": 101.0,
+                "low": 98.0,
+                "close": 100.0,
+                "volume": 12_000,
+                "oi": pd.NA,
+                "is_closed": True,
+                "source": "GROWW_HIST",
+            },
+        ]
+    )
+    write_candles(stale_df, "NSE", "FNO", "1H", "CLAMPTEST")
+    loaded = read_candles("NSE", "FNO", "1H", "CLAMPTEST")
+    closes_ist = pd.to_datetime(loaded["bar_close_time"], utc=True).dt.tz_convert(ist)
+    assert closes_ist.iloc[0].hour == 15 and closes_ist.iloc[0].minute == 30
+    assert closes_ist.iloc[1].hour == 15 and closes_ist.iloc[1].minute == 15
+
+
+def test_v21_upgrade2_blocks_silent_qty2_fno_fallback_and_tags_cash_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    dummy_df = _daily_bar_df(
+        [
+            (datetime(2026, 1, 1, 3, 45, tzinfo=UTC) + timedelta(days=i), 100, 101, 99, 100)
+            for i in range(10)
+        ]
+    )
+    seen_segments: list[str] = []
+
+    def _fake_load(_exch: str, seg: str, _sym: str, _style: Any) -> Any:
+        return (dummy_df, dummy_df, dummy_df, False, dummy_df, dummy_df, dummy_df)
+
+    def _fake_run(self: Any, **kw: Any) -> Any:
+        seen_segments.append(kw["segment"])
+        return SimpleNamespace(
+            overview={
+                "total_trades": 0,
+                "win_rate_pct": 0.0,
+                "profit_factor": None,
+                "net_profit": 0.0,
+                "net_profit_pct": 0.0,
+                "max_drawdown_pct": 0.0,
+                "data_mode": "MTF",
+            },
+            performance_summary={"all": SimpleNamespace(skewness=None)},
+            open_position_mtm=None,
+            list_of_trades=[],
+            properties={
+                "cost_schedule_version": "2026-04-01",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-10",
+            },
+            cost_schedule_version="2026-04-01",
+        )
+
+    monkeypatch.setattr(backtest_router, "_load_mtf_frames", _fake_load)
+    monkeypatch.setattr(
+        backtest_router,
+        "resolve_contract_lot_size",
+        lambda **_kw: (1, "DEFAULT_FALLBACK", None),
+    )
+    monkeypatch.setattr(backtest_router.BacktestEngine, "run", _fake_run)
+
+    # cash_fallback_on_oversized=False -> rejected cleanly with MISSING_FNO_LOT_SIZE
+    res_skip = backtest_router._run_batch_backtest_sync(
+        symbols=["IREDA"],
+        exchange="NSE",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style=backtest_router.StyleProfile.POSITIONAL,
+        initial_capital=1_000_000.0,
+        start_date=None,
+        end_date=None,
+        directions=("LONG",),
+        cash_fallback_on_oversized=False,
+        sahil_params=None,
+    )
+    assert res_skip["symbols_tested"] == 0
+    assert res_skip["symbols_failed"] == 1
+    assert "MISSING_FNO_LOT_SIZE" in res_skip["errors"][0]["error"]
+    assert seen_segments == []
+
+    # cash_fallback_on_oversized=True -> runs as CASH and tags data_mode
+    res_fb = backtest_router._run_batch_backtest_sync(
+        symbols=["IREDA"],
+        exchange="NSE",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style=backtest_router.StyleProfile.POSITIONAL,
+        initial_capital=1_000_000.0,
+        start_date=None,
+        end_date=None,
+        directions=("LONG",),
+        cash_fallback_on_oversized=True,
+        sahil_params=None,
+    )
+    assert seen_segments == ["CASH"]
+    assert res_fb["results"][0]["data_mode"] == "MTF_LOT_SIZE_MISSING_CASH_FALLBACK"
+
+
+@pytest.mark.asyncio
+async def test_v21_upgrade3_immediate_breakeven_on_lot1_exit_backtest_and_paper_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.app.backtest.engine import BacktestEngine
+    from backend.app.strategy.sahil_5param import StrategySignalResult, StyleProfile
+
+    start_h = datetime(2026, 4, 15, 3, 45, tzinfo=UTC)
+    bars = [
+        (start_h + timedelta(hours=0), 99.0, 100.0, 98.0, 99.5),     # 0: signal
+        (start_h + timedelta(hours=1), 99.5, 101.0, 99.0, 100.5),    # 1: entry ~100.10
+        (start_h + timedelta(hours=2), 100.5, 116.0, 100.2, 115.0),  # 2: T1=115 hit (<15 bars)
+        (start_h + timedelta(hours=3), 114.0, 115.0, 108.0, 110.0),  # 3: pullback above BE
+        (start_h + timedelta(hours=4), 109.0, 110.0, 99.0, 99.5),    # 4: drops to entry (NOT SL=90)
+    ]
+    h_df = _daily_bar_df(bars)
+    h_df["bar_close_time"] = [b[0] + timedelta(hours=1) for b in bars]
+    sig = StrategySignalResult(
+        symbol="BEFAST",
+        segment="CASH",
+        strategy_key="sahil_5param",
+        style_profile=StyleProfile.SWING_CORE,
+        direction="LONG",
+        bar_state="CONFIRMED",
+        is_confirmed_entry=True,
+        status="SIGNAL_FIRED",
+        rejection_reason=None,
+        tf_score=3,
+        adx_14=32.0,
+        plus_di=30.0,
+        minus_di=14.0,
+        rsi_5=26.0,
+        atr_value=5.0,
+        obv_status="PASS",
+        price_action_tag="HAMMER",
+        fib_zone="STRONG_FIB_38",
+        entry_price=100.0,
+        stop_loss=90.0,
+        lot1_target=115.0,
+        bar_close_time_utc=pd.Timestamp(start_h + timedelta(hours=1)),
+    )
+    bt = BacktestEngine().run(
+        symbol="BEFAST",
+        segment="CASH",
+        style=StyleProfile.SWING_CORE,
+        trend_df=h_df,
+        momentum_df=h_df,
+        exec_df=h_df,
+        initial_capital=1_000_000.0,
+        lot_size=1,
+        warmup_bars=0,
+        mc_runs=1_000,
+        precomputed_signals={0: sig},
+        simulate_circuit_breaker=False,
+        immediate_breakeven_on_lot1=True,
+    )
+    assert len(bt.list_of_trades) == 1
+    tr = bt.list_of_trades[0]
+    assert tr.breakeven_trailed is True
+    assert tr.exit_reason == "BREAKEVEN_TRAIL_SL"
+    assert tr.lot2_exit_price >= 99.5
+
+    # Parity check in PaperTradingSimulator
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    engine, sf, sim = await _make_isolated_sim(tmp_path)
+    try:
+        t0 = datetime.now(UTC) + timedelta(hours=2)
+        p_bars = [
+            (t0 + timedelta(hours=0), 99.5, 101.0, 99.0, 100.5),
+            (t0 + timedelta(hours=1), 100.5, 116.0, 100.2, 115.0),
+            (t0 + timedelta(hours=2), 114.0, 115.0, 108.0, 110.0),
+            (t0 + timedelta(hours=3), 109.0, 110.0, 99.0, 99.5),
+        ]
+        p_df = _daily_bar_df(p_bars)
+        p_df["bar_close_time"] = [b[0] + timedelta(hours=1) for b in p_bars]
+        write_candles(p_df, "NSE", "CASH", "1H", "BEPAPER")
+        staged = await sim.stage_order(
+            PaperOrderStageRequest(
+                symbol="BEPAPER",
+                segment="CASH",
+                strategy_key="sahil_5param",
+                style_profile="swing_core",
+                direction="LONG",
+                order_type="BUY_STOP",
+                trigger_price=100.0,
+                initial_sl=90.0,
+                lot1_target=115.0,
+                lot_size=1,
+            ),
+            total_capital=1_000_000.0,
+        )
+        res = await sim.simulate_from_parquet_candles(
+            exchange="NSE", as_of_utc=t0 + timedelta(hours=6)
+        )
+        assert res["lot1_hit_count"] == 1
+        assert res["closed_count"] == 1
+        async with sf() as session:
+            done = (
+                await session.execute(
+                    select(PaperTrade).where(PaperTrade.id == staged.trade_id)
+                )
+            ).scalar_one()
+            assert done.status == "CLOSED"
+            assert done.lot2_exit_price is not None and done.lot2_exit_price >= 99.5
+    finally:
+        await engine.dispose()
+
+
+def test_v21_upgrade4_dynamic_max_futures_lots_and_trade_r() -> None:
+    from backend.app.backtest.engine import BacktestEngine
+    from backend.app.risk.sizer import calculate_position_size
+    from backend.app.strategy.sahil_5param import StrategySignalResult, StyleProfile
+
+    sized = calculate_position_size(
+        segment="FNO",
+        total_capital=100_000_000.0,
+        one_r_rupees=192_307.0,
+        size_multiplier=1.0,
+        entry_price=10_000.0,
+        stop_loss=9_850.0,
+        lot_size=65,
+    )
+    assert sized.approved is True
+    assert sized.lots_count > 2
+    assert sized.lots_count == 19
+
+    # Verify SimulatedBacktestTrade.trade_r == round(net_pnl / actual_risk_rupees, 4)
+    start_d = datetime(2026, 4, 1, 3, 45, tzinfo=UTC)
+    df = _daily_bar_df(
+        [
+            (start_d + timedelta(days=0), 9990.0, 10000.0, 9980.0, 9995.0),
+            (start_d + timedelta(days=1), 9995.0, 10010.0, 9990.0, 10005.0),
+            (start_d + timedelta(days=2), 10005.0, 10010.0, 9840.0, 9860.0),
+        ]
+    )
+    sig = StrategySignalResult(
+        symbol="DYNR",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style_profile=StyleProfile.POSITIONAL,
+        direction="LONG",
+        bar_state="CONFIRMED",
+        is_confirmed_entry=True,
+        status="SIGNAL_FIRED",
+        rejection_reason=None,
+        tf_score=3,
+        adx_14=32.0,
+        plus_di=30.0,
+        minus_di=14.0,
+        rsi_5=26.0,
+        atr_value=50.0,
+        obv_status="PASS",
+        price_action_tag="HAMMER",
+        fib_zone="STRONG_FIB_38",
+        entry_price=10_000.0,
+        stop_loss=9_850.0,
+        lot1_target=10_300.0,
+        bar_close_time_utc=pd.Timestamp(start_d + timedelta(hours=6, minutes=15)),
+    )
+    rep = BacktestEngine().run(
+        symbol="DYNR",
+        segment="FNO",
+        style=StyleProfile.POSITIONAL,
+        trend_df=df,
+        momentum_df=df,
+        exec_df=df,
+        initial_capital=100_000_000.0,
+        lot_size=65,
+        warmup_bars=0,
+        mc_runs=1_000,
+        precomputed_signals={0: sig},
+        simulate_circuit_breaker=False,
+        simulate_fno_rollover=False,
+    )
+    assert len(rep.list_of_trades) == 1
+    tr = rep.list_of_trades[0]
+    expected_actual_risk = round(abs(tr.entry_price - tr.initial_sl) * tr.total_qty, 2)
+    assert tr.actual_risk_rupees == expected_actual_risk
+    assert tr.trade_r == pytest.approx(round(tr.net_pnl / expected_actual_risk, 4), abs=1e-4)
+
+
+def test_v21_upgrade5_near_expiry_rollover_skip_vs_normal_expiry_rollover() -> None:
+    from datetime import date
+
+    from backend.app.backtest.engine import BacktestEngine
+    from backend.app.strategy.sahil_5param import StrategySignalResult, StyleProfile
+
+    def _run_window(start_d: date, end_d: date) -> int:
+        days: list[tuple[datetime, float, float, float, float]] = []
+        cur = start_d
+        while cur <= end_d:
+            if cur.weekday() < 5:
+                days.append((datetime(cur.year, cur.month, cur.day, 3, 45, tzinfo=UTC),
+                             1000.0, 1005.0, 995.0, 1000.0))
+            cur += timedelta(days=1)
+        df = _daily_bar_df(days)
+        sig = StrategySignalResult(
+            symbol="NEARR",
+            segment="FNO",
+            strategy_key="sahil_5param",
+            style_profile=StyleProfile.POSITIONAL,
+            direction="LONG",
+            bar_state="CONFIRMED",
+            is_confirmed_entry=True,
+            status="SIGNAL_FIRED",
+            rejection_reason=None,
+            tf_score=3,
+            adx_14=32.0,
+            plus_di=30.0,
+            minus_di=14.0,
+            rsi_5=26.0,
+            atr_value=5.0,
+            obv_status="PASS",
+            price_action_tag="HAMMER",
+            fib_zone="STRONG_FIB_38",
+            entry_price=1000.0,
+            stop_loss=990.0,
+            lot1_target=1200.0,
+            bar_close_time_utc=pd.Timestamp(days[0][0] + timedelta(hours=6, minutes=15)),
+        )
+        rep = BacktestEngine().run(
+            symbol="NEARR",
+            segment="FNO",
+            style=StyleProfile.POSITIONAL,
+            trend_df=df,
+            momentum_df=df,
+            exec_df=df,
+            initial_capital=1_000_000.0,
+            lot_size=100,
+            warmup_bars=0,
+            mc_runs=1_000,
+            precomputed_signals={0: sig},
+            simulate_circuit_breaker=False,
+            simulate_fno_rollover=True,
+            skip_rollover_within_days=3,
+        )
+        assert rep.open_position_mtm is not None
+        return rep.open_position_mtm.rollover_count
+
+    # Sep 2025 expiry is Tue 2025-09-30: enter Fri 2025-09-26 (4d? use Mon 2025-09-29 -> 1d)
+    assert _run_window(date(2025, 9, 26), date(2025, 10, 3)) == 0
+    # Enter 15+ days before Sep 2025 expiry -> rolls normally
+    assert _run_window(date(2025, 9, 12), date(2025, 10, 3)) == 1
+
+
+def test_v21_upgrade6_batch_coverage_data_start_data_end_in_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    dummy_df = _daily_bar_df(
+        [
+            (datetime(2025, 1, 1, 3, 45, tzinfo=UTC) + timedelta(days=i), 100, 101, 99, 100)
+            for i in range(5)
+        ]
+    )
+    monkeypatch.setattr(
+        backtest_router,
+        "_load_mtf_frames",
+        lambda *_a, **_kw: (dummy_df, dummy_df, dummy_df, False, dummy_df, dummy_df, dummy_df),
+    )
+    monkeypatch.setattr(
+        backtest_router,
+        "resolve_contract_lot_size",
+        lambda **_kw: (100, "NSE_FO_MKTLOTS_CSV", None),
+    )
+    monkeypatch.setattr(
+        backtest_router.BacktestEngine,
+        "run",
+        lambda self, **_kw: SimpleNamespace(
+            overview={
+                "total_trades": 0,
+                "win_rate_pct": 0.0,
+                "profit_factor": None,
+                "net_profit": 0.0,
+                "net_profit_pct": 0.0,
+                "max_drawdown_pct": 0.0,
+                "data_mode": "MTF",
+            },
+            performance_summary={"all": SimpleNamespace(skewness=None)},
+            open_position_mtm=None,
+            list_of_trades=[],
+            properties={
+                "cost_schedule_version": "2026-04-01",
+                "start_date": "2025-01-01",
+                "end_date": "2026-12-24",
+            },
+            cost_schedule_version="2026-04-01",
+        ),
+    )
+
+    batch_out = backtest_router._run_batch_backtest_sync(
+        symbols=["INFY"],
+        exchange="NSE",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style=backtest_router.StyleProfile.POSITIONAL,
+        initial_capital=1_000_000.0,
+        start_date=None,
+        end_date=None,
+        directions=("LONG",),
+        cash_fallback_on_oversized=True,
+        sahil_params=None,
+    )
+    assert batch_out["results"][0]["data_start"] == "2025-01-01"
+    assert batch_out["results"][0]["data_end"] == "2026-12-24"
+
+    xlsx = export_batch_backtest(
+        batch_out, fmt="xlsx", output_path=tmp_path / "batch_cov.xlsx"
+    )
+    wb = load_workbook(xlsx)
+    ws = wb["Per-Symbol Breakdown"]
+    hdr = [c.value for c in ws[1]]
+    row = dict(zip(hdr, [c.value for c in ws[2]], strict=True))
+    assert row["Data Start"] == "2025-01-01"
+    assert row["Data End"] == "2026-12-24"

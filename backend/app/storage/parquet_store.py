@@ -14,6 +14,7 @@ import os
 import re
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pyarrow as pa
@@ -22,6 +23,9 @@ import pyarrow.parquet as pq
 from backend.app.core.config import REPO_ROOT, settings
 
 logger = logging.getLogger(__name__)
+_IST = ZoneInfo("Asia/Kolkata")
+_NON_INTRADAY_INTERVALS = frozenset({"1D", "1W", "1M"})
+_NSE_CLOSE_MINS_IST = 15 * 60 + 30
 
 # SEC-003: Strict path-component validation (allows '&' for NSE tickers like M&M, GET&D)
 _SAFE_PART_RE = re.compile(r"^[A-Za-z0-9._&-]{1,64}$")
@@ -149,6 +153,32 @@ def write_candles(
     return target
 
 
+def clamp_intraday_session_close(df: pd.DataFrame, interval: str) -> pd.DataFrame:
+    """Vectorized clamp of stale intraday bar_close_time > 15:30 IST to 15:30 IST (UTC)."""
+    if (
+        df.empty
+        or interval in _NON_INTRADAY_INTERVALS
+        or "bar_open_time" not in df.columns
+        or "bar_close_time" not in df.columns
+    ):
+        return df
+    open_ist = pd.to_datetime(df["bar_open_time"], utc=True).dt.tz_convert(_IST)
+    close_ist = pd.to_datetime(df["bar_close_time"], utc=True).dt.tz_convert(_IST)
+    open_mins = open_ist.dt.hour * 60 + open_ist.dt.minute
+    close_mins = close_ist.dt.hour * 60 + close_ist.dt.minute
+    mask = (open_mins < _NSE_CLOSE_MINS_IST) & (
+        (close_ist.dt.date > open_ist.dt.date) | (close_mins > _NSE_CLOSE_MINS_IST)
+    )
+    if not mask.any():
+        return df
+    out = df.copy()
+    session_close_ist = open_ist.loc[mask].dt.normalize() + pd.Timedelta(
+        hours=15, minutes=30
+    )
+    out.loc[mask, "bar_close_time"] = session_close_ist.dt.tz_convert("UTC")
+    return out
+
+
 def read_candles(
     exchange: str,
     segment: str,
@@ -160,7 +190,7 @@ def read_candles(
     if not path.is_file():
         return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
     table = pq.read_table(path, schema=CANDLE_SCHEMA)
-    return table.to_pandas()
+    return clamp_intraday_session_close(table.to_pandas(), interval)
 
 
 def append_candles(

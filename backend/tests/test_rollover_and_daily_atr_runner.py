@@ -148,6 +148,7 @@ def test_fno_rollover_statutory_basis_and_flat_override() -> None:
         simulate_circuit_breaker=False,
         simulate_fno_rollover=True,
         rollover_basis_pct=0.0055,
+        skip_rollover_within_days=0,
     )
     mtm_l = rep_long.open_position_mtm
     assert mtm_l is not None
@@ -182,6 +183,7 @@ def test_fno_rollover_statutory_basis_and_flat_override() -> None:
         simulate_circuit_breaker=False,
         simulate_fno_rollover=True,
         rollover_flat_inr_per_lot=3000.0,
+        skip_rollover_within_days=0,
     )
     mtm_f = rep_flat.open_position_mtm
     assert mtm_f is not None
@@ -214,6 +216,7 @@ def test_fno_rollover_statutory_basis_and_flat_override() -> None:
         simulate_circuit_breaker=False,
         simulate_fno_rollover=True,
         rollover_basis_pct=0.0055,
+        skip_rollover_within_days=0,
     )
     mtm_s = rep_short.open_position_mtm
     assert mtm_s is not None
@@ -284,6 +287,7 @@ def test_closed_trade_multi_expiry_rollover_net_pnl_and_equity_parity() -> None:
         simulate_circuit_breaker=False,
         simulate_fno_rollover=True,
         rollover_basis_pct=0.0055,
+        skip_rollover_within_days=0,
     )
     assert len(rep.list_of_trades) == 1
     tr = rep.list_of_trades[0]
@@ -352,6 +356,7 @@ def test_1h_runner_uses_daily_atr_floor_and_tf_aware_base() -> None:
         mc_runs=1_000,
         precomputed_signals={0: _sig(entry=1000.0, sl=990.0, target=1015.0)},
         simulate_circuit_breaker=False,
+        immediate_breakeven_on_lot1=False,
     )
     assert rep_with_daily.properties["exec_tf"] == "1H"
     assert rep_with_daily.properties["runner_min_base_bars"] == 15
@@ -375,6 +380,7 @@ def test_1h_runner_uses_daily_atr_floor_and_tf_aware_base() -> None:
         mc_runs=1_000,
         precomputed_signals={0: _sig(entry=1000.0, sl=990.0, target=1015.0)},
         simulate_circuit_breaker=False,
+        immediate_breakeven_on_lot1=False,
     )
     assert len(rep_no_daily.list_of_trades) == 1
     assert rep_no_daily.list_of_trades[0].exit_reason == "BREAKEVEN_TRAIL_SL"

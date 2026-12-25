@@ -139,6 +139,8 @@ class SimulatedBacktestTrade:
     rollover_count: int = 0
     rollover_charges: float = 0.0
     rollover_slippage: float = 0.0
+    actual_risk_rupees: float = 0.0
+    trade_r: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +200,8 @@ class _OpenPosition:
     rollover_count: int = 0
     rollover_charges: float = 0.0
     rollover_slippage: float = 0.0
+    actual_risk_rupees: float = 0.0
+    trade_r: float = 0.0
     rolled_expiries: set[date] = field(default_factory=set)
 
 
@@ -264,6 +268,8 @@ class BacktestEngine:
         simulate_fno_rollover: bool = True,
         rollover_basis_pct: float = 0.0055,
         rollover_flat_inr_per_lot: float | None = None,
+        skip_rollover_within_days: int = 3,
+        immediate_breakeven_on_lot1: bool = True,
         run_mc: bool = True,
         risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
     ) -> BacktestReport:
@@ -571,17 +577,25 @@ class BacktestEngine:
                     single_lot_exit_mode=single_lot_exit_mode,
                     min_base_bars=runner_min_base_bars,
                     pivot_lookback=runner_pivot_lookback,
+                    immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                 )
                 if closed_trade is None and simulate_fno_rollover and position.segment == "FNO":
                     exp_dt = nse_monthly_expiry_date(trade_dt.year, trade_dt.month)
                     roll_dt = nse_rollover_target_date(exp_dt)
                     next_dt = bar_dates_arr[i + 1] if i < sim_end_idx else None
+                    entry_dt_val = position.entry_time_utc.date()
+                    days_to_exp = (exp_dt - entry_dt_val).days
+                    near_expiry_open = (
+                        skip_rollover_within_days > 0
+                        and 0 <= days_to_exp <= skip_rollover_within_days
+                    )
                     crossed_roll = (
                         exp_dt not in position.rolled_expiries
-                        and position.entry_time_utc.date() <= roll_dt
+                        and not near_expiry_open
+                        and entry_dt_val <= roll_dt
                         and (
                             (next_dt is not None and trade_dt <= roll_dt < next_dt)
-                            or (trade_dt > roll_dt and position.entry_time_utc.date() < exp_dt)
+                            or (trade_dt > roll_dt and entry_dt_val < exp_dt)
                         )
                     )
                     if crossed_roll:
@@ -786,6 +800,7 @@ class BacktestEngine:
                                 single_lot_exit_mode=single_lot_exit_mode,
                                 min_base_bars=runner_min_base_bars,
                                 pivot_lookback=runner_pivot_lookback,
+                                immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                             )
                             if closed_same is not None:
                                 if closed_same.is_open_mtm:
@@ -1056,6 +1071,8 @@ class BacktestEngine:
             "simulate_fno_rollover": simulate_fno_rollover,
             "rollover_basis_pct": rollover_basis_pct,
             "rollover_flat_inr_per_lot": rollover_flat_inr_per_lot,
+            "skip_rollover_within_days": skip_rollover_within_days,
+            "immediate_breakeven_on_lot1": immediate_breakeven_on_lot1,
             "runner_min_base_bars": runner_min_base_bars,
             "runner_pivot_lookback": runner_pivot_lookback,
             "data_hash": data_hash,
@@ -1153,6 +1170,7 @@ class BacktestEngine:
         single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
         min_base_bars: int = 5,
         pivot_lookback: int = 5,
+        immediate_breakeven_on_lot1: bool = True,
     ) -> SimulatedBacktestTrade | None:
         trade_dt = bar_close_t.date()
         slip = self._cost_engine.compute_slippage_per_unit(
@@ -1272,6 +1290,7 @@ class BacktestEngine:
                 tick_size=tick_size,
                 min_base_bars=min_base_bars,
                 pivot_lookback=pivot_lookback,
+                immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
             )
             if trail_res.breakeven_armed:
                 pos.breakeven_trailed = True
@@ -1355,6 +1374,8 @@ class BacktestEngine:
         gross_rounded = round(gross_pnl - pos.rollover_slippage, 2)
         net_pnl = round(gross_rounded - total_charges, 2)
         realized_r = (net_pnl / pos.planned_r_rupees) if pos.planned_r_rupees > 0 else 0.0
+        actual_risk_rupees = round(abs(pos.entry_price - pos.initial_sl) * pos.total_qty, 2)
+        trade_r = round(net_pnl / actual_risk_rupees, 4) if actual_risk_rupees > 0 else 0.0
 
         return SimulatedBacktestTrade(
             trade_id=pos.trade_id,
@@ -1387,6 +1408,8 @@ class BacktestEngine:
             rollover_count=pos.rollover_count,
             rollover_charges=round(pos.rollover_charges, 2),
             rollover_slippage=round(pos.rollover_slippage, 2),
+            actual_risk_rupees=actual_risk_rupees,
+            trade_r=trade_r,
         )
 
     @staticmethod

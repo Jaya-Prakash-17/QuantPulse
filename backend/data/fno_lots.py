@@ -176,6 +176,55 @@ def upsert_fno_lot_sizes(
     return len(records)
 
 
+def _detect_anomalous_lot_notionals(
+    records: list[FnoLotRecord],
+    *,
+    min_notional_inr: float = 100_000.0,
+    max_notional_inr: float = 5_000_000.0,
+) -> list[dict[str, Any]]:
+    """Flag synced F&O lots whose 1-lot notional falls outside [₹1L, ₹50L] using latest 1D."""
+    import pandas as pd
+
+    from backend.app.core.config import REPO_ROOT, settings
+
+    fno_1d_dir = REPO_ROOT / settings.storage.data_dir / "parquet" / "NSE" / "FNO" / "1D"
+    if not fno_1d_dir.is_dir():
+        return []
+    anomalies: list[dict[str, Any]] = []
+    for rec in records:
+        p = fno_1d_dir / f"{rec.symbol}.parquet"
+        if not p.is_file():
+            continue
+        try:
+            closes = pd.read_parquet(p, columns=["close"])
+            if closes.empty:
+                continue
+            last_close = float(closes["close"].dropna().iloc[-1])
+        except Exception:
+            continue
+        if last_close <= 0:
+            continue
+        notional = round(rec.lot_size * last_close, 2)
+        if notional > max_notional_inr or notional < min_notional_inr:
+            anomalies.append(
+                {
+                    "symbol": rec.symbol,
+                    "lot_size": rec.lot_size,
+                    "last_close": round(last_close, 2),
+                    "one_lot_notional_inr": notional,
+                    "flag": "ABOVE_50L" if notional > max_notional_inr else "BELOW_1L",
+                }
+            )
+            logger.warning(
+                "Anomalous F&O lot notional for %s: lot=%d * close=%.2f = ₹%,.0f",
+                rec.symbol,
+                rec.lot_size,
+                last_close,
+                notional,
+            )
+    return anomalies
+
+
 def sync_official_nse_lot_sizes(
     *,
     db_path: Path | None = None,
@@ -196,14 +245,20 @@ def sync_official_nse_lot_sizes(
         raise RuntimeError("Parsed zero F&O lot records from NSE fo_mktlots.csv.")
 
     count = upsert_fno_lot_sizes(records, db_path=db_path)
+    anomalies = _detect_anomalous_lot_notionals(records)
     sample = {r.symbol: r.lot_size for r in records[:8]}
-    logger.info("Synced %d official NSE F&O lot sizes into SQLite.", count)
+    logger.info(
+        "Synced %d official NSE F&O lot sizes into SQLite (%d anomalous notionals).",
+        count,
+        len(anomalies),
+    )
     return {
         "status": "ok",
         "source": "NSE_FO_MKTLOTS_CSV",
         "symbols_synced": count,
         "effective_month": records[0].effective_month,
         "sample": sample,
+        "anomalous_lots": anomalies,
     }
 
 

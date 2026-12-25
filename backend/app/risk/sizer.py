@@ -69,7 +69,7 @@ def calculate_position_size(
     entry_price: float,
     stop_loss: float,
     lot_size: int = 1,
-    max_futures_lots: int = 2,
+    max_futures_lots: int | None = None,
     max_notional_pct: float = 20.0,
     open_positions_count: int = 0,
     max_concurrent_positions: int = 5,
@@ -294,8 +294,21 @@ def calculate_position_size(
                 margin_source=margin_source,
             )
 
-        lots = min(max_futures_lots, max_lots_by_risk, max_lots_by_margin)
-        margin_capped = max_lots_by_margin < min(max_futures_lots, max_lots_by_risk)
+        if max_futures_lots is not None:
+            lots = min(max_futures_lots, max_lots_by_risk, max_lots_by_margin)
+            margin_capped = max_lots_by_margin < min(max_futures_lots, max_lots_by_risk)
+        else:
+            max_notional_rupees = total_capital * (max_notional_pct / 100.0)
+            max_lots_by_notional = (
+                max(1, math.floor(max_notional_rupees / per_lot_notional))
+                if per_lot_notional > 0
+                else 1
+            )
+            lots = min(max_lots_by_risk, max_lots_by_margin, max_lots_by_notional)
+            margin_capped = (
+                max_lots_by_margin < max_lots_by_risk
+                and max_lots_by_margin <= max_lots_by_notional
+            )
         total_qty = lots * lot_size
         if lots >= 2:
             lot1_lots = lots // 2

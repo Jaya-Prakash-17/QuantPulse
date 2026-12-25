@@ -158,6 +158,7 @@ class TestPositionSizerAndBreakevenTrail:
             entry_price=24_000.0,
             stop_loss=23_950.0,  # 50 pts * 75 = 3,750/lot
             lot_size=75,
+            max_futures_lots=2,
         )
         assert two_lots.approved is True
         assert two_lots.lots_count == 2

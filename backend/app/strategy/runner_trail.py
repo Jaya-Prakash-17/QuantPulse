@@ -76,6 +76,7 @@ def compute_runner_trail_stop(
     tick_size: float = 0.05,
     min_base_bars: int | None = None,
     pivot_lookback: int | None = None,
+    immediate_breakeven_on_lot1: bool = True,
 ) -> RunnerTrailResult:
     """Compute monotonic Breakeven + ATR(5) pivotal runner trailing stop."""
     default_min_base, default_pivot_lb = runner_base_params(exec_tf)
@@ -100,10 +101,24 @@ def compute_runner_trail_stop(
         next_sl = round_to_tick(be_res.new_sl, tick_size)
         armed = True
 
-    # Monotonic pivotal ATR(5) runner trail once breakeven is armed
+    if lot1_exited and immediate_breakeven_on_lot1:
+        be_px = round_to_tick(entry_price, tick_size)
+        armed = True
+        if direction == "LONG":
+            next_sl = max(next_sl, be_px)
+        elif direction == "SHORT":
+            next_sl = min(next_sl, be_px)
+
+    # Monotonic pivotal ATR(5) runner trail once breakeven is armed and base bars mature
+    pivot_ready = (
+        breakeven_already_armed
+        or be_res.should_ratchet
+        or len(bars_since_lot1) >= eff_min_base
+    )
     if (
         armed
         and lot1_exited
+        and pivot_ready
         and eff_atr is not None
         and eff_atr > 0.0
         and not bars_since_lot1.empty

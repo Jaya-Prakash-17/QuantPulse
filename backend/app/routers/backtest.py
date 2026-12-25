@@ -87,6 +87,8 @@ class BacktestRunRequest(BaseModel):
     simulate_fno_rollover: bool = True
     rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
     rollover_flat_inr_per_lot: float | None = Field(default=None, ge=0.0, le=50_000.0)
+    skip_rollover_within_days: int = Field(default=3, ge=0, le=15)
+    immediate_breakeven_on_lot1: bool = True
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
 
 
@@ -108,6 +110,8 @@ class BatchBacktestRequest(BaseModel):
     simulate_fno_rollover: bool = True
     rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
     rollover_flat_inr_per_lot: float | None = Field(default=None, ge=0.0, le=50_000.0)
+    skip_rollover_within_days: int = Field(default=3, ge=0, le=15)
+    immediate_breakeven_on_lot1: bool = True
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
 
 
@@ -224,6 +228,8 @@ def _run_backtest_subprocess(
     simulate_fno_rollover: bool = True,
     rollover_basis_pct: float = 0.0055,
     rollover_flat_inr_per_lot: float | None = None,
+    skip_rollover_within_days: int = 3,
+    immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
@@ -258,6 +264,8 @@ def _run_backtest_subprocess(
         simulate_fno_rollover=simulate_fno_rollover,
         rollover_basis_pct=rollover_basis_pct,
         rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
+        skip_rollover_within_days=skip_rollover_within_days,
+        immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
         risk_capital_mode=risk_capital_mode,
     )
 
@@ -352,6 +360,8 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 simulate_fno_rollover=payload.simulate_fno_rollover,
                 rollover_basis_pct=payload.rollover_basis_pct,
                 rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+                skip_rollover_within_days=payload.skip_rollover_within_days,
+                immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
                 risk_capital_mode=payload.risk_capital_mode,
             )
             report = await loop.run_in_executor(pool, fn)
@@ -361,6 +371,16 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
     serialized = _serialize_report(report)
     serialized["properties"]["lot_size_source"] = lot_src
     serialized["properties"]["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
+    if payload.segment == "FNO" and lot_src == "DEFAULT_FALLBACK" and resolved_lot <= 1:
+        warn_msg = (
+            "WARNING: MISSING_FNO_LOT_SIZE (lot_source=DEFAULT_FALLBACK, lot_size=1). "
+            "Run Sync NSE F&O Lots before trusting F&O contract P&L."
+        )
+        serialized["warnings"].append(warn_msg)
+        diag = serialized["overview"].get("diagnostic")
+        if isinstance(diag, dict):
+            prev_note = str(diag.get("summary_note") or "")
+            diag["summary_note"] = f"{warn_msg} | {prev_note}" if prev_note else warn_msg
 
     async with write_session() as session:
         session.add(
@@ -410,6 +430,8 @@ def _run_batch_backtest_sync(
     simulate_fno_rollover: bool = True,
     rollover_basis_pct: float = 0.0055,
     rollover_flat_inr_per_lot: float | None = None,
+    skip_rollover_within_days: int = 3,
+    immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
 ) -> dict[str, Any]:
     engine = BacktestEngine()
@@ -431,13 +453,38 @@ def _run_batch_backtest_sync(
         if not sym:
             continue
         try:
-            t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
-                exchange, segment, sym, style
-            )
-            lot, _, _ = resolve_contract_lot_size(symbol=sym, segment=segment)
+            lot, lot_source, _ = resolve_contract_lot_size(symbol=sym, segment=segment)
+            eff_seg = segment
+            lot_missing_cash_fallback = False
+            if segment == "FNO" and lot_source == "DEFAULT_FALLBACK" and lot <= 1:
+                if not cash_fallback_on_oversized:
+                    errors.append(
+                        {
+                            "symbol": sym,
+                            "error": (
+                                "MISSING_FNO_LOT_SIZE: Run Sync NSE F&O Lots "
+                                "before F&O backtest."
+                            ),
+                        }
+                    )
+                    continue
+                eff_seg = "CASH"
+                lot = 1
+                lot_missing_cash_fallback = True
+            try:
+                t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
+                    exchange, eff_seg, sym, style
+                )
+            except FileNotFoundError:
+                if lot_missing_cash_fallback:
+                    t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
+                        exchange, segment, sym, style
+                    )
+                else:
+                    raise
             rep = engine.run(
                 symbol=sym,
-                segment=segment,
+                segment=eff_seg,
                 exchange=exchange,
                 strategy_key=strategy_key,
                 style=style,
@@ -462,6 +509,8 @@ def _run_batch_backtest_sync(
                 simulate_fno_rollover=simulate_fno_rollover,
                 rollover_basis_pct=rollover_basis_pct,
                 rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
+                skip_rollover_within_days=skip_rollover_within_days,
+                immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                 risk_capital_mode=risk_capital_mode,
             )
             ov = rep.overview
@@ -493,6 +542,15 @@ def _run_batch_backtest_sync(
                 if rep.list_of_trades
                 else 0.0
             )
+            data_mode_val = str(ov.get("data_mode", "MTF"))
+            if lot_missing_cash_fallback:
+                data_mode_val = f"{data_mode_val}_LOT_SIZE_MISSING_CASH_FALLBACK"
+            data_start_val = str(rep.properties.get("start_date") or "")
+            data_end_val = str(rep.properties.get("end_date") or "")
+            if (not data_start_val or not data_end_val) and not e_df.empty:
+                open_ts = pd.to_datetime(e_df["bar_open_time"], utc=True)
+                data_start_val = data_start_val or str(open_ts.min().date())
+                data_end_val = data_end_val or str(open_ts.max().date())
             rows.append(
                 {
                     "symbol": sym,
@@ -511,7 +569,9 @@ def _run_batch_backtest_sync(
                     "max_drawdown_pct": float(ov["max_drawdown_pct"]),
                     "expectancy_r": round(exp_r, 3),
                     "skewness": all_m.skewness if all_m else None,
-                    "data_mode": str(ov.get("data_mode", "MTF")),
+                    "data_mode": data_mode_val,
+                    "data_start": data_start_val,
+                    "data_end": data_end_val,
                 }
             )
             for tr in rep.list_of_trades:
@@ -614,6 +674,8 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             simulate_fno_rollover=payload.simulate_fno_rollover,
             rollover_basis_pct=payload.rollover_basis_pct,
             rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+            skip_rollover_within_days=payload.skip_rollover_within_days,
+            immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
             risk_capital_mode=payload.risk_capital_mode,
         )
         return await loop.run_in_executor(pool, fn)

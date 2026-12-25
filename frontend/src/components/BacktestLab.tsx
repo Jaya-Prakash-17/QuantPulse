@@ -121,8 +121,8 @@ export function BacktestLab({
   // April 1, 2026 Cost & Slippage Controls
   const [sttSellPctStr, setSttSellPctStr] = useState<string>(segment === "FNO" ? "0.05" : "0.10");
   const [brokerageStr, setBrokerageStr] = useState<string>("20");
-  const [slippageMode, setSlippageMode] = useState<"ticks" | "rupees" | "percent">("ticks");
-  const [slippageValStr, setSlippageValStr] = useState<string>("2");
+  const [slippageMode, setSlippageMode] = useState<"ticks" | "rupees" | "percent">("percent");
+  const [slippageValStr, setSlippageValStr] = useState<string>("0.05");
   const [includeDp, setIncludeDp] = useState<boolean>(segment === "CASH");
   const [mcMode, setMcMode] = useState<"bootstrap" | "permutation">("bootstrap");
   const [mcRunsStr, setMcRunsStr] = useState<string>("10000");
@@ -130,6 +130,7 @@ export function BacktestLab({
   const [simulateRollover, setSimulateRollover] = useState<boolean>(segment === "FNO");
   const [rolloverBasisPctStr, setRolloverBasisPctStr] = useState<string>("0.55");
   const [rolloverFlatStr, setRolloverFlatStr] = useState<string>("0");
+  const [immediateBreakevenOnLot1, setImmediateBreakevenOnLot1] = useState<boolean>(true);
   const [riskCapitalMode, setRiskCapitalMode] = useState<RiskCapitalMode>("CONSERVATIVE");
   const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
 
@@ -379,6 +380,7 @@ export function BacktestLab({
               const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
               return v > 0 ? v : null;
             })(),
+          immediate_breakeven_on_lot1: immediateBreakevenOnLot1,
           risk_capital_mode: riskCapitalMode,
           cost_overrides: {
             stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
@@ -432,6 +434,7 @@ export function BacktestLab({
             const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
             return v > 0 ? v : null;
           })(),
+        immediate_breakeven_on_lot1: immediateBreakevenOnLot1,
         risk_capital_mode: riskCapitalMode,
         cost_overrides: {
           stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
@@ -660,6 +663,15 @@ export function BacktestLab({
               <option value="CONSERVATIVE">CONSERVATIVE (1R = Capital / OAS)</option>
               <option value="DEDICATED_RISK">DEDICATED_RISK (1R = Capital × OBS)</option>
             </select>
+          </label>
+          <label className="col-span-2 flex items-center gap-2 pt-1 font-sans text-[11px] text-slate-300">
+            <input
+              type="checkbox"
+              data-testid="toggle-immediate-be-lot1"
+              checked={immediateBreakevenOnLot1}
+              onChange={(e) => setImmediateBreakevenOnLot1(e.target.checked)}
+            />
+            Immediate Breakeven SL on Lot 1 Exit
           </label>
           {(segment === "FNO" || mode === "batch") && (
             <>
@@ -1084,6 +1096,7 @@ export function BacktestLab({
                         <th className="py-2 px-2">Max DD %</th>
                         <th className="py-2 px-2">Expectancy R</th>
                         <th className="py-2 px-2">Skew</th>
+                        <th className="py-2 px-2">Coverage</th>
                         <th className="py-2 px-2">Mode</th>
                       </tr>
                     </thead>
@@ -1125,6 +1138,11 @@ export function BacktestLab({
                             {formatNum(r.expectancy_r, 3)}R
                           </td>
                           <td className="py-1.5 px-2">{formatNum(r.skewness, 2)}</td>
+                          <td className="py-1.5 px-2 whitespace-nowrap text-[10px] text-slate-400">
+                            {r.data_start && r.data_end
+                              ? `${r.data_start.slice(0, 7)} → ${r.data_end.slice(0, 7)}`
+                              : "—"}
+                          </td>
                           <td className="py-1.5 px-2 font-sans text-[10px] text-slate-400">{r.data_mode}</td>
                         </tr>
                       ))}
@@ -1482,7 +1500,17 @@ export function BacktestLab({
                                 </div>
                               </td>
                               <td className="tabular-mono py-1.5 text-slate-100">
-                                {formatNum(tr.realized_r)}R
+                                <div title="Portfolio R (Net P&L / Capital ÷ OAS)">
+                                  {formatNum(tr.realized_r)}R
+                                </div>
+                                {tr.trade_r !== undefined && tr.trade_r !== 0 && (
+                                  <div
+                                    title={`Trade R (Net P&L / Actual Risk ${formatInr(tr.actual_risk_rupees ?? 0)})`}
+                                    className="text-[9px] text-cyan-300"
+                                  >
+                                    TR {formatNum(tr.trade_r)}R
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           );

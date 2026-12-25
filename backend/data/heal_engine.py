@@ -32,6 +32,7 @@ from backend.app.core.credentials import CredentialService
 from backend.app.storage.csv_importer import resample_1d_to_htf
 from backend.app.storage.parquet_store import (
     CANDLE_SCHEMA,
+    clamp_intraday_session_close,
     parquet_path,
     read_candles,
     write_candles,
@@ -619,9 +620,10 @@ def heal_single_symbol(
                 merged_1h["bar_open_time"] = pd.to_datetime(merged_1h["bar_open_time"], utc=True)
                 merged_1h = merged_1h.drop_duplicates(subset=["bar_open_time"], keep="first")
                 merged_1h = merged_1h.sort_values("bar_open_time").reset_index(drop=True)
+                merged_1h = clamp_intraday_session_close(merged_1h, "1H")
                 write_candles(merged_1h, "NSE", seg, "1H", clean)
             else:
-                write_candles(df_1h, "NSE", seg, "1H", clean)
+                write_candles(clamp_intraday_session_close(df_1h, "1H"), "NSE", seg, "1H", clean)
 
     mark_actions_applied(clean, db_path=db_path)
     last_bar_str = str(pd.Timestamp(df_1d["bar_open_time"].iloc[-1]).date())

@@ -642,6 +642,8 @@ export interface SimulatedBacktestTrade {
   net_pnl: number;
   planned_r_rupees: number;
   realized_r: number;
+  actual_risk_rupees?: number;
+  trade_r?: number;
   lot1_exit_time_utc?: string | null;
   r2_trigger_tag?: string;
   r5_confluence_grade?: string;
@@ -684,6 +686,8 @@ export interface BatchBacktestPayload {
   simulate_fno_rollover?: boolean;
   rollover_basis_pct?: number;
   rollover_flat_inr_per_lot?: number | null;
+  skip_rollover_within_days?: number;
+  immediate_breakeven_on_lot1?: boolean;
   risk_capital_mode?: RiskCapitalMode;
   cost_overrides?: {
     stt_sell_pct?: number | null;
@@ -711,6 +715,8 @@ export interface BatchBacktestRow {
   expectancy_r: number;
   skewness: number | null;
   data_mode: string;
+  data_start?: string;
+  data_end?: string;
 }
 
 export interface BatchBacktestDiagnostics {
@@ -778,6 +784,8 @@ export interface BacktestRunPayload {
   simulate_fno_rollover?: boolean;
   rollover_basis_pct?: number;
   rollover_flat_inr_per_lot?: number | null;
+  skip_rollover_within_days?: number;
+  immediate_breakeven_on_lot1?: boolean;
   risk_capital_mode?: RiskCapitalMode;
   cost_overrides?: {
     stt_sell_pct?: number | null;
