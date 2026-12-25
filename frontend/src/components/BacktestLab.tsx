@@ -913,6 +913,11 @@ export function BacktestLab({
           <button
             type="button"
             data-testid="bt-export-csv-btn"
+            title={
+              mode === "batch" && batchReport?.all_trades?.length
+                ? `Export ${batchReport.all_trades.length} individual trade(s) as CSV`
+                : "Export trade list as CSV"
+            }
             disabled={
               isExporting || (mode === "batch" ? !batchReport : !report)
             }
@@ -925,6 +930,11 @@ export function BacktestLab({
           <button
             type="button"
             data-testid="bt-export-xlsx-btn"
+            title={
+              mode === "batch"
+                ? `Export Summary, Per-Symbol Breakdown, and ${batchReport?.all_trades?.length ?? 0} individual trade(s) (.xlsx)`
+                : "Export 3-sheet backtest report (.xlsx)"
+            }
             disabled={
               isExporting || (mode === "batch" ? !batchReport : !report)
             }

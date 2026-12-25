@@ -187,6 +187,22 @@ def _trade_to_row(tr: dict[str, Any]) -> list[Any]:
     ]
 
 
+_TRADE_CURRENCY_COLS = (12, 13, 14, 15, 16, 20, 21, 22, 23, 24)
+
+
+def _populate_trades_sheet(ws: Any, trade_rows: list[list[Any]]) -> None:
+    ws.append(_TRADE_HEADERS)
+    _style_header(ws)
+    for row in trade_rows:
+        ws.append(row)
+    for row_idx in range(2, len(trade_rows) + 2):
+        for col_idx in _TRADE_CURRENCY_COLS:
+            cell = ws.cell(row=row_idx, column=col_idx)
+            if isinstance(cell.value, int | float):
+                cell.number_format = _INR_FORMAT
+    _autofit_columns(ws)
+
+
 def export_single_backtest(
     report: dict[str, Any],
     *,
@@ -245,17 +261,7 @@ def export_single_backtest(
 
     # Sheet 2: List of Trades
     ws_tr = wb.create_sheet("List of Trades")
-    ws_tr.append(_TRADE_HEADERS)
-    _style_header(ws_tr)
-    for row in trade_rows:
-        ws_tr.append(row)
-    currency_cols = (12, 13, 14, 15, 16, 20, 21, 22, 23, 24)
-    for row_idx in range(2, len(trade_rows) + 2):
-        for col_idx in currency_cols:
-            cell = ws_tr.cell(row=row_idx, column=col_idx)
-            if isinstance(cell.value, int | float):
-                cell.number_format = _INR_FORMAT
-    _autofit_columns(ws_tr)
+    _populate_trades_sheet(ws_tr, trade_rows)
 
     # Sheet 3: Monte Carlo & Parameters
     ws_mc = wb.create_sheet("Monte Carlo & Parameters")
@@ -345,7 +351,11 @@ def export_batch_backtest(
 
     results = list(batch_report.get("results") or [])
     rows = [_batch_row_values(r) for r in results]
+    combined_trades = list(batch_report.get("all_trades") or [])
+    trade_rows = [_trade_to_row(tr) for tr in combined_trades]
     if fmt == "csv":
+        if trade_rows:
+            return _atomic_write_csv(_TRADE_HEADERS, trade_rows, target)
         return _atomic_write_csv(_BATCH_HEADERS, rows, target)
 
     wb = Workbook()
@@ -385,13 +395,7 @@ def export_batch_backtest(
                 cell.number_format = _INR_FORMAT
     _autofit_columns(ws_sym)
 
-    combined_trades = list(batch_report.get("all_trades") or [])
-    if combined_trades:
-        ws_all = wb.create_sheet("All Trades Combined")
-        ws_all.append(_TRADE_HEADERS)
-        _style_header(ws_all)
-        for tr in combined_trades:
-            ws_all.append(_trade_to_row(tr))
-        _autofit_columns(ws_all)
+    ws_all = wb.create_sheet("All Trades Combined")
+    _populate_trades_sheet(ws_all, trade_rows)
 
     return _atomic_save_xlsx(wb, target)

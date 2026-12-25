@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.41] - 2026-12-25
+### Added & Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged batch F&O backtest individual-trade export (`all_trades` in `_run_batch_backtest_sync()`, shared `_populate_trades_sheet()` with `_INR_FORMAT` on `"All Trades Combined"` `.xlsx` sheet, individual trade rows in batch `.csv`, `BatchBacktestResponse.all_trades` type, and `BacktestLab` export button tooltips; `235/235` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `1.13s`).
+
 ## [2.0.40] - 2026-12-25
 ### Fixed & Added
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged `AUDIT7-01`–`AUDIT7-03` remediation on `main` (off `0d93f69`): preloaded `exec_df`/`exec_tf_override`/`daily_df` reuse for `1D`-fallback `swing_core` Lot-2 trailing with zero per-bar disk reads, `ChartInspector` `paperReqIdRef` out-of-order response guard, and `paper_simulation_error` warning surfacing in `ScreenerDashboard` (`234/234` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `350ms`).

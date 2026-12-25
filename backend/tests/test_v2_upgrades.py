@@ -870,3 +870,203 @@ async def test_audit7_01_swing_core_1d_fallback_trails_lot2_without_1h_parquet(
             assert row.current_sl > row.entry_price
     finally:
         await engine.dispose()
+
+
+def test_batch_backtest_exports_individual_trades_for_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.backtest.engine import SimulatedBacktestTrade
+
+    monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+    dummy_df = _daily_bar_df(
+        [
+            (datetime(2026, 1, 1, 3, 45, tzinfo=UTC) + timedelta(days=i), 100, 101, 99, 100)
+            for i in range(10)
+        ]
+    )
+    monkeypatch.setattr(
+        backtest_router,
+        "_load_mtf_frames",
+        lambda *_a, **_kw: (dummy_df, dummy_df, dummy_df, False, dummy_df, dummy_df, dummy_df),
+    )
+    monkeypatch.setattr(
+        backtest_router,
+        "resolve_contract_lot_size",
+        lambda **_kw: (250, "MOCK", None),
+    )
+
+    rel_trade = SimulatedBacktestTrade(
+        trade_id=1,
+        symbol="RELIANCE",
+        segment="FNO",
+        direction="LONG",
+        signal_time_utc="2026-06-05T03:45:00+00:00",
+        entry_time_utc="2026-06-06T03:45:00+00:00",
+        exit_time_utc="2026-06-15T10:00:00+00:00",
+        lot1_exit_time_utc="2026-06-10T10:00:00+00:00",
+        entry_price=1200.0,
+        initial_sl=1180.0,
+        lot1_target=1230.0,
+        total_qty=500,
+        lot1_qty=250,
+        lot2_qty=250,
+        lot1_exit_price=1230.0,
+        lot2_exit_price=1250.0,
+        exit_reason="BREAKEVEN_TRAIL_SL",
+        breakeven_trailed=True,
+        gross_pnl=19800.0,
+        total_charges=900.0,
+        slippage_rupees=200.0,
+        net_pnl=18900.0,
+        planned_r_rupees=10000.0,
+        realized_r=1.89,
+        rollover_count=1,
+        rollover_charges=300.0,
+        rollover_slippage=200.0,
+    )
+    tcs_closed = SimulatedBacktestTrade(
+        trade_id=1,
+        symbol="TCS",
+        segment="FNO",
+        direction="SHORT",
+        signal_time_utc="2026-05-01T03:45:00+00:00",
+        entry_time_utc="2026-05-02T03:45:00+00:00",
+        exit_time_utc="2026-05-08T10:00:00+00:00",
+        entry_price=4000.0,
+        initial_sl=4040.0,
+        lot1_target=3940.0,
+        total_qty=175,
+        lot1_qty=0,
+        lot2_qty=175,
+        lot1_exit_price=None,
+        lot2_exit_price=4040.0,
+        exit_reason="STOP_LOSS",
+        breakeven_trailed=False,
+        gross_pnl=-7000.0,
+        total_charges=450.0,
+        slippage_rupees=50.0,
+        net_pnl=-7450.0,
+        planned_r_rupees=7000.0,
+        realized_r=-1.06,
+    )
+    tcs_mtm = SimulatedBacktestTrade(
+        trade_id=2,
+        symbol="TCS",
+        segment="FNO",
+        direction="LONG",
+        signal_time_utc="2026-06-20T03:45:00+00:00",
+        entry_time_utc="2026-06-21T03:45:00+00:00",
+        exit_time_utc="2026-06-25T10:00:00+00:00",
+        entry_price=3900.0,
+        initial_sl=3850.0,
+        lot1_target=3975.0,
+        total_qty=175,
+        lot1_qty=0,
+        lot2_qty=175,
+        lot1_exit_price=None,
+        lot2_exit_price=3950.0,
+        exit_reason="END_OF_SERIES_MTM",
+        breakeven_trailed=False,
+        gross_pnl=8750.0,
+        total_charges=300.0,
+        slippage_rupees=0.0,
+        net_pnl=8450.0,
+        planned_r_rupees=8750.0,
+        realized_r=0.97,
+        is_open_mtm=True,
+    )
+
+    def _fake_run(self: Any, **kw: Any) -> Any:
+        sym = kw["symbol"]
+        if sym == "RELIANCE":
+            return SimpleNamespace(
+                overview={
+                    "total_trades": 1,
+                    "win_rate_pct": 100.0,
+                    "profit_factor": None,
+                    "net_profit": 18900.0,
+                    "net_profit_pct": 1.89,
+                    "max_drawdown_pct": 0.0,
+                    "data_mode": "MTF",
+                },
+                performance_summary={"all": SimpleNamespace(skewness=None)},
+                open_position_mtm=None,
+                list_of_trades=[rel_trade],
+                properties={"cost_schedule_version": "2026-04-01"},
+                cost_schedule_version="2026-04-01",
+            )
+        return SimpleNamespace(
+            overview={
+                "total_trades": 1,
+                "win_rate_pct": 0.0,
+                "profit_factor": 0.0,
+                "net_profit": -7450.0,
+                "net_profit_pct": -0.745,
+                "max_drawdown_pct": 0.75,
+                "data_mode": "MTF",
+            },
+            performance_summary={"all": SimpleNamespace(skewness=None)},
+            open_position_mtm=tcs_mtm,
+            list_of_trades=[tcs_closed],
+            properties={"cost_schedule_version": "2026-04-01"},
+            cost_schedule_version="2026-04-01",
+        )
+
+    monkeypatch.setattr(backtest_router.BacktestEngine, "run", _fake_run)
+
+    batch_out = backtest_router._run_batch_backtest_sync(
+        symbols=["RELIANCE", "TCS"],
+        exchange="NSE",
+        segment="FNO",
+        strategy_key="sahil_5param",
+        style=backtest_router.StyleProfile.POSITIONAL,
+        initial_capital=1_000_000.0,
+        start_date=None,
+        end_date=None,
+        directions=("LONG", "SHORT"),
+        cash_fallback_on_oversized=True,
+        sahil_params=None,
+    )
+    assert len(batch_out["all_trades"]) == 3
+    # Sorted chronologically by entry_time_utc
+    assert [t["symbol"] for t in batch_out["all_trades"]] == ["TCS", "RELIANCE", "TCS"]
+    assert batch_out["all_trades"][2]["exit_reason"] == "END_OF_SERIES_MTM"
+
+    xlsx = export_batch_backtest(
+        batch_out, fmt="xlsx", output_path=tmp_path / "batch_trades.xlsx"
+    )
+    wb = load_workbook(xlsx)
+    assert wb.sheetnames == [
+        "Batch Portfolio Summary",
+        "Per-Symbol Breakdown",
+        "All Trades Combined",
+    ]
+    ws_all = wb["All Trades Combined"]
+    hdr = [c.value for c in ws_all[1]]
+    assert "Trade #" in hdr
+    assert "Entry Date (IST)" in hdr
+    assert "Exit Date (IST)" in hdr
+    assert "Duration" in hdr
+    assert "Net P&L" in hdr
+    assert ws_all.max_row == 4  # header + 3 trades
+    row_rel = dict(zip(hdr, [c.value for c in ws_all[3]], strict=True))
+    assert row_rel["Symbol"] == "RELIANCE"
+    assert row_rel["Gross P&L"] == 19800.0
+    assert row_rel["Total Charges"] == 900.0
+    assert row_rel["Net P&L"] == 18900.0
+    assert row_rel["Realized R"] == 1.89
+    assert row_rel["Rollover Count"] == 1
+    assert "IST" in str(row_rel["Entry Date (IST)"])
+    assert ws_all.cell(row=3, column=24).number_format == "₹#,##0.00"
+
+    csv_path = export_batch_backtest(
+        batch_out, fmt="csv", output_path=tmp_path / "batch_trades.csv"
+    )
+    crows = list(csv.reader(io.StringIO(csv_path.read_text(encoding="utf-8-sig"))))
+    assert "Trade #" in crows[0]
+    assert "Entry Date (IST)" in crows[0]
+    assert "Net P&L" in crows[0]
+    assert len(crows) == 4  # header + 3 individual trades
+    assert crows[2][1] == "RELIANCE"

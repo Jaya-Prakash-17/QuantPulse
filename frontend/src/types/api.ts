@@ -731,6 +731,7 @@ export interface BatchBacktestResponse {
   cost_schedule_applied?: string;
   diagnostics?: BatchBacktestDiagnostics;
   results: BatchBacktestRow[];
+  all_trades?: SimulatedBacktestTrade[];
   errors: Array<{ symbol: string; error: string }>;
 }
 
