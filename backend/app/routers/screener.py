@@ -125,17 +125,20 @@ class ScreenerScanRequest(BaseModel):
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     persist: bool = False
-    # Optional V2.2a / V2.2a.1 MASTER MTF (Custom) overrides
+    # Optional V2.2a / V2.2a.1 / V2.2a.2 MASTER MTF (Custom) overrides
     sl_mode: Literal["atr", "swing_low", "daily_swing_low"] | None = None
     candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] | None = None
     candle_confirm_mode: Literal["high_break_stop", "close_above_high"] | None = None
     swing_lookback: int | None = Field(default=None, ge=3, le=20)
     sl_buffer_atr: float | None = Field(default=None, ge=0.0, le=2.0)
+    min_sl_pct: float | None = Field(default=None, ge=0.0, le=5.0)
     max_sl_pct: float | None = Field(default=None, ge=1.0, le=25.0)
     lot1_rr: float | None = Field(default=None, ge=0.5, le=5.0)
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] | None = None
     skip_last_15m_entries: bool | None = None
+    skip_midday_chop: bool | None = None
     regime_gate_enabled: bool | None = None
+    regime_gate_mode: Literal["off", "ema_50_200", "ema_20_50_200"] | None = None
     block_opposing_divergence: bool | None = None
 
 
@@ -541,6 +544,11 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
                 if payload.sl_buffer_atr is not None
                 else base_c.sl_buffer_atr
             ),
+            min_sl_pct=(
+                payload.min_sl_pct
+                if payload.min_sl_pct is not None
+                else base_c.min_sl_pct
+            ),
             max_sl_pct=(
                 payload.max_sl_pct
                 if payload.max_sl_pct is not None
@@ -566,11 +574,29 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
                 if payload.skip_last_15m_entries is not None
                 else base_c.skip_last_15m_entries
             ),
+            skip_midday_chop=(
+                payload.skip_midday_chop
+                if payload.skip_midday_chop is not None
+                else base_c.skip_midday_chop
+            ),
             use_ranked_patterns=True,
             regime_gate_enabled=(
-                payload.regime_gate_enabled
-                if payload.regime_gate_enabled is not None
-                else base_c.regime_gate_enabled
+                payload.regime_gate_mode != "off"
+                if payload.regime_gate_mode is not None
+                else (
+                    payload.regime_gate_enabled
+                    if payload.regime_gate_enabled is not None
+                    else base_c.regime_gate_enabled
+                )
+            ),
+            regime_gate_mode=(
+                payload.regime_gate_mode
+                if payload.regime_gate_mode is not None
+                else (
+                    ("ema_50_200" if payload.regime_gate_enabled else "off")
+                    if payload.regime_gate_enabled is not None
+                    else base_c.regime_gate_mode
+                )
             ),
             block_opposing_divergence=(
                 payload.block_opposing_divergence

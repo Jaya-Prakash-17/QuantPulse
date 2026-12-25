@@ -182,11 +182,14 @@ export class QuantPulseApiClient {
     candle_confirm_mode?: "high_break_stop" | "close_above_high";
     swing_lookback?: number;
     sl_buffer_atr?: number;
+    min_sl_pct?: number;
     max_sl_pct?: number;
     lot1_rr?: number;
     runner_trail_mode?: "atr_pivot" | "daily_swing_low";
     skip_last_15m_entries?: boolean;
+    skip_midday_chop?: boolean;
     regime_gate_enabled?: boolean;
+    regime_gate_mode?: "off" | "ema_50_200" | "ema_20_50_200";
     block_opposing_divergence?: boolean;
   }): Promise<ScreenerScanResponse> {
     return this.requestJson<ScreenerScanResponse>("POST", "/api/v1/screener/scan", payload);

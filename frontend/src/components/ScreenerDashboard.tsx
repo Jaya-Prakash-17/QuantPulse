@@ -147,15 +147,26 @@ function renderNiftyRegimePill(regime: NiftyRegimeStatus | null) {
       </span>
     );
   }
-  const tip = `NIFTY 50 Close ${regime.close ?? "—"} | EMA50 ${regime.ema50 ?? "—"} | EMA200 ${regime.ema200 ?? "—"} (${regime.as_of_date ?? "—"})`;
-  if (regime.status === "BULL") {
+  const tip = `NIFTY 50 Close ${regime.close ?? "—"} | EMA20 ${regime.ema20 ?? "—"} | EMA50 ${regime.ema50 ?? "—"} | EMA200 ${regime.ema200 ?? "—"} (${regime.as_of_date ?? "—"})`;
+  if (regime.status === "BULL" && regime.expansion_bull) {
     return (
       <span
         data-testid="nifty-regime-pill"
         title={tip}
         className="rounded border border-emerald-500/50 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
       >
-        NIFTY: BULL &gt;50/200
+        NIFTY: EXPANSION (&gt;20/50/200)
+      </span>
+    );
+  }
+  if (regime.status === "BULL") {
+    return (
+      <span
+        data-testid="nifty-regime-pill"
+        title={tip}
+        className="rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
+      >
+        NIFTY: DRIFT (&gt;50/200, &lt;20)
       </span>
     );
   }
@@ -166,7 +177,7 @@ function renderNiftyRegimePill(regime: NiftyRegimeStatus | null) {
         title={tip}
         className="rounded border border-rose-500/50 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-300"
       >
-        NIFTY: BEAR &lt;50/200
+        NIFTY: BEAR
       </span>
     );
   }
@@ -316,9 +327,11 @@ export function ScreenerDashboard({
   const [customTierFilter, setCustomTierFilter] = useState<"OFF" | "TIER_1" | "TIER_1_2" | "ALL">("TIER_1_2");
   const [customConfirmMode, setCustomConfirmMode] = useState<"high_break_stop" | "close_above_high">("high_break_stop");
   const [customSwingLb, setCustomSwingLb] = useState<number>(5);
+  const [customMinSlPct, setCustomMinSlPct] = useState<number>(1.5);
   const [customLot1Rr, setCustomLot1Rr] = useState<number>(2.0);
   const [customRunnerTrailMode, setCustomRunnerTrailMode] = useState<"atr_pivot" | "daily_swing_low">("atr_pivot");
-  const [customRegimeGateEnabled, setCustomRegimeGateEnabled] = useState<boolean>(true);
+  const [customRegimeGateMode, setCustomRegimeGateMode] = useState<"off" | "ema_50_200" | "ema_20_50_200">("ema_20_50_200");
+  const [customSkipMiddayChop, setCustomSkipMiddayChop] = useState<boolean>(false);
   const [customBlockOpposingDiv, setCustomBlockOpposingDiv] = useState<boolean>(true);
   const [niftyRegime, setNiftyRegime] = useState<NiftyRegimeStatus | null>(null);
 
@@ -545,9 +558,12 @@ export function ScreenerDashboard({
               candle_tier_filter: customTierFilter,
               candle_confirm_mode: customConfirmMode,
               swing_lookback: customSwingLb,
+              min_sl_pct: customMinSlPct,
               lot1_rr: customLot1Rr,
               runner_trail_mode: customRunnerTrailMode,
-              regime_gate_enabled: customRegimeGateEnabled,
+              regime_gate_mode: customRegimeGateMode,
+              regime_gate_enabled: customRegimeGateMode !== "off",
+              skip_midday_chop: customSkipMiddayChop,
               block_opposing_divergence: customBlockOpposingDiv,
             }
           : {}),
@@ -576,8 +592,10 @@ export function ScreenerDashboard({
     customBlockOpposingDiv,
     customConfirmMode,
     customLot1Rr,
-    customRegimeGateEnabled,
+    customMinSlPct,
+    customRegimeGateMode,
     customRunnerTrailMode,
+    customSkipMiddayChop,
     customSlMode,
     customSwingLb,
     customTierFilter,
@@ -1172,6 +1190,21 @@ export function ScreenerDashboard({
               />
             </label>
             <label className="inline-flex items-center gap-1 text-slate-300">
+              Min SL %
+              <input
+                type="number"
+                data-testid="screener-min-sl-pct"
+                min={0}
+                max={5}
+                step={0.25}
+                value={customMinSlPct}
+                onChange={(e) =>
+                  setCustomMinSlPct(Math.max(0, Math.min(5, Number(e.target.value) || 0)))
+                }
+                className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-300">
               L1 R:R
               <input
                 type="number"
@@ -1201,13 +1234,31 @@ export function ScreenerDashboard({
               </select>
             </label>
             <label className="inline-flex items-center gap-1 text-slate-200">
+              Regime
+              <select
+                aria-label="NIFTY 50 Regime Gate Mode"
+                data-testid="screener-regime-gate-mode"
+                value={customRegimeGateMode}
+                onChange={(e) =>
+                  setCustomRegimeGateMode(
+                    e.target.value as "off" | "ema_50_200" | "ema_20_50_200",
+                  )
+                }
+                className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              >
+                <option value="off">Off</option>
+                <option value="ema_50_200">NIFTY &gt; 50 &amp; 200</option>
+                <option value="ema_20_50_200">NIFTY &gt; 20 &gt; 50 &gt; 200 (Expansion)</option>
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-200">
               <input
                 type="checkbox"
-                data-testid="screener-regime-gate"
-                checked={customRegimeGateEnabled}
-                onChange={(e) => setCustomRegimeGateEnabled(e.target.checked)}
+                data-testid="screener-skip-midday-chop"
+                checked={customSkipMiddayChop}
+                onChange={(e) => setCustomSkipMiddayChop(e.target.checked)}
               />
-              NIFTY &gt;50/200
+              Skip Midday Chop (11:15–13:15)
             </label>
             <label className="inline-flex items-center gap-1 text-slate-200">
               <input

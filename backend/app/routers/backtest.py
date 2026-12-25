@@ -35,6 +35,7 @@ from backend.app.strategy.sahil_5param import (
     STYLE_MATRIX,
     SahilParams,
     StyleProfile,
+    resolve_regime_gate_mode,
 )
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
 from backend.data.fno_lots import resolve_contract_lot_size
@@ -59,17 +60,20 @@ class SahilParamsSchema(BaseModel):
     atr_period: int = Field(default=5, ge=2, le=30)
     require_r5_candle: bool = False
     lot1_rr: float = Field(default=1.5, ge=0.5, le=5.0)
-    # V2.2a / V2.2a.1 MASTER MTF (Custom) parameters
+    # V2.2a / V2.2a.1 / V2.2a.2 MASTER MTF (Custom) parameters
     sl_mode: Literal["atr", "swing_low", "daily_swing_low"] = "atr"
     swing_lookback: int = Field(default=7, ge=3, le=20)
     sl_buffer_atr: float = Field(default=0.25, ge=0.0, le=2.0)
+    min_sl_pct: float = Field(default=0.0, ge=0.0, le=5.0)
     max_sl_pct: float = Field(default=8.0, ge=1.0, le=25.0)
     candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] = "OFF"
     candle_confirm_mode: Literal["high_break_stop", "close_above_high"] = "high_break_stop"
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     skip_last_15m_entries: bool = False
+    skip_midday_chop: bool = False
     use_ranked_patterns: bool = False
     regime_gate_enabled: bool = False
+    regime_gate_mode: Literal["off", "ema_50_200", "ema_20_50_200"] = "off"
     block_opposing_divergence: bool = False
 
 
@@ -356,7 +360,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
     s_params = _resolve_strategy_params(payload.strategy_key, payload.sahil_params)
     nifty_daily_df = (
         await asyncio.to_thread(load_nifty_daily_regime_df, payload.exchange)
-        if s_params is not None and s_params.regime_gate_enabled
+        if s_params is not None and resolve_regime_gate_mode(s_params) != "off"
         else None
     )
 
@@ -484,11 +488,13 @@ def _run_batch_backtest_sync(
         "open_mtm_count": 0,
         "regime_gate_blocked": 0,
         "opposing_divergence_blocked": 0,
+        "sl_too_tight": 0,
+        "midday_chop_skipped": 0,
     }
     # Load NIFTY 50 Daily once per batch backtest (never re-query per symbol)
     nifty_daily_df = (
         load_nifty_daily_regime_df(exchange)
-        if sahil_params is not None and sahil_params.regime_gate_enabled
+        if sahil_params is not None and resolve_regime_gate_mode(sahil_params) != "off"
         else None
     )
     for raw_sym in symbols:
@@ -581,6 +587,8 @@ def _run_batch_backtest_sync(
             diag_totals["opposing_divergence_blocked"] += int(
                 diag.get("opposing_divergence_blocked", 0)
             )
+            diag_totals["sl_too_tight"] += int(diag.get("sl_too_tight", 0))
+            diag_totals["midday_chop_skipped"] += int(diag.get("midday_chop_skipped", 0))
             if has_open_mtm:
                 diag_totals["open_mtm_count"] += 1
 

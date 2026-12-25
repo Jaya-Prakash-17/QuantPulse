@@ -102,13 +102,16 @@ const DEFAULT_SAHIL_PARAMS: SahilParamsPayload = {
   sl_mode: "atr",
   swing_lookback: 7,
   sl_buffer_atr: 0.25,
+  min_sl_pct: 0.0,
   max_sl_pct: 8.0,
   candle_tier_filter: "OFF",
   candle_confirm_mode: "high_break_stop",
   runner_trail_mode: "atr_pivot",
   skip_last_15m_entries: false,
+  skip_midday_chop: false,
   use_ranked_patterns: false,
   regime_gate_enabled: false,
+  regime_gate_mode: "off",
   block_opposing_divergence: false,
 };
 
@@ -117,14 +120,17 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   sl_mode: "daily_swing_low",
   swing_lookback: 5,
   sl_buffer_atr: 0.25,
+  min_sl_pct: 1.5,
   max_sl_pct: 8.0,
   lot1_rr: 2.0,
   candle_tier_filter: "TIER_1_2",
   candle_confirm_mode: "high_break_stop",
   runner_trail_mode: "atr_pivot",
   skip_last_15m_entries: true,
+  skip_midday_chop: false,
   use_ranked_patterns: true,
   regime_gate_enabled: true,
+  regime_gate_mode: "ema_20_50_200",
   block_opposing_divergence: true,
 };
 
@@ -364,6 +370,12 @@ export function BacktestLab({
         ),
       ),
       sl_buffer_atr: clamp(p.sl_buffer_atr ?? 0.25, 0.25, 0, 2.0),
+      min_sl_pct: clamp(
+        p.min_sl_pct ?? (strategyKey === "master_mtf_custom" ? 1.5 : 0.0),
+        strategyKey === "master_mtf_custom" ? 1.5 : 0.0,
+        0.0,
+        5.0,
+      ),
       max_sl_pct: clamp(p.max_sl_pct ?? 8.0, 8.0, 1.0, 25.0),
     };
   }
@@ -657,8 +669,25 @@ export function BacktestLab({
               </div>
             </label>
             <label className="space-y-0.5">
-              <span className="font-sans text-[10px] text-cyan-300">Max SL % / L1 R:R</span>
+              <span className="font-sans text-[10px] text-cyan-300">Min / Max SL %</span>
               <div className="flex gap-1">
+                <input
+                  type="number"
+                  step={0.25}
+                  min={0}
+                  max={5}
+                  data-testid="bt-min-sl-pct"
+                  value={sahilParams.min_sl_pct ?? 1.5}
+                  onChange={(e) =>
+                    setSahilParams((p) => ({
+                      ...p,
+                      min_sl_pct: Number.isFinite(Number(e.target.value))
+                        ? Number(e.target.value)
+                        : 0,
+                    }))
+                  }
+                  className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+                />
                 <input
                   type="number"
                   step={0.5}
@@ -670,19 +699,22 @@ export function BacktestLab({
                   }
                   className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
                 />
-                <input
-                  type="number"
-                  step={0.25}
-                  min={0.5}
-                  max={5}
-                  data-testid="bt-lot1-rr"
-                  value={sahilParams.lot1_rr}
-                  onChange={(e) =>
-                    setSahilParams((p) => ({ ...p, lot1_rr: Number(e.target.value) || 2 }))
-                  }
-                  className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
-                />
               </div>
+            </label>
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">L1 R:R</span>
+              <input
+                type="number"
+                step={0.25}
+                min={0.5}
+                max={5}
+                data-testid="bt-lot1-rr"
+                value={sahilParams.lot1_rr}
+                onChange={(e) =>
+                  setSahilParams((p) => ({ ...p, lot1_rr: Number(e.target.value) || 2 }))
+                }
+                className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+              />
             </label>
             <label className="space-y-0.5">
               <span className="font-sans text-[10px] text-cyan-300">Runner Trail</span>
@@ -751,13 +783,36 @@ export function BacktestLab({
             <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
               <input
                 type="checkbox"
-                data-testid="bt-regime-gate"
-                checked={Boolean(sahilParams.regime_gate_enabled)}
+                data-testid="bt-skip-midday-chop"
+                checked={Boolean(sahilParams.skip_midday_chop)}
                 onChange={(e) =>
-                  setSahilParams((p) => ({ ...p, regime_gate_enabled: e.target.checked }))
+                  setSahilParams((p) => ({ ...p, skip_midday_chop: e.target.checked }))
                 }
               />
-              NIFTY 50 Regime Gate (Close &gt; 50 &amp; 200 EMA)
+              Skip Midday Chop (11:15–13:15)
+            </label>
+            <label className="col-span-2 space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">NIFTY 50 Regime Gate</span>
+              <select
+                data-testid="bt-regime-gate-mode"
+                value={
+                  sahilParams.regime_gate_mode ??
+                  (sahilParams.regime_gate_enabled ? "ema_50_200" : "off")
+                }
+                onChange={(e) => {
+                  const nextMode = e.target.value as "off" | "ema_50_200" | "ema_20_50_200";
+                  setSahilParams((p) => ({
+                    ...p,
+                    regime_gate_mode: nextMode,
+                    regime_gate_enabled: nextMode !== "off",
+                  }));
+                }}
+                className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+              >
+                <option value="off">Off</option>
+                <option value="ema_50_200">NIFTY &gt; 50 &amp; 200</option>
+                <option value="ema_20_50_200">NIFTY &gt; 20 &gt; 50 &gt; 200 (Expansion)</option>
+              </select>
             </label>
             <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
               <input
@@ -1277,6 +1332,8 @@ export function BacktestLab({
                     {batchReport.diagnostics.blocked_by_capital_sizing} sized-out •{" "}
                     {batchReport.diagnostics.regime_gate_blocked ?? 0} regime-blk •{" "}
                     {batchReport.diagnostics.opposing_divergence_blocked ?? 0} div-blk •{" "}
+                    {batchReport.diagnostics.sl_too_tight ?? 0} tight-sl •{" "}
+                    {batchReport.diagnostics.midday_chop_skipped ?? 0} chop-skip •{" "}
                     {batchReport.diagnostics.open_mtm_count} open MTM
                   </span>
                 )}
@@ -1475,6 +1532,12 @@ export function BacktestLab({
                       : ""}
                     {(report.overview.diagnostic.opposing_divergence_blocked ?? 0) > 0
                       ? ` • Div blk: ${report.overview.diagnostic.opposing_divergence_blocked}`
+                      : ""}
+                    {(report.overview.diagnostic.sl_too_tight ?? 0) > 0
+                      ? ` • Tight SL: ${report.overview.diagnostic.sl_too_tight}`
+                      : ""}
+                    {(report.overview.diagnostic.midday_chop_skipped ?? 0) > 0
+                      ? ` • Chop skip: ${report.overview.diagnostic.midday_chop_skipped}`
                       : ""}
                     {report.overview.data_mode === "POSITIONAL_EOD_FALLBACK"
                       ? " • POSITIONAL_EOD_FALLBACK (1W/1D/1D)"

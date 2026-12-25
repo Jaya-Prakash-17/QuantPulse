@@ -1291,8 +1291,11 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
             nifty_regime: {
               status: "BULL",
               close: 25400.5,
+              ema20: 25150.0,
               ema50: 24900.1,
               ema200: 23850.0,
+              expansion_bull: true,
+              expansion_bear: false,
               as_of_date: "2026-12-22",
             },
             signals: [
@@ -1352,11 +1355,16 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect(screen.getByTestId("candle-pattern-badge-INFY").textContent).toContain("BUY STOP >");
       expect(screen.getByTestId("rsi-div-badge-BULL_DIV")).toBeTruthy();
       expect(screen.getByTestId("div-priority-badge-INFY").textContent).toBe("DIV 1D+1H");
-      expect(screen.getByTestId("nifty-regime-pill").textContent).toContain("NIFTY: BULL");
+      expect(screen.getByTestId("nifty-regime-pill").textContent).toContain(
+        "NIFTY: EXPANSION (>20/50/200)",
+      );
     });
     expect(lastScanBody?.["runner_trail_mode"]).toBe("daily_swing_low");
     expect(lastScanBody?.["sl_mode"]).toBe("daily_swing_low");
+    expect(lastScanBody?.["regime_gate_mode"]).toBe("ema_20_50_200");
     expect(lastScanBody?.["regime_gate_enabled"]).toBe(true);
+    expect(lastScanBody?.["min_sl_pct"]).toBe(1.5);
+    expect(lastScanBody?.["skip_midday_chop"]).toBe(false);
     expect(lastScanBody?.["block_opposing_divergence"]).toBe(true);
 
     // Stage paper trade forwards runner_trail_mode, sl_mode & dual-TF div from Screener row
@@ -1391,7 +1399,11 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect((screen.getByTestId("bt-sl-mode") as HTMLSelectElement).value).toBe(
         "daily_swing_low",
       );
-      expect((screen.getByTestId("bt-regime-gate") as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByTestId("bt-regime-gate-mode") as HTMLSelectElement).value).toBe(
+        "ema_20_50_200",
+      );
+      expect((screen.getByTestId("bt-min-sl-pct") as HTMLInputElement).value).toBe("1.5");
+      expect((screen.getByTestId("bt-skip-midday-chop") as HTMLInputElement).checked).toBe(false);
       expect((screen.getByTestId("bt-block-opposing-div") as HTMLInputElement).checked).toBe(
         true,
       );
@@ -1404,6 +1416,9 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     const sp = sent.sahil_params as Record<string, unknown>;
     expect(sp.sl_mode).toBe("daily_swing_low");
     expect(sp.swing_lookback).toBe(5);
+    expect(sp.min_sl_pct).toBe(1.5);
+    expect(sp.skip_midday_chop).toBe(false);
+    expect(sp.regime_gate_mode).toBe("ema_20_50_200");
     expect(sp.regime_gate_enabled).toBe(true);
     expect(sp.block_opposing_divergence).toBe(true);
     expect(sp.lot1_rr).toBe(2);

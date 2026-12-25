@@ -40,6 +40,7 @@ from backend.app.strategy.price_action import (
 )
 from backend.app.strategy.regime_gate import (
     RegimeArrays,
+    RegimeGateMode,
     evaluate_regime_at,
     precompute_regime_arrays,
 )
@@ -103,32 +104,47 @@ class SahilParams:
     atr_period: int = 5
     require_r5_candle: bool = False
     lot1_rr: float = 1.5
-    # V2.2a / V2.2a.1 MASTER MTF (Custom) parameters — defaults preserve exact V2.1 sahil_5param
+    # V2.2a / V2.2a.1 / V2.2a.2 MASTER MTF (Custom) parameters — defaults preserve V2.1
     sl_mode: Literal["atr", "swing_low", "daily_swing_low"] = "atr"
     swing_lookback: int = 7
     sl_buffer_atr: float = 0.25
+    min_sl_pct: float = 0.0
     max_sl_pct: float = 8.0
     candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] = "OFF"
     candle_confirm_mode: Literal["high_break_stop", "close_above_high"] = "high_break_stop"
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     skip_last_15m_entries: bool = False
+    skip_midday_chop: bool = False
     use_ranked_patterns: bool = False
     regime_gate_enabled: bool = False
+    regime_gate_mode: RegimeGateMode = "off"
     block_opposing_divergence: bool = False
+
+
+def resolve_regime_gate_mode(cfg: SahilParams) -> RegimeGateMode:
+    """Resolve effective NIFTY 50 regime gate mode with V2.2a.1 bool compatibility."""
+    if cfg.regime_gate_mode != "off":
+        return cfg.regime_gate_mode
+    if cfg.regime_gate_enabled:
+        return "ema_50_200"
+    return "off"
 
 
 MASTER_CUSTOM_DEFAULT_PARAMS = SahilParams(
     sl_mode="daily_swing_low",
     swing_lookback=5,
     sl_buffer_atr=0.25,
+    min_sl_pct=1.5,
     max_sl_pct=8.0,
     lot1_rr=2.0,
     candle_tier_filter="TIER_1_2",
     candle_confirm_mode="high_break_stop",
     runner_trail_mode="atr_pivot",
     skip_last_15m_entries=True,
+    skip_midday_chop=False,
     use_ranked_patterns=True,
     regime_gate_enabled=True,
+    regime_gate_mode="ema_20_50_200",
     block_opposing_divergence=True,
 )
 
@@ -144,6 +160,17 @@ def is_last_15m_ist(bar_open_time: object) -> bool:
     return bool(ist.hour == 15 and ist.minute >= 15)
 
 
+def is_midday_chop_ist(bar_open_time: object) -> bool:
+    """Return True if an intraday bar opens in 11:15, 12:15, or 13:15 IST chop hours."""
+    if bar_open_time is None:
+        return False
+    ts = pd.Timestamp(bar_open_time)
+    if ts.tzinfo is None:
+        ts = ts.tz_localize("UTC")
+    ist = ts.tz_convert("Asia/Kolkata")
+    return bool(ist.hour in (11, 12, 13) and ist.minute == 15)
+
+
 def compute_custom_trade_levels(
     *,
     exec_closed: pd.DataFrame,
@@ -154,6 +181,7 @@ def compute_custom_trade_levels(
     sl_mode: str = "swing_low",
     swing_lookback: int = 7,
     sl_buffer_atr: float = 0.25,
+    min_sl_pct: float = 0.0,
     max_sl_pct: float = 8.0,
     confirm_status: str = "NONE",
     confirm_level: float | None = None,
@@ -229,6 +257,8 @@ def compute_custom_trade_levels(
         tgt = round_to_tick(entry - lot1_rr * risk_pts, tick_size)
 
     sl_pct = (risk_pts / entry * 100.0) if entry > 0 else 999.0
+    if min_sl_pct > 0.0 and sl_pct < min_sl_pct:
+        return entry, sl, tgt, "SL_TOO_TIGHT_BELOW_MIN_PCT"
     if sl_pct > max_sl_pct:
         return entry, sl, tgt, "SL_TOO_WIDE_EXCEEDS_MAX_PCT"
     return entry, sl, tgt, None
@@ -679,6 +709,7 @@ class Sahil5ParamStrategy:
                 sl_mode=cfg.sl_mode,
                 swing_lookback=cfg.swing_lookback,
                 sl_buffer_atr=cfg.sl_buffer_atr,
+                min_sl_pct=cfg.min_sl_pct,
                 max_sl_pct=cfg.max_sl_pct,
                 confirm_status=pa.confirm_status,
                 confirm_level=pa.confirm_level,
@@ -719,7 +750,8 @@ class Sahil5ParamStrategy:
             div_priority = 0
             div_tag = "NONE"
 
-        if cfg.regime_gate_enabled:
+        eff_regime_mode = resolve_regime_gate_mode(cfg)
+        if eff_regime_mode != "off":
             eff_regime_arrays = (
                 nifty_regime_arrays
                 if nifty_regime_arrays is not None
@@ -727,7 +759,7 @@ class Sahil5ParamStrategy:
             )
             bar_close_ns = int(bar_close_ts.as_unit("ns").value)
             regime_ok, regime_reason = evaluate_regime_at(
-                bar_close_ns, eff_regime_arrays, direction
+                bar_close_ns, eff_regime_arrays, direction, mode=eff_regime_mode
             )
         else:
             regime_ok, regime_reason = True, "BYPASSED"

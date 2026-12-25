@@ -281,8 +281,11 @@ export interface ScreenerSignalRow {
 export interface NiftyRegimeStatus {
   status: "BULL" | "BEAR" | "NEUTRAL" | "UNAVAILABLE" | string;
   close: number | null;
+  ema20?: number | null;
   ema50: number | null;
   ema200: number | null;
+  expansion_bull?: boolean;
+  expansion_bear?: boolean;
   as_of_date: string | null;
 }
 
@@ -741,13 +744,16 @@ export interface SahilParamsPayload {
   sl_mode?: "atr" | "swing_low" | "daily_swing_low";
   swing_lookback?: number;
   sl_buffer_atr?: number;
+  min_sl_pct?: number;
   max_sl_pct?: number;
   candle_tier_filter?: "OFF" | "TIER_1" | "TIER_1_2" | "ALL";
   candle_confirm_mode?: "high_break_stop" | "close_above_high";
   runner_trail_mode?: "atr_pivot" | "daily_swing_low";
   skip_last_15m_entries?: boolean;
+  skip_midday_chop?: boolean;
   use_ranked_patterns?: boolean;
   regime_gate_enabled?: boolean;
+  regime_gate_mode?: "off" | "ema_50_200" | "ema_20_50_200";
   block_opposing_divergence?: boolean;
 }
 
@@ -808,6 +814,8 @@ export interface BatchBacktestDiagnostics {
   open_mtm_count: number;
   regime_gate_blocked?: number;
   opposing_divergence_blocked?: number;
+  sl_too_tight?: number;
+  midday_chop_skipped?: number;
 }
 
 export interface BatchBacktestResponse {
@@ -894,6 +902,8 @@ export interface BacktestDiagnostic {
   eod_fallback_used?: boolean;
   regime_gate_blocked?: number;
   opposing_divergence_blocked?: number;
+  sl_too_tight?: number;
+  midday_chop_skipped?: number;
   blocked_counts: Record<string, number>;
   summary_note: string;
 }

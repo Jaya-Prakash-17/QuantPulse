@@ -75,6 +75,8 @@ from backend.app.strategy.sahil_5param import (
     compute_custom_trade_levels,
     compute_divergence_alignment,
     is_last_15m_ist,
+    is_midday_chop_ist,
+    resolve_regime_gate_mode,
 )
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
 
@@ -362,9 +364,12 @@ class BacktestEngine:
 
         data_hash = compute_candles_sha256(exec_closed)
         if strategy_key == "master_mtf_custom":
+            eff_rmode = resolve_regime_gate_mode(cfg)
             cfg_tag = (
                 f"|sl_mode={cfg.sl_mode}"
-                f"|regime={cfg.regime_gate_enabled}"
+                f"|min_sl_pct={cfg.min_sl_pct}"
+                f"|regime={eff_rmode}"
+                f"|midday={cfg.skip_midday_chop}"
                 f"|div_block={cfg.block_opposing_divergence}"
             )
             data_hash = hashlib.sha256(f"{data_hash}{cfg_tag}".encode()).hexdigest()
@@ -498,7 +503,9 @@ class BacktestEngine:
             "quit_lock": 0,
             "missing_htf_data": 0,
             "sl_too_wide": 0,
+            "sl_too_tight": 0,
             "last_15m_skipped": 0,
+            "midday_chop_skipped": 0,
             "regime_gate_blocked": 0,
             "opposing_divergence_blocked": 0,
         }
@@ -751,6 +758,9 @@ class BacktestEngine:
                     and cfg.skip_last_15m_entries
                     and is_last_15m_ist(bar_open_t)
                 )
+                skip_this_midday_bar = (
+                    cfg.skip_midday_chop and is_midday_chop_ist(bar_open_t)
+                )
                 if i >= pending.expires_at_idx:
                     pending_expired_count += 1
                     pending = None
@@ -761,6 +771,13 @@ class BacktestEngine:
                         pending = None
                     else:
                         blocked_counts["last_15m_skipped"] += 1
+                elif skip_this_midday_bar:
+                    # V2.2a.2: Still invalidate on SL/pattern breach; defer midday chop fills
+                    if sl_inv_hit:
+                        pending_invalidated_sl_count += 1
+                        pending = None
+                    else:
+                        blocked_counts["midday_chop_skipped"] += 1
                 elif gap_open_chase:
                     gap_chase_rejected_count += 1
                     pending = None
@@ -1124,6 +1141,8 @@ class BacktestEngine:
             "eod_fallback_used": eod_fallback_used,
             "regime_gate_blocked": blocked_counts["regime_gate_blocked"],
             "opposing_divergence_blocked": blocked_counts["opposing_divergence_blocked"],
+            "sl_too_tight": blocked_counts["sl_too_tight"],
+            "midday_chop_skipped": blocked_counts["midday_chop_skipped"],
             "blocked_counts": blocked_counts,
             "summary_note": summary_note,
         }
@@ -1190,7 +1209,10 @@ class BacktestEngine:
             "skip_rollover_within_days": skip_rollover_within_days,
             "immediate_breakeven_on_lot1": immediate_breakeven_on_lot1,
             "sl_mode": cfg.sl_mode,
+            "min_sl_pct": cfg.min_sl_pct,
             "regime_gate_enabled": cfg.regime_gate_enabled,
+            "regime_gate_mode": resolve_regime_gate_mode(cfg),
+            "skip_midday_chop": cfg.skip_midday_chop,
             "block_opposing_divergence": cfg.block_opposing_divergence,
             "runner_min_base_bars": runner_min_base_bars,
             "runner_pivot_lookback": runner_pivot_lookback,
@@ -1760,7 +1782,7 @@ class BacktestEngine:
             d_div_raw = [str(t) for t in divergence_tags_by_bar(exec_closed, rsi_period=14)]
         nifty_regime_arrays: RegimeArrays | None = (
             precompute_regime_arrays(nifty_daily_df)
-            if params.regime_gate_enabled
+            if resolve_regime_gate_mode(params) != "off"
             else None
         )
         e_open_times = (
@@ -2066,9 +2088,12 @@ class BacktestEngine:
             else int(bar_close_t.as_unit("ns").value)
         )
         eff_directions = directions
-        if params.regime_gate_enabled:
+        eff_regime_mode = resolve_regime_gate_mode(params)
+        if eff_regime_mode != "off":
             eff_directions = tuple(
-                d for d in directions if evaluate_regime_at(exec_ts_ns, regime_arrays, d)[0]
+                d
+                for d in directions
+                if evaluate_regime_at(exec_ts_ns, regime_arrays, d, mode=eff_regime_mode)[0]
             )
             if not eff_directions:
                 return None, "regime_gate_blocked"
@@ -2244,6 +2269,7 @@ class BacktestEngine:
                     sl_mode=params.sl_mode,
                     swing_lookback=params.swing_lookback,
                     sl_buffer_atr=params.sl_buffer_atr,
+                    min_sl_pct=params.min_sl_pct,
                     max_sl_pct=params.max_sl_pct,
                     confirm_status=pa.confirm_status,
                     confirm_level=pa.confirm_level,
@@ -2253,7 +2279,11 @@ class BacktestEngine:
                     first_block = first_block or (
                         "sl_too_wide"
                         if c_err == "SL_TOO_WIDE_EXCEEDS_MAX_PCT"
-                        else "momentum_no_pullback"
+                        else (
+                            "sl_too_tight"
+                            if c_err == "SL_TOO_TIGHT_BELOW_MIN_PCT"
+                            else "momentum_no_pullback"
+                        )
                     )
                     continue
                 return (
