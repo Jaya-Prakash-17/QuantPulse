@@ -33,6 +33,7 @@ from backend.app.backtest.metrics import (
     compute_split_performance,
 )
 from backend.app.backtest.monte_carlo import MonteCarloResult, run_monte_carlo
+from backend.app.indicators.divergence import divergence_tags_by_bar
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -48,15 +49,26 @@ from backend.app.indicators.technical import (
 from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
-from backend.app.strategy.price_action import evaluate_price_action
-from backend.app.strategy.runner_trail import compute_runner_trail_stop, runner_base_params
+from backend.app.strategy.price_action import (
+    ALL_REVERSAL_PATTERNS,
+    evaluate_price_action,
+    tier_passes_filter,
+)
+from backend.app.strategy.runner_trail import (
+    RunnerTrailMode,
+    compute_runner_trail_stop,
+    runner_base_params,
+)
 from backend.app.strategy.sahil_5param import (
+    MASTER_CUSTOM_DEFAULT_PARAMS,
     STRATEGY_REGISTRY,
     STYLE_MATRIX,
     BaseStrategy,
     SahilParams,
     StrategySignalResult,
     StyleProfile,
+    compute_custom_trade_levels,
+    is_last_15m_ist,
 )
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
 
@@ -135,6 +147,8 @@ class SimulatedBacktestTrade:
     lot1_exit_time_utc: str | None = None
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
+    candle_pattern: str = ""
+    rsi_div_tag: str = "NONE"
     is_open_mtm: bool = False
     rollover_count: int = 0
     rollover_charges: float = 0.0
@@ -171,6 +185,8 @@ class _PendingOrder:
     expires_at_idx: int = 10**9
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
+    candle_pattern: str = ""
+    rsi_div_tag: str = "NONE"
 
 
 @dataclass(slots=True)
@@ -197,6 +213,8 @@ class _OpenPosition:
     lot1_exit_time_utc: str | None = None
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
+    candle_pattern: str = ""
+    rsi_div_tag: str = "NONE"
     rollover_count: int = 0
     rollover_charges: float = 0.0
     rollover_slippage: float = 0.0
@@ -274,7 +292,12 @@ class BacktestEngine:
         risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
-        cfg = sahil_params or SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
+        if sahil_params is not None:
+            cfg = sahil_params
+        elif strategy_key == "master_mtf_custom":
+            cfg = MASTER_CUSTOM_DEFAULT_PARAMS
+        else:
+            cfg = SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
         if strategy_key not in self._strategies and strategy_key not in VALID_SCANNER_KEYS:
             raise ValueError(f"Unknown strategy_key: {strategy_key!r}")
 
@@ -449,6 +472,8 @@ class BacktestEngine:
             "scope_guard": 0,
             "quit_lock": 0,
             "missing_htf_data": 0,
+            "sl_too_wide": 0,
+            "last_15m_skipped": 0,
         }
 
         cost_sched_version = str(
@@ -555,6 +580,18 @@ class BacktestEngine:
                 if i < len(daily_atr_floor_arr) and np.isfinite(daily_atr_floor_arr[i])
                 else None
             )
+            daily_closed_as_of: pd.DataFrame | None = None
+            if (
+                cfg.runner_trail_mode == "daily_swing_low"
+                and not daily_closed.empty
+                and len(daily_close_ns) > 0
+                and i < len(exec_close_ns)
+            ):
+                d_end_pos = int(
+                    np.searchsorted(daily_close_ns, int(exec_close_ns[i]), side="right")
+                )
+                if d_end_pos > 0:
+                    daily_closed_as_of = daily_closed.iloc[:d_end_pos]
 
             # 1. Manage existing open position (conservative SL-before-Target, gap-through SL)
             if position is not None:
@@ -578,6 +615,8 @@ class BacktestEngine:
                     min_base_bars=runner_min_base_bars,
                     pivot_lookback=runner_pivot_lookback,
                     immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
+                    runner_trail_mode=cfg.runner_trail_mode,
+                    daily_closed_as_of=daily_closed_as_of,
                 )
                 if closed_trade is None and simulate_fno_rollover and position.segment == "FNO":
                     exp_dt = nse_monthly_expiry_date(trade_dt.year, trade_dt.month)
@@ -778,6 +817,8 @@ class BacktestEngine:
                                 entry_bar_idx=i,
                                 r2_trigger_tag=pending.r2_trigger_tag,
                                 r5_confluence_grade=pending.r5_confluence_grade,
+                                candle_pattern=pending.candle_pattern,
+                                rsi_div_tag=pending.rsi_div_tag,
                             )
                             # Conservative intra-bar check on entry bar (BT-001)
                             closed_same = self._step_open_position(
@@ -801,6 +842,8 @@ class BacktestEngine:
                                 min_base_bars=runner_min_base_bars,
                                 pivot_lookback=runner_pivot_lookback,
                                 immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
+                                runner_trail_mode=cfg.runner_trail_mode,
+                                daily_closed_as_of=daily_closed_as_of,
                             )
                             if closed_same is not None:
                                 if closed_same.is_open_mtm:
@@ -869,6 +912,11 @@ class BacktestEngine:
                     and sig.lot1_target is not None
                 ):
                     signals_fired += 1
+                    is_confirm_stop = (
+                        sig.confirm_status == "HIGH_BREAK_STOP"
+                        and strategy_key == "master_mtf_custom"
+                    )
+                    ttl_bars = 3 if is_confirm_stop else max(1, eff_max_pending_bars)
                     pending = _PendingOrder(
                         direction=sig.direction,
                         trigger_price=sig.entry_price,
@@ -876,9 +924,11 @@ class BacktestEngine:
                         lot1_target=sig.lot1_target,
                         signal_time_utc=bar_close_t.to_pydatetime(),
                         valid_from_idx=i + 1,
-                        expires_at_idx=i + 1 + max(1, eff_max_pending_bars),
+                        expires_at_idx=i + 1 + ttl_bars,
                         r2_trigger_tag=sig.r2_trigger_tag,
                         r5_confluence_grade=sig.r5_confluence_grade,
+                        candle_pattern=sig.price_action_tag,
+                        rsi_div_tag=sig.rsi_div_tag,
                     )
 
         audit_inputs = [
@@ -1171,6 +1221,8 @@ class BacktestEngine:
         min_base_bars: int = 5,
         pivot_lookback: int = 5,
         immediate_breakeven_on_lot1: bool = True,
+        runner_trail_mode: RunnerTrailMode = "atr_pivot",
+        daily_closed_as_of: pd.DataFrame | None = None,
     ) -> SimulatedBacktestTrade | None:
         trade_dt = bar_close_t.date()
         slip = self._cost_engine.compute_slippage_per_unit(
@@ -1291,6 +1343,8 @@ class BacktestEngine:
                 min_base_bars=min_base_bars,
                 pivot_lookback=pivot_lookback,
                 immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
+                runner_trail_mode=runner_trail_mode,
+                daily_closed=daily_closed_as_of,
             )
             if trail_res.breakeven_armed:
                 pos.breakeven_trailed = True
@@ -1410,6 +1464,8 @@ class BacktestEngine:
             rollover_slippage=round(pos.rollover_slippage, 2),
             actual_risk_rupees=actual_risk_rupees,
             trade_r=trade_r,
+            candle_pattern=pos.candle_pattern,
+            rsi_div_tag=pos.rsi_div_tag,
         )
 
     @staticmethod
@@ -1602,6 +1658,16 @@ class BacktestEngine:
         e_low_arr = exec_closed["low"].to_numpy(dtype=float)
         e_full_hi = np.maximum.accumulate(e_high_arr) if e_len > 0 else np.empty(0, dtype=float)
         e_full_lo = np.minimum.accumulate(e_low_arr) if e_len > 0 else np.empty(0, dtype=float)
+        e_div_tags = (
+            divergence_tags_by_bar(exec_closed, rsi_period=14)
+            if e_len > 0
+            else []
+        )
+        e_open_times = (
+            exec_closed["bar_open_time"].tolist()
+            if e_len > 0 and "bar_open_time" in exec_closed.columns
+            else []
+        )
 
         return {
             "exec_closed": exec_closed,
@@ -1641,6 +1707,8 @@ class BacktestEngine:
             "e_close": exec_closed["close"].to_numpy(dtype=float),
             "e_full_hi": e_full_hi,
             "e_full_lo": e_full_lo,
+            "e_div_tags": e_div_tags,
+            "e_open_times": e_open_times,
         }
 
     @staticmethod
@@ -1674,6 +1742,9 @@ class BacktestEngine:
             tag: str,
             r2_tag: str = "NONE",
             r5_grade: str = "C",
+            confirm_status: str = "NONE",
+            confirm_level: float | None = None,
+            rsi_div_tag: str = "NONE",
         ) -> StrategySignalResult:
             return StrategySignalResult(
                 symbol=symbol,
@@ -1700,6 +1771,9 @@ class BacktestEngine:
                 bar_close_time_utc=bar_close_t,
                 r2_trigger_tag=r2_tag,
                 r5_confluence_grade=r5_grade,
+                confirm_status=confirm_status,
+                confirm_level=confirm_level,
+                rsi_div_tag=rsi_div_tag,
             )
 
         # Non-sahil Swing/Positional scanner strategies
@@ -1857,11 +1931,16 @@ class BacktestEngine:
                     return None, "obv_divergence"
             return None, "trend_di_or_exhaustion"
 
-        # Default: Strict Sahil 5-Param MTF fast causal lookup
+        # Default: Strict Sahil 5-Param MTF (V2.1 exact) OR MASTER MTF (Custom) (V2.2a)
+        is_custom = strategy_key == "master_mtf_custom"
         if style == StyleProfile.TREND_INVEST and segment == "FNO":
             return None, "scope_guard"
         if style == StyleProfile.DAY_TRADING:
             return None, "scope_guard"
+        if is_custom and params.skip_last_15m_entries:
+            open_times = cache.get("e_open_times") or []
+            if bar_idx < len(open_times) and is_last_15m_ist(open_times[bar_idx]):
+                return None, "last_15m_skipped"
         if t_idx < 27 or m_idx < 9:
             return None, "trend_adx_lt_20"
 
@@ -1888,6 +1967,8 @@ class BacktestEngine:
         rsi_win_finite = rsi_win[np.isfinite(rsi_win)]
         short_rec_hi = 100.0 - params.reclaim_min_rsi
         short_rec_lo = 100.0 - params.reclaim_max_rsi
+        div_tags = cache.get("e_div_tags") or []
+        div_tag_i = str(div_tags[bar_idx]) if bar_idx < len(div_tags) else "NONE"
 
         first_block: str | None = None
         for d in directions:
@@ -1922,17 +2003,27 @@ class BacktestEngine:
                     direct_mom = rsi_v >= params.rsi_overbought
 
             exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
-            pa = evaluate_price_action(exec_win, direction=d)
-            is_rev = pa.tag in (
-                "HAMMER",
-                "PIERCING",
-                "BULLISH_ENGULFING",
-                "DOJI_GAP_UP",
-                "SHOOTING_STAR",
-                "DARK_CLOUD",
-                "BEARISH_ENGULFING",
-                "DOJI_GAP_DOWN",
+            pa = evaluate_price_action(
+                exec_win,
+                direction=d,
+                atr5_val=atr_v if is_custom else None,
+                candle_confirm_mode=params.candle_confirm_mode,
+                tick_size=tick_size,
+                ranked_v22=is_custom,
             )
+            if is_custom:
+                is_rev = pa.tag in ALL_REVERSAL_PATTERNS
+            else:
+                is_rev = pa.tag in (
+                    "HAMMER",
+                    "PIERCING",
+                    "BULLISH_ENGULFING",
+                    "DOJI_GAP_UP",
+                    "SHOOTING_STAR",
+                    "DARK_CLOUD",
+                    "BEARISH_ENGULFING",
+                    "DOJI_GAP_DOWN",
+                )
             fib_ok = pa.fib_zone in ("STRONG_FIB_38", "MOD_FIB_62")
             r5_grade = "A+" if is_rev and fib_ok else ("A" if is_rev else ("B" if fib_ok else "C"))
 
@@ -1963,9 +2054,60 @@ class BacktestEngine:
             if not obv_ok:
                 first_block = first_block or "obv_divergence"
                 continue
+            if (
+                is_custom
+                and pa.confirm_status == "WAIT_CLOSE_CONFIRM"
+                and tier_passes_filter(pa.pattern_tier, params.candle_tier_filter)
+            ):
+                first_block = first_block or "price_action_wait"
+                continue
+            if (
+                is_custom
+                and params.candle_tier_filter != "OFF"
+                and not tier_passes_filter(pa.pattern_tier, params.candle_tier_filter)
+            ):
+                first_block = first_block or "price_action_wait"
+                continue
             if params.require_r5_candle and not pa.triggered:
                 first_block = first_block or "price_action_wait"
                 continue
+
+            if is_custom and params.sl_mode == "swing_low":
+                c_entry, c_sl, c_tgt, c_err = compute_custom_trade_levels(
+                    exec_closed=exec_win,
+                    atr_val=atr_v,
+                    direction=d,
+                    tick_size=tick_size,
+                    lot1_rr=params.lot1_rr,
+                    sl_mode=params.sl_mode,
+                    swing_lookback=params.swing_lookback,
+                    sl_buffer_atr=params.sl_buffer_atr,
+                    max_sl_pct=params.max_sl_pct,
+                    confirm_status=pa.confirm_status,
+                    confirm_level=pa.confirm_level,
+                )
+                if c_err is not None or c_entry is None or c_sl is None or c_tgt is None:
+                    first_block = first_block or (
+                        "sl_too_wide"
+                        if c_err == "SL_TOO_WIDE_EXCEEDS_MAX_PCT"
+                        else "momentum_no_pullback"
+                    )
+                    continue
+                return (
+                    _make_sig(
+                        d,
+                        c_entry,
+                        c_sl,
+                        c_tgt,
+                        pa.tag,
+                        r2_tag=r2_tag,
+                        r5_grade=r5_grade,
+                        confirm_status=pa.confirm_status,
+                        confirm_level=pa.confirm_level,
+                        rsi_div_tag=div_tag_i,
+                    ),
+                    None,
+                )
 
             # P1-1: Honor params.lot1_rr (1.5R default) without mixing Modified BB into sahil_5param
             if d == "LONG":
@@ -1991,6 +2133,7 @@ class BacktestEngine:
                     pa.tag,
                     r2_tag=r2_tag,
                     r5_grade=r5_grade,
+                    rsi_div_tag=div_tag_i,
                 ),
                 None,
             )

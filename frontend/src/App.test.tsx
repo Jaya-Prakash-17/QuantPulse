@@ -1270,4 +1270,90 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect(screen.getByText(/Paper Book sim warning: corrupt parquet/i)).toBeTruthy();
     });
   });
+
+  it("exposes V2.2a MASTER MTF (Custom) controls and badges across Screener, Chart, and Backtest Lab", async () => {
+    const { fetchMock, backtestRunBodies } = createMockFetch({ withSignals: true });
+    const v22Fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/screener/scan")) {
+        return new Response(
+          JSON.stringify({
+            count: 1,
+            strategy_key: "master_mtf_custom",
+            signals: [
+              {
+                symbol: "INFY",
+                segment: "FNO",
+                strategy_key: "master_mtf_custom",
+                style_profile: "swing_core",
+                direction: "LONG",
+                bar_state: "CONFIRMED",
+                is_confirmed_entry: true,
+                status: "SIGNAL_FIRED",
+                rejection_reason: null,
+                tf_score: 3,
+                routing_bucket: "FNO_AND_CASH",
+                adx_14: 31.2,
+                rsi_5: 27.5,
+                atr_value: 14.2,
+                obv_status: "PASS",
+                price_action_tag: "HAMMER",
+                pattern_tier: 1,
+                needs_confirm: true,
+                confirm_status: "HIGH_BREAK_STOP",
+                confirm_level: 1542.1,
+                pattern_badge: "T1 · HAMMER [BUY STOP > ₹1,542.10]",
+                rsi_div_tag: "BULL_DIV",
+                entry_price: 1542.1,
+                stop_loss: 1510.0,
+                lot1_target: 1606.3,
+                bar_close_time_utc: "2026-12-22T10:00:00+00:00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", v22Fetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    const stratSelect = await screen.findByTestId("scanner-strategy-select");
+    fireEvent.change(stratSelect, { target: { value: "master_mtf_custom" } });
+    await waitFor(() => expect(screen.getByTestId("screener-custom-controls")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("run-scan-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("candle-pattern-badge-INFY").textContent).toContain("BUY STOP >");
+      expect(screen.getByTestId("rsi-div-badge-BULL_DIV")).toBeTruthy();
+    });
+
+    // Chart Inspector overlay toggles
+    fireEvent.click(screen.getByLabelText("Charts"));
+    await waitFor(() => {
+      expect(screen.getByTestId("chart-toggle-patterns-btn")).toBeTruthy();
+      expect(screen.getByTestId("chart-toggle-rsi-div-btn")).toBeTruthy();
+    });
+
+    // Backtest Lab auto-populates master_mtf_custom preset (2.0R, swing_low)
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    const btSelect = await screen.findByTestId("backtest-strategy-select");
+    fireEvent.change(btSelect, { target: { value: "master_mtf_custom" } });
+    fireEvent.click(screen.getByTestId("toggle-global-properties-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("bt-custom-controls")).toBeTruthy();
+      expect((screen.getByTestId("bt-lot1-rr") as HTMLInputElement).value).toBe("2");
+    });
+
+    fireEvent.click(screen.getByTestId("run-backtest-btn"));
+    await waitFor(() => expect(backtestRunBodies.length).toBeGreaterThan(0));
+    const sent = backtestRunBodies[backtestRunBodies.length - 1] as Record<string, unknown>;
+    expect(sent.strategy_key).toBe("master_mtf_custom");
+    const sp = sent.sahil_params as Record<string, unknown>;
+    expect(sp.sl_mode).toBe("swing_low");
+    expect(sp.lot1_rr).toBe(2);
+    expect(sp.candle_tier_filter).toBe("TIER_1_2");
+  });
 });

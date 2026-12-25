@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import pandas as pd
 
-from backend.app.indicators.technical import round_to_tick
+from backend.app.indicators.technical import atr, round_to_tick
 from backend.app.risk.sizer import evaluate_breakeven_trailed_stop
+
+RunnerTrailMode = Literal["atr_pivot", "daily_swing_low"]
 
 _DAILY_OR_HIGHER_TFS = frozenset({"1D", "1W", "1M"})
 
@@ -77,8 +80,10 @@ def compute_runner_trail_stop(
     min_base_bars: int | None = None,
     pivot_lookback: int | None = None,
     immediate_breakeven_on_lot1: bool = True,
+    runner_trail_mode: RunnerTrailMode = "atr_pivot",
+    daily_closed: pd.DataFrame | None = None,
 ) -> RunnerTrailResult:
-    """Compute monotonic Breakeven + ATR(5) pivotal runner trailing stop."""
+    """Compute monotonic Breakeven + ATR(5) pivotal or Daily-Swing runner trail."""
     default_min_base, default_pivot_lb = runner_base_params(exec_tf)
     eff_min_base = min_base_bars if min_base_bars is not None else default_min_base
     eff_pivot_lb = pivot_lookback if pivot_lookback is not None else default_pivot_lb
@@ -109,13 +114,42 @@ def compute_runner_trail_stop(
         elif direction == "SHORT":
             next_sl = min(next_sl, be_px)
 
-    # Monotonic pivotal ATR(5) runner trail once breakeven is armed and base bars mature
+    # Monotonic runner trail once breakeven is armed and base bars mature
     pivot_ready = (
         be_res.should_ratchet
         or len(bars_since_lot1) >= eff_min_base
         or (not immediate_breakeven_on_lot1 and breakeven_already_armed)
     )
-    if (
+    use_daily_swing = (
+        runner_trail_mode == "daily_swing_low"
+        and armed
+        and lot1_exited
+        and pivot_ready
+        and daily_closed is not None
+        and not daily_closed.empty
+    )
+    if use_daily_swing and daily_closed is not None:
+        d_tail = daily_closed.tail(5)
+        d_atr_val: float | None = None
+        if len(daily_closed) >= 5:
+            d_s = atr(daily_closed, period=5)
+            if not d_s.empty and math.isfinite(float(d_s.iloc[-1])) and float(d_s.iloc[-1]) > 0.0:
+                d_atr_val = float(d_s.iloc[-1])
+        if (
+            d_atr_val is None
+            and daily_atr5_floor is not None
+            and math.isfinite(daily_atr5_floor)
+            and daily_atr5_floor > 0.0
+        ):
+            d_atr_val = float(daily_atr5_floor)
+        buf = 0.25 * d_atr_val if d_atr_val is not None else 0.0
+        if direction == "LONG":
+            swing_px = round_to_tick(float(d_tail["low"].min()) - buf, tick_size)
+            next_sl = max(next_sl, entry_price, swing_px)
+        elif direction == "SHORT":
+            swing_px = round_to_tick(float(d_tail["high"].max()) + buf, tick_size)
+            next_sl = min(next_sl, entry_price, swing_px)
+    elif (
         armed
         and lot1_exited
         and pivot_ready

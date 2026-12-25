@@ -1305,7 +1305,11 @@ class PaperTradingSimulator:
                 exec_atr5 = last_atr
 
         daily_atr5_floor: float | None = None
-        if exec_tf != "1D":
+        daily_closed_as_of: pd.DataFrame | None = None
+        runner_mode = str(snap.get("runner_trail_mode") or "atr_pivot")
+        if runner_mode not in ("atr_pivot", "daily_swing_low"):
+            runner_mode = "atr_pivot"
+        if exec_tf != "1D" or runner_mode == "daily_swing_low":
             eff_as_of_ts = (
                 as_of_ts
                 if as_of_ts is not None
@@ -1328,13 +1332,18 @@ class PaperTradingSimulator:
                 cached = _DAILY_ATR5_CACHE.get(glob_key)
             else:
                 cached = None
-            if cached is not None and cached[0] == as_of_day:
+            need_daily_df = runner_mode == "daily_swing_low"
+            if cached is not None and cached[0] == as_of_day and not need_daily_df:
                 daily_atr5_floor = cached[1]
             else:
                 loaded_daily_df = (
                     daily_df
                     if daily_df is not None
-                    else read_candles(exchange, trade.segment, "1D", trade.symbol)
+                    else (
+                        closed
+                        if exec_tf == "1D"
+                        else read_candles(exchange, trade.segment, "1D", trade.symbol)
+                    )
                 )
                 if not loaded_daily_df.empty:
                     d_closed = (
@@ -1342,17 +1351,18 @@ class PaperTradingSimulator:
                         if "is_closed" in loaded_daily_df.columns
                         else loaded_daily_df
                     )
+                    if eff_as_of_ts is not None and "bar_close_time" in d_closed.columns:
+                        d_closes = pd.to_datetime(d_closed["bar_close_time"], utc=True)
+                        d_closed = d_closed[d_closes <= eff_as_of_ts]
+                    if not d_closed.empty:
+                        daily_closed_as_of = d_closed
                     if len(d_closed) >= 5:
-                        if eff_as_of_ts is not None and "bar_close_time" in d_closed.columns:
-                            d_closes = pd.to_datetime(d_closed["bar_close_time"], utc=True)
-                            d_closed = d_closed[d_closes <= eff_as_of_ts]
-                        if len(d_closed) >= 5:
-                            d_atr_s = atr(d_closed, period=5)
-                            d_last = (
-                                float(d_atr_s.iloc[-1]) if not d_atr_s.empty else float("nan")
-                            )
-                            if d_last > 0 and d_last == d_last:
-                                daily_atr5_floor = d_last
+                        d_atr_s = atr(d_closed, period=5)
+                        d_last = (
+                            float(d_atr_s.iloc[-1]) if not d_atr_s.empty else float("nan")
+                        )
+                        if d_last > 0 and d_last == d_last:
+                            daily_atr5_floor = d_last
                 if daily_atr_cache is not None:
                     daily_atr_cache[inst_key] = (as_of_day, daily_atr5_floor)
                 elif as_of_utc is None:
@@ -1384,6 +1394,8 @@ class PaperTradingSimulator:
             breakeven_already_armed=be_armed,
             tick_size=eff_tick,
             immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
+            runner_trail_mode=runner_mode,  # type: ignore[arg-type]
+            daily_closed=daily_closed_as_of,
         )
         if trail.should_ratchet:
             trade.current_sl = round(trail.new_sl, 4)

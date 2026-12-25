@@ -62,16 +62,17 @@ def _make_daily_bars(
 
 
 class TestSwingScannerPureHelpers:
-    def test_catalog_contains_all_five_strategies(self) -> None:
+    def test_catalog_contains_all_six_strategies(self) -> None:
         expected = {
             "sahil_5param",
+            "master_mtf_custom",
             "adx_3atr_swing",
             "mod_bb_pullback",
             "range_retest",
             "ema_score_leader",
         }
         assert expected == VALID_SCANNER_KEYS
-        assert len(SCANNER_CATALOG) == 5
+        assert len(SCANNER_CATALOG) == 6
         assert all(m.eod_compatible for m in SCANNER_CATALOG)
 
     def test_classify_adx_regime_bands(self) -> None:

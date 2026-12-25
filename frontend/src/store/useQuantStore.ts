@@ -24,6 +24,8 @@ export const DEFAULT_CHART_FX: ChartFxConfig = {
   stoch: false,
   volume: true,
   fib: false,
+  candlePatterns: true,
+  rsiDivergence: true,
   emaFastPeriod: 20,
   emaSlowPeriod: 50,
   smaPeriod: 20,

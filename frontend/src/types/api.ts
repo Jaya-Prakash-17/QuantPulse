@@ -247,6 +247,12 @@ export interface ScreenerSignalRow {
   atr_value: number | null;
   obv_status: string;
   price_action_tag: string;
+  pattern_tier?: number | null;
+  needs_confirm?: boolean;
+  confirm_status?: "CONFIRMED" | "HIGH_BREAK_STOP" | "WAIT_CLOSE_CONFIRM" | "NONE" | string;
+  confirm_level?: number | null;
+  pattern_badge?: string;
+  rsi_div_tag?: "BULL_DIV" | "BEAR_DIV" | "HID_BULL" | "HID_BEAR" | "NONE" | string;
   entry_price: number | null;
   stop_loss: number | null;
   lot1_target: number | null;
@@ -291,12 +297,41 @@ export interface ChartCandlePoint {
   bb_upper: number | null;
   bb_lower: number | null;
   rsi5: number | null;
+  rsi14?: number | null;
   obv: number | null;
   adx14: number | null;
   plus_di?: number | null;
   minus_di?: number | null;
   atr_val?: number | null;
   stoch5?: number | null;
+}
+
+export interface ChartCandleMarker {
+  time: number;
+  bar_open_time_utc: string;
+  direction: Direction;
+  tag: string;
+  tier: number;
+  grade: string;
+  needs_confirm: boolean;
+  confirm_status: string;
+  confirm_level: number | null;
+  label: string;
+}
+
+export interface ChartRsiDivergenceEvent {
+  div_type: "REG_BULL" | "REG_BEAR" | "HID_BULL" | "HID_BEAR" | string;
+  badge_tag: "BULL_DIV" | "BEAR_DIV" | "HID_BULL" | "HID_BEAR" | string;
+  start_idx: number;
+  end_idx: number;
+  confirmed_idx: number;
+  start_time: number;
+  end_time: number;
+  confirmed_time: number;
+  start_rsi: number;
+  end_rsi: number;
+  start_price: number;
+  end_price: number;
 }
 
 export interface ChartSeriesResponse {
@@ -312,6 +347,8 @@ export interface ChartSeriesResponse {
   entry_window_label?: string | null;
   params?: Record<string, number>;
   candles: ChartCandlePoint[];
+  candle_markers?: ChartCandleMarker[];
+  rsi_divergences?: ChartRsiDivergenceEvent[];
 }
 
 export interface ChartFxConfig {
@@ -327,6 +364,8 @@ export interface ChartFxConfig {
   stoch?: boolean;
   volume?: boolean;
   fib?: boolean;
+  candlePatterns?: boolean;
+  rsiDivergence?: boolean;
   emaFastPeriod: number;
   emaSlowPeriod: number;
   smaPeriod: number;
@@ -651,6 +690,8 @@ export interface SimulatedBacktestTrade {
   rollover_count?: number;
   rollover_charges?: number;
   rollover_slippage?: number;
+  candle_pattern?: string;
+  rsi_div_tag?: string;
 }
 
 export interface SahilParamsPayload {
@@ -669,6 +710,15 @@ export interface SahilParamsPayload {
   atr_period: number;
   require_r5_candle: boolean;
   lot1_rr: number;
+  sl_mode?: "atr" | "swing_low";
+  swing_lookback?: number;
+  sl_buffer_atr?: number;
+  max_sl_pct?: number;
+  candle_tier_filter?: "OFF" | "TIER_1" | "TIER_1_2" | "ALL";
+  candle_confirm_mode?: "high_break_stop" | "close_above_high";
+  runner_trail_mode?: "atr_pivot" | "daily_swing_low";
+  skip_last_15m_entries?: boolean;
+  use_ranked_patterns?: boolean;
 }
 
 export interface BatchBacktestPayload {

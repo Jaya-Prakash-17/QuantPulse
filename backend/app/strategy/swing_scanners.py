@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from backend.app.core.time_utils import build_trigger_date_meta
+from backend.app.indicators.divergence import detect_rsi_divergences
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -28,9 +29,11 @@ from backend.app.indicators.technical import (
     round_to_tick,
     rsi,
 )
-from backend.app.strategy.price_action import evaluate_price_action
+from backend.app.strategy.price_action import evaluate_price_action, format_pattern_badge
 from backend.app.strategy.sahil_5param import (
+    MASTER_CUSTOM_DEFAULT_PARAMS,
     Sahil5ParamStrategy,
+    SahilParams,
     StyleProfile,
     compute_directional_3tf_ema_score,
 )
@@ -64,6 +67,13 @@ SCANNER_CATALOG: tuple[ScannerMetadata, ...] = (
         description="Full Trend → Momentum → ATR(5) → OBV → Price Action Confluence.",
         default_style="swing_core",
         badge="MTF Core",
+    ),
+    ScannerMetadata(
+        key="master_mtf_custom",
+        label="MASTER MTF (Custom)",
+        description="Ranked 10-pattern triggers, Swing Low/High SL, 2R Lot-1 & RSI Div.",
+        default_style="swing_core",
+        badge="V2.2a Custom",
     ),
     ScannerMetadata(
         key="adx_3atr_swing",
@@ -179,6 +189,11 @@ def _base_row(
     options_alert: dict[str, Any] | None = None,
     plus_di: float | None = None,
     minus_di: float | None = None,
+    pattern_tier: int | None = None,
+    needs_confirm: bool = False,
+    confirm_status: str = "NONE",
+    confirm_level: float | None = None,
+    rsi_div_tag: str = "NONE",
 ) -> dict[str, Any]:
     # P0-3 invariant: Never emit SIGNAL_FIRED with missing entry / SL / target levels
     if status == "SIGNAL_FIRED" and (
@@ -188,6 +203,9 @@ def _base_row(
         is_confirmed = False
         rejection_reason = rejection_reason or "MISSING_LEVELS_GUARD"
     trigger_meta = build_trigger_date_meta(bar_close_iso)
+    pattern_badge = format_pattern_badge(
+        pa_tag, pattern_tier, confirm_status, confirm_level
+    )
     return {
         "symbol": symbol,
         "segment": segment,
@@ -208,6 +226,12 @@ def _base_row(
         "atr_value": round(atr_val, 2) if atr_val is not None and np.isfinite(atr_val) else None,
         "obv_status": obv_status,
         "price_action_tag": pa_tag,
+        "pattern_tier": pattern_tier,
+        "needs_confirm": needs_confirm,
+        "confirm_status": confirm_status,
+        "confirm_level": confirm_level,
+        "pattern_badge": pattern_badge,
+        "rsi_div_tag": rsi_div_tag,
         "entry_price": entry_px,
         "stop_loss": sl_px,
         "lot1_target": target_px,
@@ -852,6 +876,39 @@ def _eval_ema_score_leader(
     )
 
 
+def _enrich_v22_badges(
+    row: dict[str, Any],
+    *,
+    exec_df: pd.DataFrame,
+    direction: str,
+    tick_size: float,
+    candle_confirm_mode: str = "high_break_stop",
+) -> dict[str, Any]:
+    """Attach ranked V2.2a Candle Pattern & RSI(14) Divergence display metadata."""
+    if not row.get("pattern_badge"):
+        pa_v22 = evaluate_price_action(
+            exec_df,
+            direction=direction,
+            candle_confirm_mode=candle_confirm_mode,  # type: ignore[arg-type]
+            tick_size=tick_size,
+            ranked_v22=True,
+        )
+        if pa_v22.pattern_tier is not None:
+            row["pattern_tier"] = pa_v22.pattern_tier
+            row["needs_confirm"] = pa_v22.needs_confirm
+            row["confirm_status"] = pa_v22.confirm_status
+            row["confirm_level"] = pa_v22.confirm_level
+            row["pattern_badge"] = format_pattern_badge(
+                pa_v22.tag,
+                pa_v22.pattern_tier,
+                pa_v22.confirm_status,
+                pa_v22.confirm_level,
+            )
+    if not row.get("rsi_div_tag") or row.get("rsi_div_tag") == "NONE":
+        row["rsi_div_tag"] = detect_rsi_divergences(exec_df).latest_tag
+    return row
+
+
 def evaluate_scanner_strategy(
     *,
     strategy_key: str,
@@ -867,10 +924,11 @@ def evaluate_scanner_strategy(
     daily_df: pd.DataFrame | None = None,
     ca_warning: dict[str, object] | None = None,
     tick_size: float = 0.05,
+    sahil_params: SahilParams | None = None,
 ) -> dict[str, Any]:
     """Dispatch scan evaluation to the requested strategy key in SCANNER_CATALOG."""
     if strategy_key == "adx_3atr_swing":
-        return _eval_adx_3atr(
+        row = _eval_adx_3atr(
             symbol=symbol,
             segment=segment,
             style=style,
@@ -880,10 +938,16 @@ def evaluate_scanner_strategy(
             weekly_df=weekly_df,
             daily_df=daily_df,
             ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+        return _enrich_v22_badges(
+            row,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            direction=direction,
             tick_size=tick_size,
         )
     if strategy_key == "mod_bb_pullback":
-        return _eval_mod_bb_pullback(
+        row = _eval_mod_bb_pullback(
             symbol=symbol,
             segment=segment,
             style=style,
@@ -893,10 +957,16 @@ def evaluate_scanner_strategy(
             weekly_df=weekly_df,
             daily_df=daily_df,
             ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+        return _enrich_v22_badges(
+            row,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            direction=direction,
             tick_size=tick_size,
         )
     if strategy_key == "range_retest":
-        return _eval_range_retest(
+        row = _eval_range_retest(
             symbol=symbol,
             segment=segment,
             style=style,
@@ -906,10 +976,16 @@ def evaluate_scanner_strategy(
             weekly_df=weekly_df,
             daily_df=daily_df,
             ca_warning=ca_warning,
+            tick_size=tick_size,
+        )
+        return _enrich_v22_badges(
+            row,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            direction=direction,
             tick_size=tick_size,
         )
     if strategy_key == "ema_score_leader":
-        return _eval_ema_score_leader(
+        row = _eval_ema_score_leader(
             symbol=symbol,
             segment=segment,
             style=style,
@@ -921,9 +997,22 @@ def evaluate_scanner_strategy(
             ca_warning=ca_warning,
             tick_size=tick_size,
         )
+        return _enrich_v22_badges(
+            row,
+            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            direction=direction,
+            tick_size=tick_size,
+        )
 
-    # Default: core Sahil 5-Parameter MTF strategy
-    sig = Sahil5ParamStrategy().evaluate(
+    # Core MTF strategy: sahil_5param (exact V2.1) or master_mtf_custom (V2.2a)
+    is_custom = strategy_key == "master_mtf_custom"
+    eff_params = (
+        sahil_params
+        if sahil_params is not None
+        else (MASTER_CUSTOM_DEFAULT_PARAMS if is_custom else None)
+    )
+    strat = Sahil5ParamStrategy(strategy_key=strategy_key, params=eff_params)
+    sig = strat.evaluate(
         symbol=symbol,
         segment=segment,
         style=style,
@@ -979,10 +1068,10 @@ def evaluate_scanner_strategy(
         else (sig.rejection_reason or "WAIT")
     )
     r3_detail = f"ATR={sig.atr_value:.2f}" if sig.atr_value is not None else "N/A"
-    return _base_row(
+    row = _base_row(
         symbol=sig.symbol,
         segment=sig.segment,
-        strategy_key="sahil_5param",
+        strategy_key=strategy_key,
         style=sig.style_profile,
         direction=sig.direction,
         status=sig.status,
@@ -1004,7 +1093,7 @@ def evaluate_scanner_strategy(
         rank_audit=[
             {"rank": "R1", "label": "Trend", "passed": r1_ok, "detail": r1_detail},
             {"rank": "R2", "label": "Pullback", "passed": r2_ok, "detail": r2_detail},
-            {"rank": "R3", "label": "ATR Entry/SL", "passed": r3_ok, "detail": r3_detail},
+            {"rank": "R3", "label": "ATR/Swing SL", "passed": r3_ok, "detail": r3_detail},
             {"rank": "R4", "label": "OBV", "passed": r4_ok, "detail": sig.obv_status},
             {
                 "rank": "R5",
@@ -1015,4 +1104,14 @@ def evaluate_scanner_strategy(
         ],
         bar_state=sig.bar_state,
         options_alert=opt_alert,
+        pattern_tier=sig.pattern_tier,
+        needs_confirm=sig.needs_confirm,
+        confirm_status=sig.confirm_status,
+        confirm_level=sig.confirm_level,
+        rsi_div_tag=sig.rsi_div_tag,
     )
+    if not is_custom:
+        row = _enrich_v22_badges(
+            row, exec_df=exec_df, direction=direction, tick_size=tick_size
+        )
+    return row

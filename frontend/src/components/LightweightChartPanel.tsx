@@ -6,12 +6,26 @@ import {
   LineSeries,
   LineStyle,
   createChart,
+  createSeriesMarkers,
 } from "lightweight-charts";
-import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from "lightweight-charts";
+import type {
+  IChartApi,
+  IPriceLine,
+  ISeriesApi,
+  ISeriesMarkersPluginApi,
+  SeriesMarker,
+  Time,
+  UTCTimestamp,
+} from "lightweight-charts";
 
 import { formatTriggerDateMeta } from "../constants/styles";
 import { DEFAULT_CHART_FX } from "../store/useQuantStore";
-import type { ChartCandlePoint, ChartFxConfig } from "../types/api";
+import type {
+  ChartCandleMarker,
+  ChartCandlePoint,
+  ChartFxConfig,
+  ChartRsiDivergenceEvent,
+} from "../types/api";
 import {
   ChartZoomControls,
   resetChartView,
@@ -28,6 +42,8 @@ export interface ChartPriceLevels {
 
 interface LightweightChartPanelProps {
   candles: ChartCandlePoint[];
+  candleMarkers?: ChartCandleMarker[];
+  rsiDivergences?: ChartRsiDivergenceEvent[];
   multiPane?: boolean;
   pane2Indicator?: "obv" | "adx14";
   levels?: ChartPriceLevels;
@@ -47,6 +63,7 @@ interface ChartSeriesBundle {
   bbUp: ISeriesApi<"Line">;
   bbLow: ISeriesApi<"Line">;
   rsi: ISeriesApi<"Line"> | null;
+  rsi14: ISeriesApi<"Line"> | null;
   adx: ISeriesApi<"Line"> | null;
   plusDi: ISeriesApi<"Line"> | null;
   minusDi: ISeriesApi<"Line"> | null;
@@ -74,6 +91,8 @@ function fmtLegend(v: number | null | undefined, digits = 2): string {
 
 export function LightweightChartPanel({
   candles,
+  candleMarkers = [],
+  rsiDivergences = [],
   multiPane = false,
   pane2Indicator = "obv",
   levels,
@@ -86,6 +105,9 @@ export function LightweightChartPanel({
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ChartSeriesBundle | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const candleMarkersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const rsiMarkersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const divLinesRef = useRef<ISeriesApi<"Line">[]>([]);
   const candlesByTimeRef = useRef<Map<number, ChartCandlePoint>>(new Map());
   const [canvasUnavailable, setCanvasUnavailable] = useState(false);
   const [hoveredCandle, setHoveredCandle] = useState<ChartCandlePoint | null>(null);
@@ -231,6 +253,7 @@ export function LightweightChartPanel({
     );
 
     let rsiSeries: ISeriesApi<"Line"> | null = null;
+    let rsi14Series: ISeriesApi<"Line"> | null = null;
     let adxSeries: ISeriesApi<"Line"> | null = null;
     let plusDiSeries: ISeriesApi<"Line"> | null = null;
     let minusDiSeries: ISeriesApi<"Line"> | null = null;
@@ -242,6 +265,18 @@ export function LightweightChartPanel({
       rsiSeries = chart.addSeries(
         LineSeries,
         { color: "#10B981", lineWidth: 2, priceLineVisible: false },
+        1,
+      );
+      rsi14Series = chart.addSeries(
+        LineSeries,
+        {
+          color: "#94A3B8",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          visible: false,
+        },
         1,
       );
       rsiSeries.createPriceLine({
@@ -311,6 +346,11 @@ export function LightweightChartPanel({
     }
 
     chartRef.current = chart;
+    candleMarkersApiRef.current = createSeriesMarkers(candleSeries, []);
+    rsiMarkersApiRef.current = rsi14Series
+      ? createSeriesMarkers(rsi14Series, [])
+      : null;
+    divLinesRef.current = [];
     seriesRef.current = {
       candles: candleSeries,
       volume: volumeSeries,
@@ -321,6 +361,7 @@ export function LightweightChartPanel({
       bbUp: bbUpSeries,
       bbLow: bbLowSeries,
       rsi: rsiSeries,
+      rsi14: rsi14Series,
       adx: adxSeries,
       plusDi: plusDiSeries,
       minusDi: minusDiSeries,
@@ -366,6 +407,9 @@ export function LightweightChartPanel({
         // Ignore teardown race
       }
       seriesRef.current = null;
+      candleMarkersApiRef.current = null;
+      rsiMarkersApiRef.current = null;
+      divLinesRef.current = [];
       priceLinesRef.current = [];
       chartRef.current = null;
       chart.remove();
@@ -553,6 +597,51 @@ export function LightweightChartPanel({
     }
     priceLinesRef.current = nextLines;
 
+    // Ranked candlestick pattern overlay markers (V2.2a Pillar 4 — compact non-overlapping codes)
+    if (candleMarkersApiRef.current) {
+      const showPatterns = fxConfig.candlePatterns !== false;
+      if (showPatterns && candleMarkers.length > 0) {
+        const shortTag: Record<string, string> = {
+          MORNING_STAR: "MS",
+          EVENING_STAR: "ES",
+          BULLISH_ENGULFING: "BE",
+          BEARISH_ENGULFING: "BR",
+          DRAGONFLY_DOJI: "DD",
+          GRAVESTONE_DOJI: "GD",
+          HAMMER: "H",
+          SHOOTING_STAR: "SS",
+          PIERCING: "P",
+          DARK_CLOUD: "DC",
+          TWEEZER_BOTTOM: "TB",
+          TWEEZER_TOP: "TT",
+          BULLISH_MARUBOZU: "BM",
+          BEARISH_MARUBOZU: "BM",
+          DOJI_GAP_UP: "DG",
+          DOJI_GAP_DOWN: "DG",
+          BULLISH_HARAMI: "HR",
+          BEARISH_HARAMI: "HR",
+          INVERTED_HAMMER: "IH",
+          HANGING_MAN: "HM",
+        };
+        const minT = candles[0].time;
+        const maxT = candles[candles.length - 1].time;
+        const pMarkers: SeriesMarker<Time>[] = candleMarkers
+          .filter((m) => m.time >= minT && m.time <= maxT)
+          .slice(-14)
+          .sort((a, b) => a.time - b.time)
+          .map((m) => ({
+            time: m.time as UTCTimestamp,
+            position: m.direction === "LONG" ? "belowBar" : "aboveBar",
+            shape: m.direction === "LONG" ? "arrowUp" : "arrowDown",
+            color: m.direction === "LONG" ? "#10B981" : "#EF4444",
+            text: `T${m.tier} ${shortTag[m.tag] ?? m.tag.slice(0, 2)}`,
+          }));
+        candleMarkersApiRef.current.setMarkers(pMarkers);
+      } else {
+        candleMarkersApiRef.current.setMarkers([]);
+      }
+    }
+
     if (bundle.rsi) {
       bundle.rsi.applyOptions({ visible: fxConfig.rsi });
       bundle.rsi.setData(
@@ -562,6 +651,80 @@ export function LightweightChartPanel({
               .map((c) => ({ time: c.time as UTCTimestamp, value: c.rsi5 }))
           : [],
       );
+    }
+
+    // TradingView-style RSI(14) Divergence trendlines & labels on sub-pane 1
+    for (const oldDiv of divLinesRef.current) {
+      try {
+        chart.removeSeries(oldDiv);
+      } catch {
+        // Ignore stale series removal
+      }
+    }
+    divLinesRef.current = [];
+    const showDiv = multiPane && fxConfig.rsiDivergence !== false;
+    if (bundle.rsi14) {
+      const hasRsi14 = candles.some((c) => c.rsi14 !== null && c.rsi14 !== undefined);
+      bundle.rsi14.applyOptions({ visible: showDiv && hasRsi14 });
+      bundle.rsi14.setData(
+        showDiv && hasRsi14
+          ? candles
+              .filter(
+                (c): c is ChartCandlePoint & { rsi14: number } =>
+                  c.rsi14 !== null && c.rsi14 !== undefined,
+              )
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.rsi14 }))
+          : [],
+      );
+    }
+    if (showDiv && rsiDivergences.length > 0 && bundle.rsi14) {
+      const minT = candles[0].time;
+      const maxT = candles[candles.length - 1].time;
+      const rMarkers: SeriesMarker<Time>[] = [];
+      const created: ISeriesApi<"Line">[] = [];
+      for (const ev of rsiDivergences.slice(-12)) {
+        if (ev.start_time < minT || ev.end_time > maxT || ev.start_time >= ev.end_time) {
+          continue;
+        }
+        const isBull = ev.div_type === "REG_BULL" || ev.div_type === "HID_BULL";
+        const isHidden = ev.div_type === "HID_BULL" || ev.div_type === "HID_BEAR";
+        const seg = chart.addSeries(
+          LineSeries,
+          {
+            color: isBull ? "#10B981" : "#EF4444",
+            lineWidth: 2,
+            lineStyle: isHidden ? LineStyle.Dashed : LineStyle.Solid,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          },
+          1,
+        );
+        seg.setData([
+          { time: ev.start_time as UTCTimestamp, value: ev.start_rsi },
+          { time: ev.end_time as UTCTimestamp, value: ev.end_rsi },
+        ]);
+        created.push(seg);
+        const lbl =
+          ev.div_type === "REG_BULL"
+            ? "Bull"
+            : ev.div_type === "REG_BEAR"
+              ? "Bear"
+              : ev.div_type === "HID_BULL"
+                ? "H.Bull"
+                : "H.Bear";
+        rMarkers.push({
+          time: ev.end_time as UTCTimestamp,
+          position: isBull ? "belowBar" : "aboveBar",
+          shape: "circle",
+          color: isBull ? "#10B981" : "#EF4444",
+          text: lbl,
+        });
+      }
+      divLinesRef.current = created;
+      rsiMarkersApiRef.current?.setMarkers(rMarkers.sort((a, b) => Number(a.time) - Number(b.time)));
+    } else {
+      rsiMarkersApiRef.current?.setMarkers([]);
     }
     if (bundle.stoch) {
       const showStoch = Boolean(fxConfig.stoch);
@@ -640,7 +803,10 @@ export function LightweightChartPanel({
     chart.timeScale().fitContent();
   }, [
     candles,
+    candleMarkers,
+    rsiDivergences,
     fxConfig,
+    multiPane,
     pane2Indicator,
     levels?.direction,
     levels?.entryPrice,

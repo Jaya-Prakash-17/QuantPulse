@@ -15,11 +15,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 import pandas as pd
 
+from backend.app.indicators.divergence import detect_rsi_divergences
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -32,7 +33,11 @@ from backend.app.indicators.technical import (
     stochastic_k,
 )
 from backend.app.strategy.mtf import filter_closed_htf_bars
-from backend.app.strategy.price_action import evaluate_price_action
+from backend.app.strategy.price_action import (
+    ALL_REVERSAL_PATTERNS,
+    evaluate_price_action,
+    tier_passes_filter,
+)
 
 
 class StyleProfile(str, Enum):
@@ -76,6 +81,111 @@ class SahilParams:
     atr_period: int = 5
     require_r5_candle: bool = False
     lot1_rr: float = 1.5
+    # V2.2a MASTER MTF (Custom) parameters — defaults preserve exact V2.1 sahil_5param
+    sl_mode: Literal["atr", "swing_low"] = "atr"
+    swing_lookback: int = 7
+    sl_buffer_atr: float = 0.25
+    max_sl_pct: float = 8.0
+    candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] = "OFF"
+    candle_confirm_mode: Literal["high_break_stop", "close_above_high"] = "high_break_stop"
+    runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
+    skip_last_15m_entries: bool = False
+    use_ranked_patterns: bool = False
+
+
+MASTER_CUSTOM_DEFAULT_PARAMS = SahilParams(
+    sl_mode="swing_low",
+    swing_lookback=7,
+    sl_buffer_atr=0.25,
+    max_sl_pct=8.0,
+    lot1_rr=2.0,
+    candle_tier_filter="TIER_1_2",
+    candle_confirm_mode="high_break_stop",
+    runner_trail_mode="atr_pivot",
+    skip_last_15m_entries=True,
+    use_ranked_patterns=True,
+)
+
+
+def is_last_15m_ist(bar_open_time: object) -> bool:
+    """Return True if an intraday bar opens in the final NSE 15:15-15:30 IST window."""
+    if bar_open_time is None:
+        return False
+    ts = pd.Timestamp(bar_open_time)
+    if ts.tzinfo is None:
+        ts = ts.tz_localize("UTC")
+    ist = ts.tz_convert("Asia/Kolkata")
+    return bool(ist.hour == 15 and ist.minute >= 15)
+
+
+def compute_custom_trade_levels(
+    *,
+    exec_closed: pd.DataFrame,
+    atr_val: float | None,
+    direction: str,
+    tick_size: float,
+    lot1_rr: float = 2.0,
+    sl_mode: str = "swing_low",
+    swing_lookback: int = 7,
+    sl_buffer_atr: float = 0.25,
+    max_sl_pct: float = 8.0,
+    confirm_status: str = "NONE",
+    confirm_level: float | None = None,
+) -> tuple[float | None, float | None, float | None, str | None]:
+    """Compute entry/SL/Lot-1 target for ``master_mtf_custom`` with SL floor & max-% cap."""
+    if exec_closed.empty or atr_val is None or atr_val <= 0:
+        return None, None, None, "INSUFFICIENT_ATR_WARMUP"
+
+    sig_high = float(exec_closed["high"].iloc[-1])
+    sig_low = float(exec_closed["low"].iloc[-1])
+    sig_close = float(exec_closed["close"].iloc[-1])
+
+    if sl_mode != "swing_low":
+        if direction == "LONG":
+            entry = round_to_tick(sig_high + atr_val, tick_size)
+            sl = round_to_tick(sig_low - atr_val, tick_size)
+            if (entry - sl) < atr_val:
+                sl = round_to_tick(entry - atr_val, tick_size)
+            return entry, sl, round_to_tick(entry + lot1_rr * (entry - sl), tick_size), None
+        entry = round_to_tick(sig_low - atr_val, tick_size)
+        sl = round_to_tick(sig_high + atr_val, tick_size)
+        if (sl - entry) < atr_val:
+            sl = round_to_tick(entry + atr_val, tick_size)
+        return entry, sl, round_to_tick(entry - lot1_rr * (sl - entry), tick_size), None
+
+    # Entry by candle confirmation mode
+    if confirm_status == "HIGH_BREAK_STOP" and confirm_level is not None:
+        entry = round_to_tick(confirm_level, tick_size)
+    elif confirm_status == "CONFIRMED" and confirm_level is not None:
+        # Prior close_above_high confirmation already closed beyond pattern high/low
+        entry = round_to_tick(sig_close, tick_size)
+    elif direction == "LONG":
+        entry = round_to_tick(sig_high + tick_size, tick_size)
+    else:
+        entry = round_to_tick(sig_low - tick_size, tick_size)
+
+    lookback = max(3, min(20, int(swing_lookback)))
+    win = exec_closed.tail(lookback)
+    buf = max(0.0, float(sl_buffer_atr)) * atr_val
+    if direction == "LONG":
+        raw_sl = float(win["low"].min()) - buf
+        sl = round_to_tick(raw_sl, tick_size)
+        if (entry - sl) < atr_val:
+            sl = round_to_tick(entry - atr_val, tick_size)
+        risk_pts = entry - sl
+        tgt = round_to_tick(entry + lot1_rr * risk_pts, tick_size)
+    else:
+        raw_sl = float(win["high"].max()) + buf
+        sl = round_to_tick(raw_sl, tick_size)
+        if (sl - entry) < atr_val:
+            sl = round_to_tick(entry + atr_val, tick_size)
+        risk_pts = sl - entry
+        tgt = round_to_tick(entry - lot1_rr * risk_pts, tick_size)
+
+    sl_pct = (risk_pts / entry * 100.0) if entry > 0 else 999.0
+    if sl_pct > max_sl_pct:
+        return entry, sl, tgt, "SL_TOO_WIDE_EXCEEDS_MAX_PCT"
+    return entry, sl, tgt, None
 
 
 STYLE_MATRIX: dict[StyleProfile, StyleTimeframes] = {
@@ -171,6 +281,13 @@ class StrategySignalResult:
     options_regime_alert: OptionsRegimeAlert | None = None
     r2_trigger_tag: str = "NONE"
     r5_confluence_grade: str = "C"
+    pattern_tier: int | None = None
+    needs_confirm: bool = False
+    confirm_status: str = "NONE"
+    confirm_level: float | None = None
+    rsi_div_tag: str = "NONE"
+    confirm_mode: str = "high_break_stop"
+    sl_mode: str = "atr"
 
 
 class BaseStrategy(Protocol):
@@ -364,7 +481,9 @@ class Sahil5ParamStrategy:
         *,
         adx_threshold: float = 25.0,
         params: SahilParams | None = None,
+        strategy_key: str = "sahil_5param",
     ) -> None:
+        self.strategy_key = strategy_key
         self._params = params or SahilParams(adx_min=adx_threshold)
         self._adx_threshold = self._params.adx_min
 
@@ -432,19 +551,28 @@ class Sahil5ParamStrategy:
         )
 
         # Rank #5 computed ahead of R2 so Oversold Reclaim Hook checks reversal candle
+        use_ranked = bool(cfg.use_ranked_patterns or self.strategy_key == "master_mtf_custom")
         pa = evaluate_price_action(
-            exec_closed, direction=direction, manual_macro_tag=manual_macro_tag
+            exec_closed,
+            direction=direction,
+            manual_macro_tag=manual_macro_tag,
+            candle_confirm_mode=cfg.candle_confirm_mode,
+            tick_size=tick_size,
+            ranked_v22=use_ranked,
         )
-        is_reversal_candle = pa.tag in (
-            "HAMMER",
-            "PIERCING",
-            "BULLISH_ENGULFING",
-            "DOJI_GAP_UP",
-            "SHOOTING_STAR",
-            "DARK_CLOUD",
-            "BEARISH_ENGULFING",
-            "DOJI_GAP_DOWN",
-        )
+        if use_ranked:
+            is_reversal_candle = pa.tag in ALL_REVERSAL_PATTERNS
+        else:
+            is_reversal_candle = pa.tag in (
+                "HAMMER",
+                "PIERCING",
+                "BULLISH_ENGULFING",
+                "DOJI_GAP_UP",
+                "SHOOTING_STAR",
+                "DARK_CLOUD",
+                "BEARISH_ENGULFING",
+                "DOJI_GAP_DOWN",
+            )
         fib_ok = pa.fib_zone in ("STRONG_FIB_38", "MOD_FIB_62")
         r5_grade = (
             "A+"
@@ -474,16 +602,38 @@ class Sahil5ParamStrategy:
             if not atr_series.empty and np.isfinite(atr_series.iloc[-1])
             else None
         )
-        entry_px, stop_px, target_px = self._compute_trade_levels(
-            exec_closed=exec_closed,
-            atr_val=atr_val,
-            direction=direction,
-            tick_size=tick_size,
-            lot1_rr=cfg.lot1_rr,
-        )
+        sl_cap_reason: str | None = None
+        if cfg.sl_mode == "swing_low":
+            entry_px, stop_px, target_px, sl_cap_reason = compute_custom_trade_levels(
+                exec_closed=exec_closed,
+                atr_val=atr_val,
+                direction=direction,
+                tick_size=tick_size,
+                lot1_rr=cfg.lot1_rr,
+                sl_mode=cfg.sl_mode,
+                swing_lookback=cfg.swing_lookback,
+                sl_buffer_atr=cfg.sl_buffer_atr,
+                max_sl_pct=cfg.max_sl_pct,
+                confirm_status=pa.confirm_status,
+                confirm_level=pa.confirm_level,
+            )
+        else:
+            entry_px, stop_px, target_px = self._compute_trade_levels(
+                exec_closed=exec_closed,
+                atr_val=atr_val,
+                direction=direction,
+                tick_size=tick_size,
+                lot1_rr=cfg.lot1_rr,
+            )
 
         # Rank #4: OBV Divergence Filter (closed bars only, DATA-006)
         obv_ok, obv_status = check_obv_divergence(exec_closed, direction=direction)
+        div_tag = detect_rsi_divergences(exec_closed).latest_tag if use_ranked else "NONE"
+        latest_open_time = (
+            exec_closed["bar_open_time"].iloc[-1]
+            if not exec_closed.empty and "bar_open_time" in exec_closed.columns
+            else None
+        )
 
         def _result(
             status: str, reason: str | None, confirmed: bool
@@ -514,6 +664,13 @@ class Sahil5ParamStrategy:
                 options_regime_alert=options_alert,
                 r2_trigger_tag=r2_tag,
                 r5_confluence_grade=r5_grade,
+                pattern_tier=pa.pattern_tier,
+                needs_confirm=pa.needs_confirm,
+                confirm_status=pa.confirm_status,
+                confirm_level=pa.confirm_level,
+                rsi_div_tag=div_tag,
+                confirm_mode=cfg.candle_confirm_mode,
+                sl_mode=cfg.sl_mode,
             )
 
         # Never trigger confirmed entries on PROVISIONAL forming bars (STRAT-002)
@@ -524,15 +681,29 @@ class Sahil5ParamStrategy:
             return _result("REJECTED", "TREND_INVEST_CASH_ONLY_IN_V1", False)
         if style == StyleProfile.DAY_TRADING:
             return _result("WATCHING", "OPTIONS_REGIME_ALERT_ONLY_IN_V1", False)
+        if cfg.skip_last_15m_entries and is_last_15m_ist(latest_open_time):
+            return _result("REJECTED", "SKIPPED_LAST_15M_ENTRY", False)
         if not trend_ok:
             status = "WATCHING" if trend_reason == "ADX_WATCHLIST_20_25" else "REJECTED"
             return _result(status, trend_reason, False)
         if not mom_ok:
             return _result("REJECTED", mom_reason, False)
+        if sl_cap_reason is not None:
+            return _result("REJECTED", sl_cap_reason, False)
         if atr_val is None or entry_px is None or stop_px is None:
             return _result("REJECTED", "INSUFFICIENT_ATR_WARMUP", False)
         if not obv_ok:
             return _result("REJECTED", obv_status, False)
+        if (
+            use_ranked
+            and pa.confirm_status == "WAIT_CLOSE_CONFIRM"
+            and tier_passes_filter(pa.pattern_tier, cfg.candle_tier_filter)
+        ):
+            return _result("PULLBACK_READY", "WAIT_CLOSE_CONFIRM", False)
+        if cfg.candle_tier_filter != "OFF" and not tier_passes_filter(
+            pa.pattern_tier, cfg.candle_tier_filter
+        ):
+            return _result("PULLBACK_READY", "CANDLE_TIER_FILTER_WAIT", False)
         if cfg.require_r5_candle and not pa.triggered:
             return _result("PULLBACK_READY", pa.tag, False)
 
@@ -683,5 +854,9 @@ class Sahil5ParamStrategy:
 
 # Open/Closed Strategy Registry (AGENT-013)
 STRATEGY_REGISTRY: dict[str, BaseStrategy] = {
-    Sahil5ParamStrategy.strategy_key: Sahil5ParamStrategy(),
+    "sahil_5param": Sahil5ParamStrategy(strategy_key="sahil_5param"),
+    "master_mtf_custom": Sahil5ParamStrategy(
+        strategy_key="master_mtf_custom",
+        params=MASTER_CUSTOM_DEFAULT_PARAMS,
+    ),
 }

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from backend.app.brokers.nse_bhavcopy_adapter import NSEBhavcopyClient
 from backend.app.core.logging_setup import redact_secrets
 from backend.app.core.time_utils import build_trigger_date_meta
+from backend.app.indicators.divergence import detect_rsi_divergences
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -39,7 +40,13 @@ from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
 from backend.app.storage.duckdb_client import DuckDBMode, duckdb_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
-from backend.app.strategy.sahil_5param import STYLE_MATRIX, StyleProfile
+from backend.app.strategy.price_action import scan_candle_patterns_for_chart
+from backend.app.strategy.sahil_5param import (
+    MASTER_CUSTOM_DEFAULT_PARAMS,
+    STYLE_MATRIX,
+    SahilParams,
+    StyleProfile,
+)
 from backend.app.strategy.swing_scanners import (
     SCANNER_CATALOG,
     VALID_SCANNER_KEYS,
@@ -110,6 +117,15 @@ class ScreenerScanRequest(BaseModel):
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     persist: bool = False
+    # Optional V2.2a MASTER MTF (Custom) overrides
+    candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] | None = None
+    candle_confirm_mode: Literal["high_break_stop", "close_above_high"] | None = None
+    swing_lookback: int | None = Field(default=None, ge=3, le=20)
+    sl_buffer_atr: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_sl_pct: float | None = Field(default=None, ge=1.0, le=25.0)
+    lot1_rr: float | None = Field(default=None, ge=0.5, le=5.0)
+    runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] | None = None
+    skip_last_15m_entries: bool | None = None
 
 
 class BhavcopySyncRequest(BaseModel):
@@ -224,6 +240,7 @@ def _scan_symbol_sync(
     style: StyleProfile,
     directions: list[str],
     split_suspect_symbols: set[str] | None = None,
+    sahil_params: SahilParams | None = None,
 ) -> list[dict[str, Any]]:
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
@@ -298,6 +315,7 @@ def _scan_symbol_sync(
             weekly_df=weekly_df,
             daily_df=daily_df,
             ca_warning=ca_warning,
+            sahil_params=sahil_params,
         )
         if is_split_suspect:
             row["status"] = "REJECTED"
@@ -480,6 +498,63 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             detail=f"Unknown strategy_key {payload.strategy_key!r}. Valid: {valid}",
         )
     clean_syms = [s.strip().upper() for s in payload.symbols if s.strip()]
+    custom_params: SahilParams | None = None
+    if payload.strategy_key == "master_mtf_custom":
+        base_c = MASTER_CUSTOM_DEFAULT_PARAMS
+        custom_params = SahilParams(
+            adx_min=base_c.adx_min,
+            adx_max=base_c.adx_max,
+            di_dom_min=base_c.di_dom_min,
+            di_opp_max=base_c.di_opp_max,
+            momentum_oscillator=base_c.momentum_oscillator,
+            rsi_period=base_c.rsi_period,
+            rsi_oversold=base_c.rsi_oversold,
+            rsi_overbought=base_c.rsi_overbought,
+            reclaim_enabled=base_c.reclaim_enabled,
+            reclaim_lookback=base_c.reclaim_lookback,
+            reclaim_min_rsi=base_c.reclaim_min_rsi,
+            reclaim_max_rsi=base_c.reclaim_max_rsi,
+            atr_period=base_c.atr_period,
+            require_r5_candle=base_c.require_r5_candle,
+            lot1_rr=payload.lot1_rr if payload.lot1_rr is not None else base_c.lot1_rr,
+            sl_mode="swing_low",
+            swing_lookback=(
+                payload.swing_lookback
+                if payload.swing_lookback is not None
+                else base_c.swing_lookback
+            ),
+            sl_buffer_atr=(
+                payload.sl_buffer_atr
+                if payload.sl_buffer_atr is not None
+                else base_c.sl_buffer_atr
+            ),
+            max_sl_pct=(
+                payload.max_sl_pct
+                if payload.max_sl_pct is not None
+                else base_c.max_sl_pct
+            ),
+            candle_tier_filter=(
+                payload.candle_tier_filter
+                if payload.candle_tier_filter is not None
+                else base_c.candle_tier_filter
+            ),
+            candle_confirm_mode=(
+                payload.candle_confirm_mode
+                if payload.candle_confirm_mode is not None
+                else base_c.candle_confirm_mode
+            ),
+            runner_trail_mode=(
+                payload.runner_trail_mode
+                if payload.runner_trail_mode is not None
+                else base_c.runner_trail_mode
+            ),
+            skip_last_15m_entries=(
+                payload.skip_last_15m_entries
+                if payload.skip_last_15m_entries is not None
+                else base_c.skip_last_15m_entries
+            ),
+            use_ranked_patterns=True,
+        )
     split_suspects, lot_map = await asyncio.gather(
         asyncio.to_thread(get_split_suspect_symbols),
         asyncio.to_thread(
@@ -500,6 +575,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             style=payload.style_profile,
             directions=list(payload.directions),
             split_suspect_symbols=split_suspects,
+            sahil_params=custom_params,
         )
         lot_meta = lot_map.get(sym) if payload.segment == "FNO" else None
         for r in rows:
@@ -765,6 +841,8 @@ def _load_chart_payload_sync(
     sma20 = sma(df["close"], max(2, sma_period))
     bb = modified_bollinger(df["close"], max(2, bb_period), max(0.2, bb_std))
     rsi_s = rsi(df["close"], max(2, rsi_period))
+    rsi14_s = rsi(df["close"], 14)
+    div_scan = detect_rsi_divergences(df, rsi_period=14)
     obv_s = obv(df, closed_only=True)
     adx_p = max(5, adx_period)
     adx_df = (
@@ -793,6 +871,7 @@ def _load_chart_payload_sync(
         sma20 = sma20.iloc[cut:]
         bb = bb.iloc[cut:]
         rsi_s = rsi_s.iloc[cut:]
+        rsi14_s = rsi14_s.iloc[cut:]
         obv_s = obv_s.iloc[cut:]
         adx_df = adx_df.iloc[cut:]
         atr_s = atr_s.iloc[cut:]
@@ -815,6 +894,7 @@ def _load_chart_payload_sync(
     bb_up_vals = _opt_floats(bb["upper"])
     bb_low_vals = _opt_floats(bb["lower"])
     rsi5_vals = _opt_floats(rsi_s)
+    rsi14_vals = _opt_floats(rsi14_s)
     obv_vals = _opt_floats(obv_s)
     adx14_vals = _opt_floats(adx_df["adx"])
     plus_di_vals = _opt_floats(adx_df["plus_di"])
@@ -852,6 +932,7 @@ def _load_chart_payload_sync(
             "bb_upper": bb_up_vals[i],
             "bb_lower": bb_low_vals[i],
             "rsi5": rsi5_vals[i],
+            "rsi14": rsi14_vals[i],
             "obv": obv_vals[i],
             "adx14": adx14_vals[i],
             "plus_di": plus_di_vals[i],
@@ -869,6 +950,14 @@ def _load_chart_payload_sync(
         if ref_latest_idx >= 0
         else build_trigger_date_meta(None, interval=interval)
     )
+
+    first_visible_time = times_sec[0] if times_sec else 0
+    rsi_divergences = [
+        ev.to_dict()
+        for ev in div_scan.events
+        if ev.end_time >= first_visible_time
+    ]
+    candle_markers = scan_candle_patterns_for_chart(df, max_markers=40)
 
     obv_state = "PENDING_CLOSE" if has_forming else "CLOSED"
     return {
@@ -893,6 +982,8 @@ def _load_chart_payload_sync(
             "atr_period": atr_period,
         },
         "candles": candles,
+        "candle_markers": candle_markers,
+        "rsi_divergences": rsi_divergences,
     }
 
 

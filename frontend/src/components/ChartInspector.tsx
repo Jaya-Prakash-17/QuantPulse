@@ -87,7 +87,7 @@ export function ChartInspector({
   onSymbolChange,
   onStepSymbol,
 }: ChartInspectorProps) {
-  const { chartFx, fxDrawerOpen, setFxDrawerOpen, strategyKey } = useQuantStore();
+  const { chartFx, updateChartFx, fxDrawerOpen, setFxDrawerOpen, strategyKey } = useQuantStore();
   const styleMeta = getStyleMeta(styleProfile);
   const [interval, setInterval] = useState<ChartInterval>(styleMeta.execTf);
   const [pane2Indicator, setPane2Indicator] = useState<"obv" | "adx14">("obv");
@@ -404,6 +404,36 @@ export function ChartInspector({
 
           <button
             type="button"
+            data-testid="chart-toggle-patterns-btn"
+            onClick={() =>
+              updateChartFx({ candlePatterns: chartFx.candlePatterns === false })
+            }
+            className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+              chartFx.candlePatterns !== false
+                ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                : "border-[#1F2937] bg-[#0B0F17] text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Patterns
+          </button>
+
+          <button
+            type="button"
+            data-testid="chart-toggle-rsi-div-btn"
+            onClick={() =>
+              updateChartFx({ rsiDivergence: chartFx.rsiDivergence === false })
+            }
+            className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+              chartFx.rsiDivergence !== false
+                ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-300"
+                : "border-[#1F2937] bg-[#0B0F17] text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            RSI Div
+          </button>
+
+          <button
+            type="button"
             onClick={() => setFxDrawerOpen(true)}
             data-testid="chart-fx-btn"
             className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20"
@@ -472,6 +502,8 @@ export function ChartInspector({
             <div className="min-h-[540px]">
               <LightweightChartPanel
                 candles={candles}
+                candleMarkers={chartData?.candle_markers ?? []}
+                rsiDivergences={chartData?.rsi_divergences ?? []}
                 multiPane={true}
                 pane2Indicator={pane2Indicator}
                 height={560}

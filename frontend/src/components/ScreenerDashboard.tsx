@@ -64,11 +64,49 @@ interface ScreenerDashboardProps {
 
 const STRATEGY_LABELS: Record<string, string> = {
   sahil_5param: "MASTER 5-Param MTF",
+  master_mtf_custom: "MASTER MTF (Custom)",
   adx_3atr_swing: "ADX + 3xATR Swing",
   mod_bb_pullback: "Mod BB (20, 1.0 SD)",
   range_retest: "Range Breakout Retest",
   ema_score_leader: "3-TF EMA Score (0-3)",
 };
+
+function renderRsiDivBadge(tag?: string) {
+  if (!tag || tag === "NONE") return null;
+  const map: Record<string, { label: string; tip: string; cls: string }> = {
+    BULL_DIV: {
+      label: "BULL DIV",
+      tip: "Regular Bullish RSI(14) Divergence: Price LL, RSI HL (reversal support)",
+      cls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-300",
+    },
+    BEAR_DIV: {
+      label: "BEAR DIV",
+      tip: "Regular Bearish RSI(14) Divergence: Price HH, RSI LH (reversal caution)",
+      cls: "border-rose-500/50 bg-rose-500/15 text-rose-300",
+    },
+    HID_BULL: {
+      label: "H.BULL",
+      tip: "Hidden Bullish RSI(14) Divergence: Price HL, RSI LL (trend continuation)",
+      cls: "border-cyan-500/50 bg-cyan-500/15 text-cyan-200",
+    },
+    HID_BEAR: {
+      label: "H.BEAR",
+      tip: "Hidden Bearish RSI(14) Divergence: Price LH, RSI HH (downtrend continuation)",
+      cls: "border-amber-500/50 bg-amber-500/15 text-amber-200",
+    },
+  };
+  const info = map[tag];
+  if (!info) return null;
+  return (
+    <span
+      title={info.tip}
+      data-testid={`rsi-div-badge-${tag}`}
+      className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${info.cls}`}
+    >
+      {info.label}
+    </span>
+  );
+}
 
 const UNIVERSE_LABELS: Record<UniversePreset, string> = {
   ACTIVE_FNO: "NSE F&O Universe",
@@ -201,6 +239,10 @@ export function ScreenerDashboard({
   const [showCreateWatchlist, setShowCreateWatchlist] = useState<boolean>(false);
   const [newWatchlistName, setNewWatchlistName] = useState<string>("");
   const [sorting, setSorting] = useState<SortingState>([]);
+  const [customTierFilter, setCustomTierFilter] = useState<"OFF" | "TIER_1" | "TIER_1_2" | "ALL">("TIER_1_2");
+  const [customConfirmMode, setCustomConfirmMode] = useState<"high_break_stop" | "close_above_high">("high_break_stop");
+  const [customSwingLb, setCustomSwingLb] = useState<number>(7);
+  const [customLot1Rr, setCustomLot1Rr] = useState<number>(2.0);
 
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
   const [miniLoading, setMiniLoading] = useState<boolean>(false);
@@ -419,6 +461,14 @@ export function ScreenerDashboard({
         style_profile: styleProfile,
         directions: ["LONG", "SHORT"],
         persist: true,
+        ...(strategyKey === "master_mtf_custom"
+          ? {
+              candle_tier_filter: customTierFilter,
+              candle_confirm_mode: customConfirmMode,
+              swing_lookback: customSwingLb,
+              lot1_rr: customLot1Rr,
+            }
+          : {}),
       });
       setScreenerSignals(result.signals, new Date().toISOString());
       setExpandedAuditKey(null);
@@ -438,6 +488,10 @@ export function ScreenerDashboard({
     activeScanSymbols,
     activeWatchlist,
     api,
+    customConfirmMode,
+    customLot1Rr,
+    customSwingLb,
+    customTierFilter,
     exchange,
     onOptionsAlertChange,
     screenerSearch,
@@ -626,7 +680,19 @@ export function ScreenerDashboard({
                   {passedRanks}/5
                 </button>
               </div>
-              <div className="text-[10px] text-slate-400">{item.price_action_tag}</div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span
+                  data-testid={`candle-pattern-badge-${item.symbol}`}
+                  className={
+                    item.pattern_badge
+                      ? "rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-semibold text-emerald-200"
+                      : "text-slate-400"
+                  }
+                >
+                  {item.pattern_badge || item.price_action_tag}
+                </span>
+                {renderRsiDivBadge(item.rsi_div_tag)}
+              </div>
             </div>
           );
         },
@@ -840,6 +906,7 @@ export function ScreenerDashboard({
               className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
             >
               <option value="sahil_5param">MASTER 5-Param MTF</option>
+              <option value="master_mtf_custom">MASTER MTF (Custom)</option>
               <option value="adx_3atr_swing">ADX + 3×ATR Swing</option>
               <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
               <option value="range_retest">Range Breakout Retest</option>
@@ -939,6 +1006,76 @@ export function ScreenerDashboard({
             </strong>
           </span>
         </div>
+
+        {strategyKey === "master_mtf_custom" && (
+          <div
+            data-testid="screener-custom-controls"
+            className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-950/15 px-3 py-1.5 text-[11px]"
+          >
+            <span className="font-semibold text-cyan-300">Custom V2.2a:</span>
+            <label className="inline-flex items-center gap-1 text-slate-300">
+              Tier
+              <select
+                aria-label="Candle Tier Filter"
+                data-testid="screener-tier-filter"
+                value={customTierFilter}
+                onChange={(e) =>
+                  setCustomTierFilter(e.target.value as "OFF" | "TIER_1" | "TIER_1_2" | "ALL")
+                }
+                className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              >
+                <option value="OFF">Off</option>
+                <option value="TIER_1">Tier 1 Only</option>
+                <option value="TIER_1_2">Tier 1–2 (Default)</option>
+                <option value="ALL">All (T1–T3)</option>
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-300">
+              Confirm
+              <select
+                aria-label="Candle Confirmation Mode"
+                data-testid="screener-confirm-mode"
+                value={customConfirmMode}
+                onChange={(e) =>
+                  setCustomConfirmMode(
+                    e.target.value as "high_break_stop" | "close_above_high",
+                  )
+                }
+                className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              >
+                <option value="high_break_stop">High Break Stop (+1 tick)</option>
+                <option value="close_above_high">Close Above High</option>
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-300">
+              Swing SL
+              <input
+                type="number"
+                min={3}
+                max={20}
+                value={customSwingLb}
+                onChange={(e) =>
+                  setCustomSwingLb(Math.max(3, Math.min(20, Number(e.target.value) || 7)))
+                }
+                className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1 text-slate-300">
+              L1 R:R
+              <input
+                type="number"
+                min={0.5}
+                max={5}
+                step={0.25}
+                value={customLot1Rr}
+                onChange={(e) =>
+                  setCustomLot1Rr(Math.max(0.5, Math.min(5, Number(e.target.value) || 2.0)))
+                }
+                className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-[11px] text-white"
+              />
+            </label>
+          </div>
+        )}
 
         {syncMessage && (
           <div

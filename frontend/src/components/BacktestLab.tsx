@@ -99,6 +99,29 @@ const DEFAULT_SAHIL_PARAMS: SahilParamsPayload = {
   atr_period: 5,
   require_r5_candle: false,
   lot1_rr: 1.5,
+  sl_mode: "atr",
+  swing_lookback: 7,
+  sl_buffer_atr: 0.25,
+  max_sl_pct: 8.0,
+  candle_tier_filter: "OFF",
+  candle_confirm_mode: "high_break_stop",
+  runner_trail_mode: "atr_pivot",
+  skip_last_15m_entries: false,
+  use_ranked_patterns: false,
+};
+
+const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
+  ...DEFAULT_SAHIL_PARAMS,
+  sl_mode: "swing_low",
+  swing_lookback: 7,
+  sl_buffer_atr: 0.25,
+  max_sl_pct: 8.0,
+  lot1_rr: 2.0,
+  candle_tier_filter: "TIER_1_2",
+  candle_confirm_mode: "high_break_stop",
+  runner_trail_mode: "atr_pivot",
+  skip_last_15m_entries: true,
+  use_ranked_patterns: true,
 };
 
 export function BacktestLab({
@@ -327,7 +350,10 @@ export function BacktestLab({
       reclaim_min_rsi: clamp(p.reclaim_min_rsi, 30, 5, 50),
       reclaim_max_rsi: clamp(p.reclaim_max_rsi, 45, 20, 65),
       atr_period: Math.round(clamp(p.atr_period, 5, 2, 30)),
-      lot1_rr: clamp(p.lot1_rr, 1.5, 0.5, 5.0),
+      lot1_rr: clamp(p.lot1_rr, strategyKey === "master_mtf_custom" ? 2.0 : 1.5, 0.5, 5.0),
+      swing_lookback: Math.round(clamp(p.swing_lookback ?? 7, 7, 3, 20)),
+      sl_buffer_atr: clamp(p.sl_buffer_atr ?? 0.25, 0.25, 0, 2.0),
+      max_sl_pct: clamp(p.max_sl_pct ?? 8.0, 8.0, 1.0, 25.0),
     };
   }
 
@@ -518,7 +544,9 @@ export function BacktestLab({
           <span>
             {strategyKey === "sahil_5param"
               ? "MASTER Strategy Properties"
-              : `${strategyKey} Properties`}
+              : strategyKey === "master_mtf_custom"
+                ? "MASTER MTF (Custom) Properties"
+                : `${strategyKey} Properties`}
           </span>
         </div>
         <div className="grid grid-cols-2 gap-2 tabular-mono">
@@ -562,6 +590,154 @@ export function BacktestLab({
             Require R5 Candle Gate
           </label>
         </div>
+        {strategyKey === "master_mtf_custom" && (
+          <div
+            data-testid="bt-custom-controls"
+            className="mt-2 grid grid-cols-2 gap-2 border-t border-[#1E2430] pt-2 tabular-mono"
+          >
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">SL Mode</span>
+              <select
+                data-testid="bt-sl-mode"
+                value={sahilParams.sl_mode ?? "swing_low"}
+                onChange={(e) =>
+                  setSahilParams((p) => ({
+                    ...p,
+                    sl_mode: e.target.value as "atr" | "swing_low",
+                  }))
+                }
+                className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+              >
+                <option value="swing_low">Swing Low / High</option>
+                <option value="atr">1x ATR(5)</option>
+              </select>
+            </label>
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">Swing Lookback / Buf</span>
+              <div className="flex gap-1">
+                <input
+                  type="number"
+                  min={3}
+                  max={20}
+                  value={sahilParams.swing_lookback ?? 7}
+                  onChange={(e) =>
+                    setSahilParams((p) => ({
+                      ...p,
+                      swing_lookback: Number(e.target.value) || 7,
+                    }))
+                  }
+                  className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+                />
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0}
+                  max={2}
+                  value={sahilParams.sl_buffer_atr ?? 0.25}
+                  onChange={(e) =>
+                    setSahilParams((p) => ({
+                      ...p,
+                      sl_buffer_atr: Number(e.target.value),
+                    }))
+                  }
+                  className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+                />
+              </div>
+            </label>
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">Max SL % / L1 R:R</span>
+              <div className="flex gap-1">
+                <input
+                  type="number"
+                  step={0.5}
+                  min={1}
+                  max={25}
+                  value={sahilParams.max_sl_pct ?? 8}
+                  onChange={(e) =>
+                    setSahilParams((p) => ({ ...p, max_sl_pct: Number(e.target.value) || 8 }))
+                  }
+                  className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+                />
+                <input
+                  type="number"
+                  step={0.25}
+                  min={0.5}
+                  max={5}
+                  data-testid="bt-lot1-rr"
+                  value={sahilParams.lot1_rr}
+                  onChange={(e) =>
+                    setSahilParams((p) => ({ ...p, lot1_rr: Number(e.target.value) || 2 }))
+                  }
+                  className="w-1/2 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 text-white"
+                />
+              </div>
+            </label>
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">Runner Trail</span>
+              <select
+                data-testid="bt-runner-trail-mode"
+                value={sahilParams.runner_trail_mode ?? "atr_pivot"}
+                onChange={(e) =>
+                  setSahilParams((p) => ({
+                    ...p,
+                    runner_trail_mode: e.target.value as "atr_pivot" | "daily_swing_low",
+                  }))
+                }
+                className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+              >
+                <option value="atr_pivot">ATR(5) Pivot</option>
+                <option value="daily_swing_low">5-Bar Daily Swing</option>
+              </select>
+            </label>
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">Candle Tier</span>
+              <select
+                data-testid="bt-candle-tier-filter"
+                value={sahilParams.candle_tier_filter ?? "TIER_1_2"}
+                onChange={(e) =>
+                  setSahilParams((p) => ({
+                    ...p,
+                    candle_tier_filter: e.target.value as SahilParamsPayload["candle_tier_filter"],
+                  }))
+                }
+                className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+              >
+                <option value="OFF">Off</option>
+                <option value="TIER_1">Tier 1 Only</option>
+                <option value="TIER_1_2">Tier 1–2</option>
+                <option value="ALL">All (T1–T3)</option>
+              </select>
+            </label>
+            <label className="space-y-0.5">
+              <span className="font-sans text-[10px] text-cyan-300">Confirm Mode</span>
+              <select
+                data-testid="bt-candle-confirm-mode"
+                value={sahilParams.candle_confirm_mode ?? "high_break_stop"}
+                onChange={(e) =>
+                  setSahilParams((p) => ({
+                    ...p,
+                    candle_confirm_mode: e.target.value as SahilParamsPayload["candle_confirm_mode"],
+                  }))
+                }
+                className="w-full rounded border border-[#2A3142] bg-[#111827] px-1.5 py-1 font-sans text-white"
+              >
+                <option value="high_break_stop">High Break Stop</option>
+                <option value="close_above_high">Close Above High</option>
+              </select>
+            </label>
+            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                data-testid="bt-skip-last-15m"
+                checked={sahilParams.skip_last_15m_entries !== false}
+                onChange={(e) =>
+                  setSahilParams((p) => ({ ...p, skip_last_15m_entries: e.target.checked }))
+                }
+              />
+              Skip 15:15 IST Closing-Bar Entries
+            </label>
+          </div>
+        )}
       </div>
 
       {/* April 2026 Cost & Capital */}
@@ -795,10 +971,19 @@ export function BacktestLab({
             aria-label="Backtest Strategy"
             data-testid="backtest-strategy-select"
             value={strategyKey}
-            onChange={(e) => setStrategyKey(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setStrategyKey(next);
+              if (next === "master_mtf_custom") {
+                setSahilParams(DEFAULT_MASTER_CUSTOM_PARAMS);
+              } else if (next === "sahil_5param") {
+                setSahilParams(DEFAULT_SAHIL_PARAMS);
+              }
+            }}
             className="rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1.5 text-xs text-slate-200"
           >
             <option value="sahil_5param">MASTER 5-Param MTF</option>
+            <option value="master_mtf_custom">MASTER MTF (Custom)</option>
             <option value="adx_3atr_swing">ADX + 3xATR Swing</option>
             <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
             <option value="range_retest">Range Breakout Retest</option>
@@ -1406,6 +1591,7 @@ export function BacktestLab({
                           <th className="py-2 pr-2">Duration</th>
                           <th className="py-2 pr-2">Entry → Exit</th>
                           <th className="py-2 pr-2">Trigger / Grade</th>
+                          <th className="py-2 pr-2">Candle / Div</th>
                           <th className="py-2 pr-2">Qty (L1/L2)</th>
                           <th className="py-2 pr-2">Trail</th>
                           <th className="py-2 pr-2">Charges</th>
@@ -1473,6 +1659,18 @@ export function BacktestLab({
                                 <span className="rounded bg-amber-500/15 px-1 py-0.5 text-amber-300">
                                   R5:{tr.r5_confluence_grade ?? "C"}
                                 </span>
+                              </td>
+                              <td className="py-1.5 pr-2 text-[10px]">
+                                <div className="space-y-0.5">
+                                  <div className="text-emerald-200">
+                                    {tr.candle_pattern || "—"}
+                                  </div>
+                                  {tr.rsi_div_tag && tr.rsi_div_tag !== "NONE" && (
+                                    <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1 py-0.5 text-[9px] font-semibold text-cyan-200">
+                                      {tr.rsi_div_tag}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="tabular-mono py-1.5 pr-2 text-slate-300">
                                 {tr.total_qty} ({tr.lot1_qty}/{tr.lot2_qty})

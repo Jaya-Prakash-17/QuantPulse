@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.45] - 2026-12-25
+### Added & Changed
+- **[Antigravity]** `README.md`, 28 folder `README.md` files, `assets/screenshots/01..05*.png`, `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2a** release (off `v2.1.0-stable` / `d0d8c5f`) — ranked 10+10 candle pattern engine (`price_action.py`, preserving V2.1 legacy `sahil_5param`), `master_mtf_custom` (`MASTER MTF Custom` with Swing SL/buffer/floor/cap, `2.0R` Lot-1, `daily_swing_low` trail parity, `skip_last_15m_entries`, CSV/XLSX `Candle Pattern` & `RSI Divergence` columns), strictly causal TradingView RSI(14) divergence (`divergence.py`), Screener/Chart/Backtest UI overlays & controls (`271/271` pytest, `17/17` Vitest, `mypy` `73` files clean, `ruff` clean, `vite build` `401ms`).
+
 ## [2.0.44] - 2026-12-25
 ### Fixed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged `AUDIT11-01` fix on `main` (off `4fc84ff`) — gated `pivot_ready` so `breakeven_already_armed` does not bypass `eff_min_base` when `immediate_breakeven_on_lot1=True`, plus read-only `BOSCHLTD` confirmation (`1D` 20× adjusted vs `1H` pre-`2026-12-23` still 4× higher; `242/242` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `338ms`).

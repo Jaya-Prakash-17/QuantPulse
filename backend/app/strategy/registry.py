@@ -67,6 +67,60 @@ _STRATEGY_RULE_BOOK: dict[str, dict[str, Any]] = {
             "require_r5_candle": False,
         },
     },
+    "master_mtf_custom": {
+        "entry_rules": [
+            (
+                "R1 Trend (Trend TF): Strict ADX(14) in (25, 75] AND "
+                "+DI > 25 & -DI < 20 (Long) / -DI > 25 & +DI < 20 (Short)."
+            ),
+            (
+                "R2 Momentum (1 TF below Trend): RSI(5) <= 30 / >= 70 OR 3-bar Oversold "
+                "Reclaim Hook (skipped during final 15:15-15:30 IST bar when enabled)."
+            ),
+            (
+                "R3 Entry Trigger: Ranked 10-pattern candlestick (Tier 1/2 default) via "
+                "HIGH_BREAK_STOP (Signal High + 1 tick, 3-bar TTL) or CLOSE_ABOVE_HIGH."
+            ),
+            (
+                "R4 Volume & Divergence: Closed-bar OBV divergence rejection + TradingView "
+                "strictly causal RSI(14) divergence badge (Reg/Hidden Bull & Bear)."
+            ),
+        ],
+        "stop_loss_rules": [
+            (
+                "Swing Low/High SL: 7-bar Swing Low - 0.25xATR(5) (Long) / Swing High + "
+                "0.25xATR(5) (Short), floor >= 1.0xATR(5), cap <= 8.0% "
+                "(SL_TOO_WIDE_EXCEEDS_MAX_PCT)."
+            ),
+        ],
+        "target_rules": [
+            "Lot 1 (50%): Book at 2.0R; immediately arm Breakeven-Trailed Stop.",
+            "Lot 2 (50%): Trail via ATR(5) Pivotal Stop or causal 5-bar Daily Swing Low/High.",
+        ],
+        "required_indicators": [
+            "adx_dmi",
+            "rsi",
+            "atr_5",
+            "obv",
+            "price_action",
+            "rsi_divergence",
+        ],
+        "default_params": {
+            "adx_min": 25,
+            "adx_max": 75,
+            "di_dom_min": 25,
+            "di_opp_max": 20,
+            "sl_mode": "swing_low",
+            "swing_lookback": 7,
+            "sl_buffer_atr": 0.25,
+            "max_sl_pct": 8.0,
+            "lot1_rr": 2.0,
+            "candle_tier_filter": "TIER_1_2",
+            "candle_confirm_mode": "high_break_stop",
+            "runner_trail_mode": "atr_pivot",
+            "skip_last_15m_entries": True,
+        },
+    },
     "adx_3atr_swing": {
         "entry_rules": [
             (

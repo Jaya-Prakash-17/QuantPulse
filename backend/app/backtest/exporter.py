@@ -153,6 +153,8 @@ _TRADE_HEADERS: list[str] = [
     "Realized R",
     "Actual Risk (INR)",
     "Trade R",
+    "Candle Pattern",
+    "RSI Divergence",
 ]
 
 
@@ -188,6 +190,8 @@ def _trade_to_row(tr: dict[str, Any]) -> list[Any]:
         tr.get("realized_r"),
         tr.get("actual_risk_rupees"),
         tr.get("trade_r"),
+        sanitize_spreadsheet_cell(str(tr.get("candle_pattern") or "")),
+        sanitize_spreadsheet_cell(str(tr.get("rsi_div_tag") or "NONE")),
     ]
 
 

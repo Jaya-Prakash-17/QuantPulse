@@ -25,6 +25,8 @@ const INDICATOR_TOGGLE_KEY: Record<string, keyof ChartFxConfig> = {
   stoch_5: "stoch",
   volume: "volume",
   fib: "fib",
+  candle_patterns: "candlePatterns",
+  rsi_divergence: "rsiDivergence",
 };
 
 const FALLBACK_INDICATORS: CatalogIndicatorItem[] = [
@@ -183,6 +185,32 @@ const FALLBACK_INDICATORS: CatalogIndicatorItem[] = [
     toggleable_on_chart: true,
     editable_param_keys: [],
     python_signature: "evaluate_fib_pullback(df, direction, lookback=60)",
+  },
+  {
+    id: "candle_patterns",
+    name: "Candle Patterns (Ranked T1-T3)",
+    category: "Structure",
+    placement: "overlay",
+    default_params: {},
+    broker_formula_note: "10 bullish + 10 bearish pullback-gated reversal patterns with arrows.",
+    implemented_fn: "backend.app.strategy.price_action.scan_candle_patterns_for_chart",
+    color: "#10B981",
+    toggleable_on_chart: true,
+    editable_param_keys: [],
+    python_signature: "scan_candle_patterns_for_chart(df)",
+  },
+  {
+    id: "rsi_divergence",
+    name: "RSI(14) Divergence (TradingView)",
+    category: "Momentum",
+    placement: "subpane",
+    default_params: { rsi_period: 14, pivot_left: 5, pivot_right: 5 },
+    broker_formula_note: "Strictly causal Regular & Hidden Bull/Bear divergences confirmed at pivot+5.",
+    implemented_fn: "backend.app.indicators.divergence.detect_rsi_divergences",
+    color: "#34D399",
+    toggleable_on_chart: true,
+    editable_param_keys: [],
+    python_signature: "detect_rsi_divergences(df, rsi_period=14)",
   },
 ];
 

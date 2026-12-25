@@ -29,7 +29,12 @@ from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.risk.matrix import RiskCapitalMode
 from backend.app.storage.parquet_store import read_candles
-from backend.app.strategy.sahil_5param import STYLE_MATRIX, SahilParams, StyleProfile
+from backend.app.strategy.sahil_5param import (
+    MASTER_CUSTOM_DEFAULT_PARAMS,
+    STYLE_MATRIX,
+    SahilParams,
+    StyleProfile,
+)
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
 from backend.data.fno_lots import resolve_contract_lot_size
 from backend.data.heal_engine import resolve_active_fno_universe
@@ -53,6 +58,29 @@ class SahilParamsSchema(BaseModel):
     atr_period: int = Field(default=5, ge=2, le=30)
     require_r5_candle: bool = False
     lot1_rr: float = Field(default=1.5, ge=0.5, le=5.0)
+    # V2.2a MASTER MTF (Custom) parameters
+    sl_mode: Literal["atr", "swing_low"] = "atr"
+    swing_lookback: int = Field(default=7, ge=3, le=20)
+    sl_buffer_atr: float = Field(default=0.25, ge=0.0, le=2.0)
+    max_sl_pct: float = Field(default=8.0, ge=1.0, le=25.0)
+    candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] = "OFF"
+    candle_confirm_mode: Literal["high_break_stop", "close_above_high"] = "high_break_stop"
+    runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
+    skip_last_15m_entries: bool = False
+    use_ranked_patterns: bool = False
+
+
+def _resolve_strategy_params(
+    strategy_key: str, schema: SahilParamsSchema | None
+) -> SahilParams | None:
+    if schema is not None:
+        raw = schema.model_dump()
+        if strategy_key == "master_mtf_custom":
+            raw["use_ranked_patterns"] = True
+        return SahilParams(**raw)
+    if strategy_key == "master_mtf_custom":
+        return MASTER_CUSTOM_DEFAULT_PARAMS
+    return None
 
 
 class CostOverrideSchema(BaseModel):
@@ -320,11 +348,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
         segment=payload.segment,
         explicit_lot_size=payload.lot_size,
     )
-    s_params = (
-        SahilParams(**payload.sahil_params.model_dump())
-        if payload.sahil_params is not None
-        else None
-    )
+    s_params = _resolve_strategy_params(payload.strategy_key, payload.sahil_params)
 
     loop = asyncio.get_running_loop()
     try:
@@ -636,11 +660,7 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
         if payload.symbols
         else await asyncio.to_thread(resolve_active_fno_universe)
     )
-    s_params = (
-        SahilParams(**payload.sahil_params.model_dump())
-        if payload.sahil_params is not None
-        else None
-    )
+    s_params = _resolve_strategy_params(payload.strategy_key, payload.sahil_params)
     overrides = (
         CostOverrides(
             stt_sell_pct=payload.cost_overrides.stt_sell_pct,

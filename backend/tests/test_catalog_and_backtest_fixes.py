@@ -73,10 +73,11 @@ class TestCatalogEndpointsAndRankAudit:
         s_resp = client.get("/api/catalog/strategies")
         assert s_resp.status_code == 200
         s_data = s_resp.json()
-        assert s_data["count"] == 5
+        assert s_data["count"] == 6
         keys = {s["key"] for s in s_data["strategies"]}
         assert keys == {
             "sahil_5param",
+            "master_mtf_custom",
             "adx_3atr_swing",
             "mod_bb_pullback",
             "range_retest",
@@ -99,7 +100,7 @@ class TestCatalogEndpointsAndRankAudit:
         assert "(" in by_id["rsi"]["python_signature"]
 
         # Alias /api/v1/catalog/* matches identically
-        assert client.get("/api/v1/catalog/strategies").json()["count"] == 5
+        assert client.get("/api/v1/catalog/strategies").json()["count"] == 6
         assert client.get("/api/v1/catalog/indicators").json()["count"] == i_data["count"]
 
     def test_universe_presets_rank_audit_and_chart_params(
