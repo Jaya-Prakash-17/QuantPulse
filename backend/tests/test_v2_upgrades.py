@@ -1551,3 +1551,54 @@ def test_v21_upgrade6_batch_coverage_data_start_data_end_in_export(
     row = dict(zip(hdr, [c.value for c in ws[2]], strict=True))
     assert row["Data Start"] == "2025-01-01"
     assert row["Data End"] == "2026-12-24"
+
+
+def test_audit11_01_immediate_be_does_not_bypass_min_base_for_pivot_trail() -> None:
+    from backend.app.strategy.runner_trail import compute_runner_trail_stop
+
+    start_h = datetime(2026, 6, 1, 3, 45, tzinfo=UTC)
+    two_bars = _daily_bar_df(
+        [
+            (start_h + timedelta(hours=0), 120.0, 125.0, 118.0, 124.0),
+            (start_h + timedelta(hours=1), 124.0, 128.0, 122.0, 127.0),
+        ]
+    )
+    two_bars["bar_close_time"] = [start_h + timedelta(hours=i + 1) for i in range(2)]
+
+    # Only 2 bars since Lot 1 exit (< 15 on 1H): must NOT trail above entry_price=100.0
+    early = compute_runner_trail_stop(
+        direction="LONG",
+        entry_price=100.0,
+        current_sl=100.0,
+        lot1_exited=True,
+        bars_since_lot1=two_bars,
+        exec_tf="1H",
+        exec_atr5=2.0,
+        breakeven_already_armed=True,
+        immediate_breakeven_on_lot1=True,
+    )
+    assert early.breakeven_armed is True
+    assert early.should_ratchet is False
+    assert early.new_sl == 100.0
+
+    # Once 15 bars mature on 1H, pivotal ATR(5) trail DOES ratchet above entry_price
+    fifteen_bars = _daily_bar_df(
+        [
+            (start_h + timedelta(hours=i), 120.0 + i * 0.2, 125.0 + i * 0.2, 118.0 + i * 0.2, 124.0)
+            for i in range(15)
+        ]
+    )
+    fifteen_bars["bar_close_time"] = [start_h + timedelta(hours=i + 1) for i in range(15)]
+    mature = compute_runner_trail_stop(
+        direction="LONG",
+        entry_price=100.0,
+        current_sl=100.0,
+        lot1_exited=True,
+        bars_since_lot1=fifteen_bars,
+        exec_tf="1H",
+        exec_atr5=2.0,
+        breakeven_already_armed=True,
+        immediate_breakeven_on_lot1=True,
+    )
+    assert mature.should_ratchet is True
+    assert mature.new_sl == pytest.approx(116.0, abs=0.05)

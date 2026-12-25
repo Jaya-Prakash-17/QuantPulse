@@ -111,9 +111,9 @@ def compute_runner_trail_stop(
 
     # Monotonic pivotal ATR(5) runner trail once breakeven is armed and base bars mature
     pivot_ready = (
-        breakeven_already_armed
-        or be_res.should_ratchet
+        be_res.should_ratchet
         or len(bars_since_lot1) >= eff_min_base
+        or (not immediate_breakeven_on_lot1 and breakeven_already_armed)
     )
     if (
         armed

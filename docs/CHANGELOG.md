@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.44] - 2026-12-25
+### Fixed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged `AUDIT11-01` fix on `main` (off `4fc84ff`) — gated `pivot_ready` so `breakeven_already_armed` does not bypass `eff_min_base` when `immediate_breakeven_on_lot1=True`, plus read-only `BOSCHLTD` confirmation (`1D` 20× adjusted vs `1H` pre-`2026-12-23` still 4× higher; `242/242` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `338ms`).
+
 ## [2.0.43] - 2026-12-25
 ### Added & Fixed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged QuantPulse V2.1 Backtest & Data Reliability Upgrade (6 upgrades on `main`, off `71ced77`): vectorized `15:30 IST` clamp on `read_candles`/`heal_engine`, blocked silent `lot_size=1` F&O fallback + anomalous lot-notional audit, `immediate_breakeven_on_lot1=True` (Backtest ↔ Paper parity + UI toggle), dynamic `max_futures_lots=None` + dual `realized_r`/`trade_r` (`Actual Risk (INR)`), `skip_rollover_within_days=3` + default `0.05%` percent slippage, and per-symbol `data_start`/`data_end` coverage (`241/241` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `378ms`).
