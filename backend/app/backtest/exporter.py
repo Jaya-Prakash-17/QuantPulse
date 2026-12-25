@@ -126,7 +126,7 @@ def _atomic_write_csv(
 
 
 _TRADE_HEADERS: list[str] = [
-    "Trade #",
+    "Symbol Trade #",
     "Symbol",
     "Segment",
     "Direction",
@@ -187,16 +187,35 @@ def _trade_to_row(tr: dict[str, Any]) -> list[Any]:
     ]
 
 
-_TRADE_CURRENCY_COLS = (12, 13, 14, 15, 16, 20, 21, 22, 23, 24)
+_CURRENCY_HEADER_NAMES: frozenset[str] = frozenset(
+    {
+        "Entry Price",
+        "Initial SL",
+        "Lot 1 Target",
+        "Lot 1 Exit",
+        "Lot 2 / Final Exit",
+        "Rollover Charges",
+        "Rollover Slippage",
+        "Gross P&L",
+        "Total Charges",
+        "Net P&L",
+    }
+)
+_BATCH_TRADE_HEADERS: list[str] = ["Batch #", *_TRADE_HEADERS]
 
 
-def _populate_trades_sheet(ws: Any, trade_rows: list[list[Any]]) -> None:
-    ws.append(_TRADE_HEADERS)
+def _populate_trades_sheet(
+    ws: Any, trade_rows: list[list[Any]], *, headers: list[str] = _TRADE_HEADERS
+) -> None:
+    ws.append(headers)
     _style_header(ws)
     for row in trade_rows:
         ws.append(row)
+    currency_cols = tuple(
+        idx for idx, label in enumerate(headers, start=1) if label in _CURRENCY_HEADER_NAMES
+    )
     for row_idx in range(2, len(trade_rows) + 2):
-        for col_idx in _TRADE_CURRENCY_COLS:
+        for col_idx in currency_cols:
             cell = ws.cell(row=row_idx, column=col_idx)
             if isinstance(cell.value, int | float):
                 cell.number_format = _INR_FORMAT
@@ -343,20 +362,29 @@ def export_batch_backtest(
 ) -> Path:
     """Export F&O batch backtest report to .xlsx or UTF-8-BOM .csv."""
     stamp = datetime.now(IST).strftime("%Y%m%d")
-    ext = "xlsx" if fmt == "xlsx" else "csv"
-    target = output_path or (
-        _exports_dir() / f"quantpulse_batch_fno_{stamp}_{uuid4().hex[:6]}.{ext}"
-    )
-    target.parent.mkdir(parents=True, exist_ok=True)
-
     results = list(batch_report.get("results") or [])
     rows = [_batch_row_values(r) for r in results]
     combined_trades = list(batch_report.get("all_trades") or [])
-    trade_rows = [_trade_to_row(tr) for tr in combined_trades]
+    trade_rows = [[idx, *_trade_to_row(tr)] for idx, tr in enumerate(combined_trades, start=1)]
+    open_mtm_trades = list(batch_report.get("open_mtm_trades") or [])
+    open_mtm_rows = [
+        [idx, *_trade_to_row(tr)] for idx, tr in enumerate(open_mtm_trades, start=1)
+    ]
+
     if fmt == "csv":
+        csv_kind = "trades" if trade_rows else "summary"
+        target = output_path or (
+            _exports_dir() / f"quantpulse_batch_fno_{csv_kind}_{stamp}_{uuid4().hex[:6]}.csv"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
         if trade_rows:
-            return _atomic_write_csv(_TRADE_HEADERS, trade_rows, target)
+            return _atomic_write_csv(_BATCH_TRADE_HEADERS, trade_rows, target)
         return _atomic_write_csv(_BATCH_HEADERS, rows, target)
+
+    target = output_path or (
+        _exports_dir() / f"quantpulse_batch_fno_{stamp}_{uuid4().hex[:6]}.xlsx"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
 
     wb = Workbook()
     ws_sum = wb.active
@@ -396,6 +424,10 @@ def export_batch_backtest(
     _autofit_columns(ws_sym)
 
     ws_all = wb.create_sheet("All Trades Combined")
-    _populate_trades_sheet(ws_all, trade_rows)
+    _populate_trades_sheet(ws_all, trade_rows, headers=_BATCH_TRADE_HEADERS)
+
+    if open_mtm_rows:
+        ws_mtm = wb.create_sheet("Open Positions (MTM)")
+        _populate_trades_sheet(ws_mtm, open_mtm_rows, headers=_BATCH_TRADE_HEADERS)
 
     return _atomic_save_xlsx(wb, target)

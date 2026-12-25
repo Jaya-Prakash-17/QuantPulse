@@ -415,6 +415,7 @@ def _run_batch_backtest_sync(
     engine = BacktestEngine()
     rows: list[dict[str, Any]] = []
     all_trades: list[dict[str, Any]] = []
+    open_mtm_trades: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     cost_schedule_applied: str | None = None
     diag_totals: dict[str, int] = {
@@ -516,7 +517,7 @@ def _run_batch_backtest_sync(
             for tr in rep.list_of_trades:
                 all_trades.append(_trade_to_dict(tr))
             if rep.open_position_mtm is not None:
-                all_trades.append(_trade_to_dict(rep.open_position_mtm))
+                open_mtm_trades.append(_trade_to_dict(rep.open_position_mtm))
         except Exception as exc:
             errors.append({"symbol": sym, "error": str(exc)[:180]})
 
@@ -538,13 +539,15 @@ def _run_batch_backtest_sync(
             if start_date is not None and start_date.isoformat() < sched_ver
             else sched_ver
         )
-    all_trades.sort(
-        key=lambda tr: (
+    def _trade_sort_key(tr: dict[str, Any]) -> tuple[str, str, int]:
+        return (
             str(tr.get("entry_time_utc") or ""),
             str(tr.get("symbol") or ""),
             int(tr.get("trade_id") or 0),
         )
-    )
+
+    all_trades.sort(key=_trade_sort_key)
+    open_mtm_trades.sort(key=_trade_sort_key)
     return {
         "strategy_key": strategy_key,
         "style_profile": style.value,
@@ -555,6 +558,7 @@ def _run_batch_backtest_sync(
         "diagnostics": diag_totals,
         "results": rows,
         "all_trades": all_trades,
+        "open_mtm_trades": open_mtm_trades,
         "errors": errors[:20],
     }
 

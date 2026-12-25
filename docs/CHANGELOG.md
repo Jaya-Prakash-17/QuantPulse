@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.42] - 2026-12-25
+### Fixed & Added
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged `AUDIT8-01`–`AUDIT8-03` batch export reconciliation on `main` (off `3ce8e4d`): separated closed `all_trades` from `open_mtm_trades` (`"Open Positions (MTM)"` 4th `.xlsx` sheet), distinct `_trades_` vs `_summary_` batch CSV filenames, `"Batch #"` + `"Symbol Trade #"` headers with header-name-based `_CURRENCY_HEADER_NAMES` formatting (`235/235` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `998ms`).
+
 ## [2.0.41] - 2026-12-25
 ### Added & Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged batch F&O backtest individual-trade export (`all_trades` in `_run_batch_backtest_sync()`, shared `_populate_trades_sheet()` with `_INR_FORMAT` on `"All Trades Combined"` `.xlsx` sheet, individual trade rows in batch `.csv`, `BatchBacktestResponse.all_trades` type, and `BacktestLab` export button tooltips; `235/235` pytest, `16/16` Vitest, `mypy` `72` files clean, `ruff` clean, `vite build` `1.13s`).

@@ -1029,10 +1029,11 @@ def test_batch_backtest_exports_individual_trades_for_verification(
         cash_fallback_on_oversized=True,
         sahil_params=None,
     )
-    assert len(batch_out["all_trades"]) == 3
-    # Sorted chronologically by entry_time_utc
-    assert [t["symbol"] for t in batch_out["all_trades"]] == ["TCS", "RELIANCE", "TCS"]
-    assert batch_out["all_trades"][2]["exit_reason"] == "END_OF_SERIES_MTM"
+    assert len(batch_out["all_trades"]) == 2
+    assert len(batch_out["open_mtm_trades"]) == 1
+    # Sorted chronologically by entry_time_utc (closed trades only in all_trades)
+    assert [t["symbol"] for t in batch_out["all_trades"]] == ["TCS", "RELIANCE"]
+    assert batch_out["open_mtm_trades"][0]["exit_reason"] == "END_OF_SERIES_MTM"
 
     xlsx = export_batch_backtest(
         batch_out, fmt="xlsx", output_path=tmp_path / "batch_trades.xlsx"
@@ -1042,16 +1043,34 @@ def test_batch_backtest_exports_individual_trades_for_verification(
         "Batch Portfolio Summary",
         "Per-Symbol Breakdown",
         "All Trades Combined",
+        "Open Positions (MTM)",
     ]
+    ws_sum = wb["Batch Portfolio Summary"]
+    sum_kv = {ws_sum.cell(row=r, column=1).value: ws_sum.cell(row=r, column=2).value
+              for r in range(2, ws_sum.max_row + 1)}
+    ws_sym = wb["Per-Symbol Breakdown"]
+    sym_hdr = [c.value for c in ws_sym[1]]
+    sym_net_idx = sym_hdr.index("Net P&L") + 1
+    sym_net_sum = sum(float(ws_sym.cell(row=r, column=sym_net_idx).value or 0.0)
+                      for r in range(2, ws_sym.max_row + 1))
+
     ws_all = wb["All Trades Combined"]
     hdr = [c.value for c in ws_all[1]]
-    assert "Trade #" in hdr
+    assert "Batch #" in hdr
+    assert "Symbol Trade #" in hdr
     assert "Entry Date (IST)" in hdr
     assert "Exit Date (IST)" in hdr
     assert "Duration" in hdr
     assert "Net P&L" in hdr
-    assert ws_all.max_row == 4  # header + 3 trades
+    assert ws_all.max_row - 1 == sum_kv["Total Trades"]  # closed trades only
+    net_col = hdr.index("Net P&L") + 1
+    all_net_sum = sum(float(ws_all.cell(row=r, column=net_col).value or 0.0)
+                      for r in range(2, ws_all.max_row + 1))
+    assert abs(all_net_sum - sym_net_sum) <= 0.01
+
     row_rel = dict(zip(hdr, [c.value for c in ws_all[3]], strict=True))
+    assert row_rel["Batch #"] == 2
+    assert row_rel["Symbol Trade #"] == 1
     assert row_rel["Symbol"] == "RELIANCE"
     assert row_rel["Gross P&L"] == 19800.0
     assert row_rel["Total Charges"] == 900.0
@@ -1059,14 +1078,28 @@ def test_batch_backtest_exports_individual_trades_for_verification(
     assert row_rel["Realized R"] == 1.89
     assert row_rel["Rollover Count"] == 1
     assert "IST" in str(row_rel["Entry Date (IST)"])
-    assert ws_all.cell(row=3, column=24).number_format == "₹#,##0.00"
+    assert ws_all.cell(row=3, column=net_col).number_format == "₹#,##0.00"
 
-    csv_path = export_batch_backtest(
-        batch_out, fmt="csv", output_path=tmp_path / "batch_trades.csv"
-    )
-    crows = list(csv.reader(io.StringIO(csv_path.read_text(encoding="utf-8-sig"))))
-    assert "Trade #" in crows[0]
+    ws_mtm = wb["Open Positions (MTM)"]
+    mtm_hdr = [c.value for c in ws_mtm[1]]
+    assert ws_mtm.max_row == 2
+    mtm_row = dict(zip(mtm_hdr, [c.value for c in ws_mtm[2]], strict=True))
+    assert mtm_row["Symbol"] == "TCS"
+    assert mtm_row["Exit Reason"] == "END_OF_SERIES_MTM"
+
+    # Distinct default CSV filenames for trade-level vs summary-fallback (AUDIT8-02)
+    csv_trades = export_batch_backtest(batch_out, fmt="csv")
+    assert "_trades_" in csv_trades.name
+    crows = list(csv.reader(io.StringIO(csv_trades.read_text(encoding="utf-8-sig"))))
+    assert "Batch #" in crows[0]
+    assert "Symbol Trade #" in crows[0]
     assert "Entry Date (IST)" in crows[0]
     assert "Net P&L" in crows[0]
-    assert len(crows) == 4  # header + 3 individual trades
-    assert crows[2][1] == "RELIANCE"
+    assert len(crows) == 3  # header + 2 closed trades
+    assert crows[2][2] == "RELIANCE"
+
+    csv_summary = export_batch_backtest({**batch_out, "all_trades": []}, fmt="csv")
+    assert "_summary_" in csv_summary.name
+    srows = list(csv.reader(io.StringIO(csv_summary.read_text(encoding="utf-8-sig"))))
+    assert srows[0][0] == "Symbol"
+    assert "Batch #" not in srows[0]

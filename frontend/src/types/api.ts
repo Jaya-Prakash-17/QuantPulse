@@ -732,6 +732,7 @@ export interface BatchBacktestResponse {
   diagnostics?: BatchBacktestDiagnostics;
   results: BatchBacktestRow[];
   all_trades?: SimulatedBacktestTrade[];
+  open_mtm_trades?: SimulatedBacktestTrade[];
   errors: Array<{ symbol: string; error: string }>;
 }
 

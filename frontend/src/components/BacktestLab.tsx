@@ -458,7 +458,12 @@ export function BacktestLab({
       let filename: string;
       if (mode === "batch" && batchReport) {
         blob = await api.exportBatchBacktestBlob(batchReport, fmt);
-        filename = `quantpulse_batch_fno_${stamp}.${fmt}`;
+        filename =
+          fmt === "csv"
+            ? (batchReport.all_trades?.length ?? 0) > 0
+              ? `quantpulse_batch_fno_trades_${stamp}.csv`
+              : `quantpulse_batch_fno_summary_${stamp}.csv`
+            : `quantpulse_batch_fno_${stamp}.xlsx`;
       } else if (report) {
         blob = await api.exportBacktestBlob(report, fmt);
         const symSlug = report.overview.symbol.replace(/[^A-Za-z0-9_-]/g, "_");
