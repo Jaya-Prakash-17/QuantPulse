@@ -309,11 +309,13 @@ export function BacktestLab({
     });
   }
 
-  const [strategyKey, setStrategyKey] = useState<string>("sahil_5param");
+  const [strategyKey, setStrategyKey] = useState<string>("master_mtf_custom");
   const [startDate, setStartDate] = useState<string>("2020-01-01");
   const [endDate, setEndDate] = useState<string>("");
   const [cashFallbackOnOversized, setCashFallbackOnOversized] = useState<boolean>(true);
-  const [sahilParams, setSahilParams] = useState<SahilParamsPayload>(DEFAULT_SAHIL_PARAMS);
+  const [sahilParams, setSahilParams] = useState<SahilParamsPayload>(
+    DEFAULT_MASTER_CUSTOM_PARAMS,
+  );
 
   const [report, setReport] = useState<BacktestReportResponse | null>(null);
   const [batchReport, setBatchReport] = useState<BatchBacktestResponse | null>(null);
@@ -1714,9 +1716,11 @@ export function BacktestLab({
             onClick={() => applyPreset(preset)}
             className={`rounded border px-2 py-0.5 font-medium transition ${
               strategyKey === preset.strategyKey &&
+              (!preset.styleProfile || preset.styleProfile === styleProfile) &&
               preset.directions.join(",") === directions.join(",") &&
               preset.riskCapitalMode === riskCapitalMode &&
-              preset.sahilParams.min_sl_pct === sahilParams.min_sl_pct
+              preset.sahilParams.min_sl_pct === sahilParams.min_sl_pct &&
+              preset.sahilParams.candle_tier_filter === sahilParams.candle_tier_filter
                 ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
                 : "border-[#2A3142] bg-[#111827] text-slate-300 hover:border-cyan-500/40 hover:text-white"
             }`}

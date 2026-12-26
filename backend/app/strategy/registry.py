@@ -272,7 +272,7 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "mean_r": 0.115,
         "net_pnl_lakhs": 976.61,
         "max_dd_pct": -104.2,
-        "runs_test_z": -15.79,
+        "runs_test_z": -15.53,
         "runs_verdict": "Heavily Clustered",
         "profitable_years": "4/7",
         "ex_top1_pf": 1.42,
@@ -280,12 +280,12 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "instrument_guidance": "Off live capital until regime gating is verified",
         "must_follow_rules": [
             "Strong 2020-2023 bull totals (+₹976.6L) mask severe 2024-2026 chop DD (-104.2%).",
-            "Extreme clustering (Z=-15.79) across 4,336 concurrent trades risks blowup.",
+            "Extreme clustering (Z=-15.53) across 4,336 concurrent trades risks blowup.",
             "Keep off live capital until regime gating is wired & re-audited in BacktestEngine.",
         ],
         "is_warning": True,
         "warning_banner": (
-            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (-104.2% DD, Z=-15.79)"
+            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (-104.2% DD, Z=-15.53)"
         ),
     },
     "range_retest": {
@@ -307,21 +307,21 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "net_pf": 1.34,
         "mean_r": 0.120,
         "net_pnl_lakhs": 146.07,
-        "max_dd_pct": -40.7,
-        "runs_test_z": -12.13,
+        "max_dd_pct": -31.5,
+        "runs_test_z": -6.41,
         "runs_verdict": "Heavily Clustered",
         "profitable_years": "3/7",
         "ex_top1_pf": 1.32,
         "deployment_window": "Research Only until BacktestEngine regime gating verified",
         "instrument_guidance": "Off live capital until regime gating is verified",
         "must_follow_rules": [
-            "Un-gated breakouts suffered severe 2024-2026 chop drawdown.",
+            "Un-gated breakouts suffered severe 2024-2026 chop drawdown (-31.5%).",
             "Keep off live capital until BacktestEngine regime gating is verified.",
             "Note: Nov seasonality historically strong only in confirmed bull regimes.",
         ],
         "is_warning": True,
         "warning_banner": (
-            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (Z=-12.13)"
+            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (-31.5% DD, Z=-6.41)"
         ),
     },
     "ema_score_leader": {
@@ -343,8 +343,8 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "net_pf": 0.89,
         "mean_r": -0.039,
         "net_pnl_lakhs": -84.79,
-        "max_dd_pct": -84.8,
-        "runs_test_z": -15.79,
+        "max_dd_pct": -92.2,
+        "runs_test_z": -6.18,
         "runs_verdict": "Heavily Clustered",
         "profitable_years": "0/7",
         "ex_top1_pf": 0.87,

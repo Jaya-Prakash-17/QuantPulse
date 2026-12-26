@@ -67,6 +67,16 @@ def test_catalog_strategies_return_non_null_audit_benchmarks_for_all_8() -> None
                 assert isinstance(bench["recommended_params"], dict)
                 assert bench["best_style"] == "positional"
 
+        by_key = {s["key"]: s["audit_benchmark_2020_2026"] for s in data["strategies"]}
+        assert by_key["mod_bb_pullback"]["runs_test_z"] == -15.53
+        assert "-15.53" in by_key["mod_bb_pullback"]["warning_banner"]
+        assert by_key["range_retest"]["max_dd_pct"] == -31.5
+        assert by_key["range_retest"]["runs_test_z"] == -6.41
+        assert "-31.5%" in by_key["range_retest"]["warning_banner"]
+        assert "-6.41" in by_key["range_retest"]["warning_banner"]
+        assert by_key["ema_score_leader"]["max_dd_pct"] == -92.2
+        assert by_key["ema_score_leader"]["runs_test_z"] == -6.18
+
 
 def test_build_audit_default_params_matches_v24_winners() -> None:
     mmc, mmc_style, mmc_name = build_audit_default_params("master_mtf_custom")

@@ -372,6 +372,7 @@ export function ScreenerDashboard({
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
   const [miniLoading, setMiniLoading] = useState<boolean>(false);
   const [ticketDirectionOverride, setTicketDirectionOverride] = useState<Direction | null>(null);
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [activePaperBySymbol, setActivePaperBySymbol] = useState<Record<string, PaperTradeRow>>(
     {},
   );
@@ -504,9 +505,15 @@ export function ScreenerDashboard({
 
   const selectedIndex = useMemo(() => {
     if (filteredSignals.length === 0) return 0;
+    if (selectedRowKey) {
+      const keyIdx = filteredSignals.findIndex(
+        (r) => `${r.symbol}|${r.strategy_key ?? strategyKey}|${r.direction}` === selectedRowKey,
+      );
+      if (keyIdx >= 0) return keyIdx;
+    }
     const idx = filteredSignals.findIndex((r) => r.symbol === screenerSelectedSymbol);
     return idx >= 0 ? idx : 0;
-  }, [filteredSignals, screenerSelectedSymbol]);
+  }, [filteredSignals, screenerSelectedSymbol, selectedRowKey, strategyKey]);
 
   const selectedRow = filteredSignals[selectedIndex] ?? null;
 
@@ -1525,7 +1532,7 @@ export function ScreenerDashboard({
               </thead>
               <tbody className="divide-y divide-[#1E2430]/80">
                 {filteredSignals.map((item) => {
-                  const rowKey = `${item.symbol}-${item.strategy_key ?? "ALL"}-${item.direction}`;
+                  const rowKey = `${item.symbol}|${item.strategy_key ?? strategyKey}|${item.direction}`;
                   const isSelected =
                     selectedRow?.symbol === item.symbol &&
                     selectedRow?.direction === item.direction &&
@@ -1545,10 +1552,8 @@ export function ScreenerDashboard({
                       key={rowKey}
                       data-testid={`all-strat-row-${item.symbol}-${item.strategy_key ?? ""}`}
                       onClick={() => {
+                        setSelectedRowKey(rowKey);
                         setScreenerSelectedSymbol(item.symbol);
-                        if (item.strategy_key) {
-                          setStrategyKey(item.strategy_key);
-                        }
                         onInspectSymbol(item.symbol, item);
                       }}
                       className={`cursor-pointer transition ${
@@ -1630,11 +1635,11 @@ export function ScreenerDashboard({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            data-testid={`all-strat-inspect-${item.symbol}-${item.strategy_key ?? ""}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (item.strategy_key) {
-                                setStrategyKey(item.strategy_key);
-                              }
+                              setSelectedRowKey(rowKey);
+                              setScreenerSelectedSymbol(item.symbol);
                               onInspectSymbol(item.symbol, item);
                             }}
                             className="rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-0.5 text-[10px] font-semibold text-cyan-300 hover:border-cyan-400"
@@ -1643,11 +1648,13 @@ export function ScreenerDashboard({
                           </button>
                           <button
                             type="button"
+                            data-testid={`all-strat-stage-${item.symbol}-${item.strategy_key ?? ""}`}
                             onClick={(e) => {
                               e.stopPropagation();
+                              setSelectedRowKey(rowKey);
                               setScreenerSelectedSymbol(item.symbol);
                               setTicketDirectionOverride(item.direction);
-                              ticketDrawerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                              ticketDrawerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
                             }}
                             className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
                           >
@@ -1877,7 +1884,15 @@ export function ScreenerDashboard({
         symbol={selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]}
         segment={selectedRow?.segment ?? segment}
         strategyKey={selectedRow?.strategy_key ?? strategyKey}
-        styleProfile={styleProfile}
+        styleProfile={
+          selectedRow?.style_profile === "trend_invest" ||
+          selectedRow?.style_profile === "positional" ||
+          selectedRow?.style_profile === "swing_core" ||
+          selectedRow?.style_profile === "day_trading" ||
+          selectedRow?.style_profile === "scalping"
+            ? selectedRow.style_profile
+            : styleProfile
+        }
         direction={ticketDirectionOverride ?? selectedRow?.direction ?? "LONG"}
         entryPrice={selectedRow?.entry_price ?? null}
         stopLoss={selectedRow?.stop_loss ?? null}

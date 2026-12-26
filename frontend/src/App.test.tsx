@@ -2003,19 +2003,59 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     expect(tableEl.textContent).toContain("2×");
     expect(tableEl.textContent).toContain("SL4 T12 Expansion");
 
+    // P1-1: Stage Paper on 2nd row for INFY selects sahil_5param + positional + 1502 (not row 1)
+    fireEvent.click(screen.getByTestId("all-strat-stage-INFY-sahil_5param"));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("INFY • FNO • positional • sahil_5param");
+      expect((document.getElementById("ticket-entry") as HTMLInputElement).value).toBe("1502.00");
+    });
+
+    // P2-1: Inspect opens ChartInspector without clobbering ALL_STRATEGIES on return
+    fireEvent.click(screen.getByTestId("all-strat-inspect-INFY-sahil_5param"));
+    await waitFor(() => expect(screen.getByTestId("back-to-screener-btn")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("back-to-screener-btn"));
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("scanner-strategy-select") as HTMLSelectElement).value,
+      ).toBe("ALL_STRATEGIES");
+      expect(screen.getByTestId("all-strategies-table")).toBeTruthy();
+    });
+
     // 2. Strategies Catalog audit cards
     fireEvent.click(screen.getByLabelText("Strategies"));
     await waitFor(() => expect(screen.getByTestId("audit-card-master_mtf_custom")).toBeTruthy());
     expect(screen.getByTestId("audit-card-master_mtf_custom").textContent).toContain("Tier S #1 Core");
     expect(screen.getByTestId("audit-card-ema_score_leader").textContent).toContain("Tier F");
 
-    // 3. Backtest Lab winning preset chips & regime warning badge
+    // 3. Backtest Lab default (P1-2), winning preset chips & active highlight (P2-3)
     fireEvent.click(screen.getByLabelText("Backtest"));
     await waitFor(() => expect(screen.getByTestId("preset-btn-builtin-master-sl4-t12-exp")).toBeTruthy());
+    expect((screen.getByTestId("backtest-strategy-select") as HTMLSelectElement).value).toBe(
+      "master_mtf_custom",
+    );
     expect(screen.getByTestId("preset-btn-builtin-sahil-adx25-r5")).toBeTruthy();
     expect(screen.getByTestId("preset-btn-builtin-test-b-winner")).toBeTruthy();
     expect(screen.getByTestId("preset-btn-builtin-gfs-advance")).toBeTruthy();
     expect(screen.getByTestId("preset-btn-builtin-gfs-standard")).toBeTruthy();
+
+    // Clicking MASTER SL4 T12 Exp highlights only SL4 T12 Exp (not TestB SL3 T1)
+    fireEvent.click(screen.getByTestId("preset-btn-builtin-master-sl4-t12-exp"));
+    await waitFor(() => {
+      expect(screen.getByTestId("preset-btn-builtin-master-sl4-t12-exp").className).toContain(
+        "border-cyan-400/60",
+      );
+      expect(screen.getByTestId("preset-btn-builtin-test-b-winner").className).not.toContain(
+        "border-cyan-400/60",
+      );
+    });
+
+    // Changing style away from positional removes the positional chip highlight
+    fireEvent.click(screen.getByRole("tab", { name: "Swing" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("preset-btn-builtin-master-sl4-t12-exp").className).not.toContain(
+        "border-cyan-400/60",
+      );
+    });
 
     fireEvent.click(screen.getByTestId("preset-btn-builtin-sahil-adx25-r5"));
     expect((screen.getByTestId("backtest-strategy-select") as HTMLSelectElement).value).toBe(
