@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-table/legacy";
 import {
   ArrowDownUp,
+  Calculator,
   Calendar,
   ChevronDown,
   ChevronRight,
@@ -308,6 +309,7 @@ export function ScreenerDashboard({
     setScreenerSplitOpen,
     expandedAuditKey,
     setExpandedAuditKey,
+    openQuickCalc,
     lastScanTimestamp,
     chartFx,
     setFxDrawerOpen,
@@ -911,23 +913,44 @@ export function ScreenerDashboard({
         cell: ({ row }) => {
           const item = row.original;
           return (
-            <button
-              type="button"
-              aria-label={`Inspect ${item.symbol} MTF chart`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onInspectSymbol(item.symbol, item);
-              }}
-              className="inline-flex items-center gap-1 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:border-cyan-500/50"
-            >
-              <LineChart className="h-3.5 w-3.5" aria-hidden="true" />
-              Inspect
-            </button>
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                aria-label={`Calculate risk size for ${item.symbol}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openQuickCalc({
+                    symbol: item.symbol,
+                    segment: item.routing_bucket === "FNO_AND_CASH" ? "FNO" : "CASH",
+                    direction: item.direction,
+                    entryPrice: item.entry_price,
+                    stopLoss: item.stop_loss,
+                    lotSize: item.lot_size,
+                    entryTimeIst: item.trigger_time_ist ?? item.trigger_date_ist ?? null,
+                  });
+                }}
+                className="inline-flex items-center rounded-md border border-[#2A3142] bg-[#0B0F17] p-1 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300"
+              >
+                <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Inspect ${item.symbol} MTF chart`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onInspectSymbol(item.symbol, item);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:border-cyan-500/50"
+              >
+                <LineChart className="h-3.5 w-3.5" aria-hidden="true" />
+                Inspect
+              </button>
+            </div>
           );
         },
       },
     ],
-    [activePaperBySymbol, expandedAuditKey, onInspectSymbol, setExpandedAuditKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf],
+    [activePaperBySymbol, expandedAuditKey, onInspectSymbol, openQuickCalc, setExpandedAuditKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf],
   );
 
   const table = useLegacyTable({
@@ -1530,14 +1553,35 @@ export function ScreenerDashboard({
               fx
             </button>
             {selectedRow && (
-              <button
-                type="button"
-                onClick={() => onInspectSymbol(selectedRow.symbol, selectedRow)}
-                className="inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-400"
-              >
-                <Maximize2 className="h-3 w-3" />
-                Full Chart
-              </button>
+              <>
+                <button
+                  type="button"
+                  aria-label="Open Quick Risk Calculator for selected symbol"
+                  onClick={() =>
+                    openQuickCalc({
+                      symbol: selectedRow.symbol,
+                      segment: selectedRow.routing_bucket === "FNO_AND_CASH" ? "FNO" : "CASH",
+                      direction: selectedRow.direction,
+                      entryPrice: selectedRow.entry_price,
+                      stopLoss: selectedRow.stop_loss,
+                      lotSize: selectedRow.lot_size,
+                      entryTimeIst: selectedRow.trigger_time_ist ?? selectedRow.trigger_date_ist ?? null,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] text-cyan-300 hover:border-cyan-400"
+                >
+                  <Calculator className="h-3 w-3" />
+                  Calc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInspectSymbol(selectedRow.symbol, selectedRow)}
+                  className="inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-400"
+                >
+                  <Maximize2 className="h-3 w-3" />
+                  Full Chart
+                </button>
+              </>
             )}
           </div>
         </div>

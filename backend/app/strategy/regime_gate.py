@@ -109,6 +109,55 @@ def precompute_regime_arrays(nifty_daily_df: pd.DataFrame | None) -> RegimeArray
     return close_ns, close_arr, ema20_arr, ema50_arr, ema200_arr
 
 
+def evaluate_regime_arrays_vectorized(
+    exec_close_ns: NDArray[np.int64],
+    arrays: RegimeArrays | None,
+    mode: RegimeGateMode = "ema_50_200",
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Vectorized strictly causal regime gate masks for all exec bar close timestamps.
+
+    Matches `evaluate_regime_at(..., direction, mode)` element-for-element,
+    failing open (`True`) when index history is missing or in EMA warmup.
+    """
+    n = len(exec_close_ns)
+    if n == 0:
+        empty = np.empty(0, dtype=bool)
+        return empty, empty
+    long_ok = np.ones(n, dtype=bool)
+    short_ok = np.ones(n, dtype=bool)
+    if mode == "off" or arrays is None:
+        return long_ok, short_ok
+    close_ns, close_arr, ema20_arr, ema50_arr, ema200_arr = arrays
+    if len(close_ns) == 0:
+        return long_ok, short_ok
+
+    idx = np.searchsorted(close_ns, exec_close_ns, side="right") - 1
+    in_range = idx >= 0
+    safe_idx = np.where(in_range, idx, 0)
+    c_vals = close_arr[safe_idx]
+    e20_vals = ema20_arr[safe_idx]
+    e50_vals = ema50_arr[safe_idx]
+    e200_vals = ema200_arr[safe_idx]
+
+    ready = (
+        in_range
+        & np.isfinite(c_vals)
+        & np.isfinite(e50_vals)
+        & np.isfinite(e200_vals)
+    )
+    if mode == "ema_20_50_200":
+        ready &= np.isfinite(e20_vals)
+        long_pass = (c_vals > e20_vals) & (e20_vals > e50_vals) & (c_vals > e200_vals)
+        short_pass = (c_vals < e20_vals) & (e20_vals < e50_vals) & (c_vals < e200_vals)
+    else:
+        long_pass = (c_vals > e50_vals) & (c_vals > e200_vals)
+        short_pass = (c_vals < e50_vals) & (c_vals < e200_vals)
+
+    long_ok[ready] = long_pass[ready]
+    short_ok[ready] = short_pass[ready]
+    return long_ok, short_ok
+
+
 def evaluate_regime_at(
     ts_ns: int,
     arrays: RegimeArrays | None,

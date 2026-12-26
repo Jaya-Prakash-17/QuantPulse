@@ -297,6 +297,35 @@ export class QuantPulseApiClient {
     );
   }
 
+  async startBatchBacktest(
+    payload: import("../types/api").BatchBacktestPayload,
+  ): Promise<import("../types/api").BatchBacktestStartResponse> {
+    return this.requestJson<import("../types/api").BatchBacktestStartResponse>(
+      "POST",
+      "/api/v1/backtest/batch/start",
+      payload,
+    );
+  }
+
+  async fetchBatchBacktestStatus(
+    jobId: string,
+  ): Promise<import("../types/api").BatchBacktestStatusResponse> {
+    return this.requestJson<import("../types/api").BatchBacktestStatusResponse>(
+      "GET",
+      `/api/v1/backtest/batch/status/${encodeURIComponent(jobId)}`,
+    );
+  }
+
+  async cancelBatchBacktest(
+    jobId: string,
+  ): Promise<{ job_id: string; status: string }> {
+    return this.requestJson<{ job_id: string; status: string }>(
+      "POST",
+      `/api/v1/backtest/batch/cancel/${encodeURIComponent(jobId)}`,
+      {},
+    );
+  }
+
   async fetchBacktestRuns(limit = 50): Promise<BacktestRunHistoryItem[]> {
     return this.requestJson<BacktestRunHistoryItem[]>(
       "GET",

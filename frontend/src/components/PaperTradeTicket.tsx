@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { FormEvent, RefObject } from "react";
 import { Lock, ShieldCheck } from "lucide-react";
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
 import { formatInr } from "../constants/styles";
+import { computeInstantRiskSize } from "../utils/riskCalc";
 import type {
   CircuitState,
   Direction,
@@ -144,6 +145,36 @@ export function PaperTradeTicket({
   const parsedTarget = Number.parseFloat(targetStr);
   const parsedLotSize = Math.max(1, Number.parseInt(lotSizeStr, 10) || 1);
   const parsedCapital = Number.parseFloat(capitalStr);
+
+  const instantRisk = useMemo(
+    () =>
+      computeInstantRiskSize({
+        symbol,
+        segment: ticketSegment,
+        direction,
+        entryPrice: parsedEntry,
+        stopLoss: parsedSl,
+        lotSize: ticketSegment === "FNO" ? parsedLotSize : 1,
+        totalCapital: parsedCapital,
+        riskCapitalMode,
+        lot1Rr: 2.0,
+        marginPct: sizePreview?.margin_pct ?? (ticketSegment === "FNO" ? 20 : 100),
+        tierOas: sizePreview?.tier_oas,
+        tierQuitAt: sizePreview?.tier_quit_at,
+        sizeMultiplier: sizePreview?.size_multiplier ?? 1.0,
+      }),
+    [
+      symbol,
+      ticketSegment,
+      direction,
+      parsedEntry,
+      parsedSl,
+      parsedLotSize,
+      parsedCapital,
+      riskCapitalMode,
+      sizePreview,
+    ],
+  );
 
   // Compute live sizing preview whenever parameters change
   useEffect(() => {
@@ -475,6 +506,28 @@ export function PaperTradeTicket({
               </option>
             </select>
           </div>
+
+          {/* Instant 0 ms Risk Summary Strip + Backend NSE Margin Verification */}
+          {instantRisk.valid && (
+            <div
+              data-testid="ticket-instant-risk-strip"
+              className="tabular-mono flex flex-wrap items-center justify-between gap-2 rounded border border-cyan-500/25 bg-[#080C14] px-2.5 py-1.5 text-[10px] text-slate-300"
+            >
+              <span>
+                1R <strong className="text-cyan-300">{formatInr(instantRisk.effectiveR, 0)}</strong>
+              </span>
+              <span>
+                Risk/sh <strong className="text-white">₹{instantRisk.riskPerShare.toFixed(2)}</strong>{" "}
+                ({instantRisk.slPct.toFixed(2)}%)
+              </span>
+              <span>
+                Est Chg <strong className="text-amber-300">{formatInr(instantRisk.estChargesRoundTrip, 0)}</strong>
+              </span>
+              <span>
+                BE <strong className="text-emerald-300">₹{instantRisk.breakevenPrice.toFixed(2)}</strong>
+              </span>
+            </div>
+          )}
 
           {/* Risk Sizing Summary, NSE Margin Breakdown & Inline Diagnostics (UI-003) */}
           <div className="rounded-lg border border-[#1F2937] bg-[#0B0F17] p-2.5 text-xs">

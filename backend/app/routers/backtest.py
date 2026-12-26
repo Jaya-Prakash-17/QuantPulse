@@ -10,11 +10,17 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import gc
+import inspect
 import json
+import os
 import re
+import threading
+import time
 from dataclasses import asdict, is_dataclass
 from datetime import date
 from typing import Any, Literal
+from uuid import uuid4
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException
@@ -29,7 +35,11 @@ from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.risk.matrix import RiskCapitalMode
 from backend.app.storage.parquet_store import read_candles
-from backend.app.strategy.regime_gate import load_nifty_daily_regime_df
+from backend.app.strategy.regime_gate import (
+    RegimeArrays,
+    load_nifty_daily_regime_df,
+    precompute_regime_arrays,
+)
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     STYLE_MATRIX,
@@ -42,6 +52,48 @@ from backend.data.fno_lots import resolve_contract_lot_size
 from backend.data.heal_engine import resolve_active_fno_universe
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["backtest"])
+
+# V2.2c: Persistent bounded ProcessPoolExecutor (capped at 3 workers for 8 GB laptops)
+_BATCH_POOL_MAX_WORKERS = min(3, max(1, (os.cpu_count() or 2) - 1))
+_POOL_LOCK = threading.Lock()
+_BACKTEST_POOL: concurrent.futures.ProcessPoolExecutor | None = None
+_JOBS_LOCK = threading.Lock()
+_BATCH_JOBS: dict[str, dict[str, Any]] = {}
+_ACTIVE_BATCH_TASKS: set[asyncio.Task[None]] = set()
+_MAX_RETAINED_JOBS = 10
+
+
+def get_backtest_pool() -> concurrent.futures.ProcessPoolExecutor:
+    """Return the persistent bounded ProcessPoolExecutor for backtest workers."""
+    global _BACKTEST_POOL
+    with _POOL_LOCK:
+        if _BACKTEST_POOL is None:
+            _BACKTEST_POOL = concurrent.futures.ProcessPoolExecutor(
+                max_workers=_BATCH_POOL_MAX_WORKERS
+            )
+        return _BACKTEST_POOL
+
+
+def shutdown_backtest_pool() -> None:
+    """Cleanly terminate the persistent backtest worker pool on shutdown."""
+    global _BACKTEST_POOL
+    with _POOL_LOCK:
+        pool = _BACKTEST_POOL
+        _BACKTEST_POOL = None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _prune_old_jobs_locked() -> None:
+    done_ids = [
+        jid
+        for jid, info in _BATCH_JOBS.items()
+        if info["status"] in ("completed", "cancelled", "failed")
+    ]
+    if len(done_ids) > _MAX_RETAINED_JOBS:
+        done_ids.sort(key=lambda jid: float(_BATCH_JOBS[jid]["started_at"]))
+        for jid in done_ids[: len(done_ids) - _MAX_RETAINED_JOBS]:
+            _BATCH_JOBS.pop(jid, None)
 
 
 class SahilParamsSchema(BaseModel):
@@ -151,7 +203,11 @@ class BatchBacktestRequest(BaseModel):
 
 
 def _load_mtf_frames(
-    exchange: str, segment: str, symbol: str, style: StyleProfile
+    exchange: str,
+    segment: str,
+    symbol: str,
+    style: StyleProfile,
+    strategy_key: str = "sahil_5param",
 ) -> tuple[
     pd.DataFrame,
     pd.DataFrame,
@@ -179,24 +235,46 @@ def _load_mtf_frames(
         if tf.exec_tf == "1D" or eod_fallback
         else read_candles(exchange, segment, "1D", symbol)
     )
-    weekly_df = read_candles(exchange, segment, "1W", symbol)
-    monthly_df = read_candles(exchange, segment, "1M", symbol)
+    need_weekly = (
+        strategy_key == "ema_score_leader"
+        or style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+        or eod_fallback
+        or tf.trend_tf == "1W"
+        or tf.momentum_tf == "1W"
+    )
+    need_monthly = (
+        strategy_key == "ema_score_leader"
+        or style == StyleProfile.TREND_INVEST
+        or tf.trend_tf == "1M"
+        or tf.momentum_tf == "1M"
+    )
+    weekly_df = read_candles(exchange, segment, "1W", symbol) if need_weekly else pd.DataFrame()
+    monthly_df = read_candles(exchange, segment, "1M", symbol) if need_monthly else pd.DataFrame()
 
     if eod_fallback:
         # P1-1: Degrade cleanly to 1W / 1D / 1D (POSITIONAL_EOD_FALLBACK), never silent 1D/1D/1D
         mom_df = exec_df
         trend_df = weekly_df if not weekly_df.empty else exec_df
     else:
-        mom_df = (
-            exec_df
-            if tf.momentum_tf == tf.exec_tf
-            else read_candles(exchange, segment, tf.momentum_tf, symbol)
-        )
-        trend_df = (
-            mom_df
-            if tf.trend_tf == tf.momentum_tf
-            else read_candles(exchange, segment, tf.trend_tf, symbol)
-        )
+        if tf.momentum_tf == tf.exec_tf:
+            mom_df = exec_df
+        elif tf.momentum_tf == "1D":
+            mom_df = daily_df
+        elif tf.momentum_tf == "1W":
+            mom_df = weekly_df
+        else:
+            mom_df = read_candles(exchange, segment, tf.momentum_tf, symbol)
+
+        if tf.trend_tf == tf.momentum_tf:
+            trend_df = mom_df
+        elif tf.trend_tf == "1D":
+            trend_df = daily_df
+        elif tf.trend_tf == "1W":
+            trend_df = weekly_df
+        elif tf.trend_tf == "1M":
+            trend_df = monthly_df
+        else:
+            trend_df = read_candles(exchange, segment, tf.trend_tf, symbol)
     if mom_df.empty:
         mom_df = exec_df
     if trend_df.empty:
@@ -334,6 +412,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
             payload.segment,
             clean_symbol,
             payload.style_profile,
+            payload.strategy_key,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -366,44 +445,44 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
 
     loop = asyncio.get_running_loop()
     try:
-        with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
-            fn = functools.partial(
-                _run_backtest_subprocess,
-                symbol=clean_symbol,
-                segment=payload.segment,
-                exchange=payload.exchange,
-                strategy_key=payload.strategy_key,
-                style=payload.style_profile,
-                trend_df=trend_df,
-                mom_df=mom_df,
-                exec_df=exec_df,
-                initial_capital=payload.initial_capital,
-                tick_size=payload.tick_size,
-                lot_size=resolved_lot,
-                directions=tuple(payload.directions),
-                random_seed=payload.random_seed,
-                mc_runs=payload.mc_runs,
-                mc_mode=payload.mc_mode,
-                overrides=overrides,
-                start_date=payload.start_date,
-                end_date=payload.end_date,
-                cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
-                eod_fallback_used=eod_fallback,
-                sahil_params=s_params,
-                daily_df=daily_df,
-                weekly_df=weekly_df,
-                monthly_df=monthly_df,
-                single_lot_exit_mode=payload.single_lot_exit_mode,
-                simulate_circuit_breaker=payload.simulate_circuit_breaker,
-                simulate_fno_rollover=payload.simulate_fno_rollover,
-                rollover_basis_pct=payload.rollover_basis_pct,
-                rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
-                skip_rollover_within_days=payload.skip_rollover_within_days,
-                immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
-                risk_capital_mode=payload.risk_capital_mode,
-                nifty_daily_df=nifty_daily_df,
-            )
-            report = await loop.run_in_executor(pool, fn)
+        pool = get_backtest_pool()
+        fn = functools.partial(
+            _run_backtest_subprocess,
+            symbol=clean_symbol,
+            segment=payload.segment,
+            exchange=payload.exchange,
+            strategy_key=payload.strategy_key,
+            style=payload.style_profile,
+            trend_df=trend_df,
+            mom_df=mom_df,
+            exec_df=exec_df,
+            initial_capital=payload.initial_capital,
+            tick_size=payload.tick_size,
+            lot_size=resolved_lot,
+            directions=tuple(payload.directions),
+            random_seed=payload.random_seed,
+            mc_runs=payload.mc_runs,
+            mc_mode=payload.mc_mode,
+            overrides=overrides,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
+            eod_fallback_used=eod_fallback,
+            sahil_params=s_params,
+            daily_df=daily_df,
+            weekly_df=weekly_df,
+            monthly_df=monthly_df,
+            single_lot_exit_mode=payload.single_lot_exit_mode,
+            simulate_circuit_breaker=payload.simulate_circuit_breaker,
+            simulate_fno_rollover=payload.simulate_fno_rollover,
+            rollover_basis_pct=payload.rollover_basis_pct,
+            rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+            skip_rollover_within_days=payload.skip_rollover_within_days,
+            immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
+            risk_capital_mode=payload.risk_capital_mode,
+            nifty_daily_df=nifty_daily_df,
+        )
+        report = await loop.run_in_executor(pool, fn)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -450,7 +529,97 @@ def _trade_to_dict(trade: Any) -> dict[str, Any]:
     return dict(vars(trade))
 
 
-def _run_batch_backtest_sync(
+def _empty_diag_totals() -> dict[str, int]:
+    return {
+        "signals_fired": 0,
+        "pending_expired": 0,
+        "blocked_by_capital_sizing": 0,
+        "cash_fallback_used": 0,
+        "gap_chase_rejected": 0,
+        "open_mtm_count": 0,
+        "regime_gate_blocked": 0,
+        "opposing_divergence_blocked": 0,
+        "sl_too_tight": 0,
+        "midday_chop_skipped": 0,
+    }
+
+
+def _merge_batch_partials(
+    *,
+    partials: list[dict[str, Any]],
+    strategy_key: str,
+    style: StyleProfile,
+    exchange: str,
+    start_date: date | None,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    all_trades: list[dict[str, Any]] = []
+    open_mtm_trades: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    diag_totals = _empty_diag_totals()
+    cost_schedule_applied: str | None = None
+
+    for part in partials:
+        rows.extend(part["rows"])
+        all_trades.extend(part["all_trades"])
+        open_mtm_trades.extend(part["open_mtm_trades"])
+        errors.extend(part["errors"])
+        for dk, dv in part["diagnostics"].items():
+            diag_totals[dk] = diag_totals.get(dk, 0) + int(dv)
+        rep_sched = part.get("cost_schedule_applied")
+        if rep_sched and (
+            cost_schedule_applied is None
+            or (
+                str(rep_sched).endswith("_STRESS_TEST")
+                and not str(cost_schedule_applied).endswith("_STRESS_TEST")
+            )
+        ):
+            cost_schedule_applied = str(rep_sched)
+
+    rows.sort(
+        key=lambda r: (
+            -float(r["expectancy_r"]),
+            -float(r["net_profit_pct"]),
+            -int(r["total_trades"]),
+        )
+    )
+    if cost_schedule_applied is None:
+        sched_ver = str(
+            IndianCostEngine().resolve_schedule(
+                trade_date=start_date or date.today(), exchange=exchange
+            )["effective_from"]
+        )
+        cost_schedule_applied = (
+            f"{sched_ver}_STRESS_TEST"
+            if start_date is not None and start_date.isoformat() < sched_ver
+            else sched_ver
+        )
+
+    def _trade_sort_key(tr: dict[str, Any]) -> tuple[str, str, int]:
+        return (
+            str(tr.get("entry_time_utc") or ""),
+            str(tr.get("symbol") or ""),
+            int(tr.get("trade_id") or 0),
+        )
+
+    all_trades.sort(key=_trade_sort_key)
+    open_mtm_trades.sort(key=_trade_sort_key)
+    return {
+        "strategy_key": strategy_key,
+        "style_profile": style.value,
+        "symbols_tested": len(rows),
+        "symbols_failed": len(errors),
+        "total_trades": sum(int(r["total_trades"]) for r in rows),
+        "cost_schedule_applied": cost_schedule_applied,
+        "diagnostics": diag_totals,
+        "results": rows,
+        "all_trades": all_trades,
+        "open_mtm_trades": open_mtm_trades,
+        "errors": errors[:20],
+    }
+
+
+def _run_batch_chunk_sync(
     *,
     symbols: list[str],
     exchange: str,
@@ -472,35 +641,40 @@ def _run_batch_backtest_sync(
     skip_rollover_within_days: int = 3,
     immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
+    nifty_regime_arrays: RegimeArrays | None = None,
 ) -> dict[str, Any]:
+    """Top-level picklable worker executing a chunk of symbols in a batch backtest."""
     engine = BacktestEngine()
     rows: list[dict[str, Any]] = []
     all_trades: list[dict[str, Any]] = []
     open_mtm_trades: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     cost_schedule_applied: str | None = None
-    diag_totals: dict[str, int] = {
-        "signals_fired": 0,
-        "pending_expired": 0,
-        "blocked_by_capital_sizing": 0,
-        "cash_fallback_used": 0,
-        "gap_chase_rejected": 0,
-        "open_mtm_count": 0,
-        "regime_gate_blocked": 0,
-        "opposing_divergence_blocked": 0,
-        "sl_too_tight": 0,
-        "midday_chop_skipped": 0,
-    }
-    # Load NIFTY 50 Daily once per batch backtest (never re-query per symbol)
-    nifty_daily_df = (
-        load_nifty_daily_regime_df(exchange)
-        if sahil_params is not None and resolve_regime_gate_mode(sahil_params) != "off"
-        else None
+    diag_totals = _empty_diag_totals()
+
+    eff_regime_arrays = nifty_regime_arrays
+    if (
+        eff_regime_arrays is None
+        and sahil_params is not None
+        and resolve_regime_gate_mode(sahil_params) != "off"
+    ):
+        eff_regime_arrays = precompute_regime_arrays(load_nifty_daily_regime_df(exchange))
+    supports_strategy_kw = (
+        "strategy_key" in inspect.signature(_load_mtf_frames).parameters
     )
+
+    def _load_frames(seg_arg: str, sym_arg: str) -> Any:
+        if supports_strategy_kw:
+            return _load_mtf_frames(
+                exchange, seg_arg, sym_arg, style, strategy_key=strategy_key
+            )
+        return _load_mtf_frames(exchange, seg_arg, sym_arg, style)
+
     for raw_sym in symbols:
         sym = raw_sym.strip().upper()
         if not sym:
             continue
+        t_df = m_df = e_df = d_df = w_df = mo_df = None
         try:
             lot, lot_source, _ = resolve_contract_lot_size(symbol=sym, segment=segment)
             eff_seg = segment
@@ -521,13 +695,11 @@ def _run_batch_backtest_sync(
                 lot = 1
                 lot_missing_cash_fallback = True
             try:
-                t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
-                    exchange, eff_seg, sym, style
-                )
+                t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_frames(eff_seg, sym)
             except FileNotFoundError:
                 if lot_missing_cash_fallback:
-                    t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
-                        exchange, segment, sym, style
+                    t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_frames(
+                        segment, sym
                     )
                 else:
                     raise
@@ -561,7 +733,7 @@ def _run_batch_backtest_sync(
                 skip_rollover_within_days=skip_rollover_within_days,
                 immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                 risk_capital_mode=risk_capital_mode,
-                nifty_daily_df=nifty_daily_df,
+                nifty_regime_arrays=eff_regime_arrays,
             )
             ov = rep.overview
             rep_sched = str(rep.properties.get("cost_schedule_applied") or "")
@@ -636,47 +808,186 @@ def _run_batch_backtest_sync(
                 open_mtm_trades.append(_trade_to_dict(rep.open_position_mtm))
         except Exception as exc:
             errors.append({"symbol": sym, "error": str(exc)[:180]})
+        finally:
+            del t_df, m_df, e_df, d_df, w_df, mo_df
 
-    rows.sort(
-        key=lambda r: (
-            -float(r["expectancy_r"]),
-            -float(r["net_profit_pct"]),
-            -int(r["total_trades"]),
-        )
-    )
-    if cost_schedule_applied is None:
-        sched_ver = str(
-            IndianCostEngine().resolve_schedule(
-                trade_date=start_date or date.today(), exchange=exchange
-            )["effective_from"]
-        )
-        cost_schedule_applied = (
-            f"{sched_ver}_STRESS_TEST"
-            if start_date is not None and start_date.isoformat() < sched_ver
-            else sched_ver
-        )
-    def _trade_sort_key(tr: dict[str, Any]) -> tuple[str, str, int]:
-        return (
-            str(tr.get("entry_time_utc") or ""),
-            str(tr.get("symbol") or ""),
-            int(tr.get("trade_id") or 0),
-        )
-
-    all_trades.sort(key=_trade_sort_key)
-    open_mtm_trades.sort(key=_trade_sort_key)
+    if len(symbols) > 15:
+        gc.collect()
     return {
-        "strategy_key": strategy_key,
-        "style_profile": style.value,
-        "symbols_tested": len(rows),
-        "symbols_failed": len(errors),
-        "total_trades": sum(int(r["total_trades"]) for r in rows),
-        "cost_schedule_applied": cost_schedule_applied,
-        "diagnostics": diag_totals,
-        "results": rows,
+        "rows": rows,
         "all_trades": all_trades,
         "open_mtm_trades": open_mtm_trades,
-        "errors": errors[:20],
+        "errors": errors,
+        "diagnostics": diag_totals,
+        "cost_schedule_applied": cost_schedule_applied,
+        "completed_count": len(symbols),
     }
+
+
+def _chunk_symbols(symbols: list[str], chunk_size: int = 8) -> list[list[str]]:
+    clean = [s.strip().upper() for s in symbols if s.strip()]
+    if not clean:
+        return []
+    step = max(1, chunk_size)
+    return [clean[i : i + step] for i in range(0, len(clean), step)]
+
+
+def _run_batch_backtest_sync(
+    *,
+    symbols: list[str],
+    exchange: str,
+    segment: str,
+    strategy_key: str,
+    style: StyleProfile,
+    initial_capital: float,
+    start_date: date | None,
+    end_date: date | None,
+    directions: tuple[str, ...],
+    cash_fallback_on_oversized: bool,
+    sahil_params: SahilParams | None,
+    overrides: CostOverrides | None = None,
+    single_lot_exit_mode: Literal["TRAIL_AFTER_T1", "EXIT_AT_T1"] = "TRAIL_AFTER_T1",
+    simulate_circuit_breaker: bool = True,
+    simulate_fno_rollover: bool = True,
+    rollover_basis_pct: float = 0.0055,
+    rollover_flat_inr_per_lot: float | None = None,
+    skip_rollover_within_days: int = 3,
+    immediate_breakeven_on_lot1: bool = True,
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
+) -> dict[str, Any]:
+    nifty_regime_arrays = (
+        precompute_regime_arrays(load_nifty_daily_regime_df(exchange))
+        if sahil_params is not None and resolve_regime_gate_mode(sahil_params) != "off"
+        else None
+    )
+    partial = _run_batch_chunk_sync(
+        symbols=symbols,
+        exchange=exchange,
+        segment=segment,
+        strategy_key=strategy_key,
+        style=style,
+        initial_capital=initial_capital,
+        start_date=start_date,
+        end_date=end_date,
+        directions=directions,
+        cash_fallback_on_oversized=cash_fallback_on_oversized,
+        sahil_params=sahil_params,
+        overrides=overrides,
+        single_lot_exit_mode=single_lot_exit_mode,
+        simulate_circuit_breaker=simulate_circuit_breaker,
+        simulate_fno_rollover=simulate_fno_rollover,
+        rollover_basis_pct=rollover_basis_pct,
+        rollover_flat_inr_per_lot=rollover_flat_inr_per_lot,
+        skip_rollover_within_days=skip_rollover_within_days,
+        immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
+        risk_capital_mode=risk_capital_mode,
+        nifty_regime_arrays=nifty_regime_arrays,
+    )
+    return _merge_batch_partials(
+        partials=[partial],
+        strategy_key=strategy_key,
+        style=style,
+        exchange=exchange,
+        start_date=start_date,
+    )
+
+
+def _extract_overrides(schema: CostOverrideSchema | None) -> CostOverrides | None:
+    if schema is None:
+        return None
+    return CostOverrides(
+        stt_sell_pct=schema.stt_sell_pct,
+        stt_buy_pct=schema.stt_buy_pct,
+        brokerage_flat=schema.brokerage_flat,
+        slippage_mode=schema.slippage_mode,
+        slippage_value=schema.slippage_value,
+        include_dp_charges=schema.include_dp_charges,
+    )
+
+
+async def _execute_batch_parallel(
+    *,
+    payload: BatchBacktestRequest,
+    targets: list[str],
+    s_params: SahilParams | None,
+    overrides: CostOverrides | None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
+    nifty_regime_arrays = (
+        await asyncio.to_thread(
+            lambda: precompute_regime_arrays(load_nifty_daily_regime_df(payload.exchange))
+        )
+        if s_params is not None and resolve_regime_gate_mode(s_params) != "off"
+        else None
+    )
+    chunks = _chunk_symbols(targets, chunk_size=8 if len(targets) >= 24 else max(1, len(targets)))
+    pool = get_backtest_pool()
+    loop = asyncio.get_running_loop()
+    futures: list[asyncio.Future[dict[str, Any]]] = [
+        loop.run_in_executor(
+            pool,
+            functools.partial(
+                _run_batch_chunk_sync,
+                symbols=chunk,
+                exchange=payload.exchange,
+                segment=payload.segment,
+                strategy_key=payload.strategy_key,
+                style=payload.style_profile,
+                initial_capital=payload.initial_capital,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                directions=tuple(payload.directions),
+                cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
+                sahil_params=s_params,
+                overrides=overrides,
+                single_lot_exit_mode=payload.single_lot_exit_mode,
+                simulate_circuit_breaker=payload.simulate_circuit_breaker,
+                simulate_fno_rollover=payload.simulate_fno_rollover,
+                rollover_basis_pct=payload.rollover_basis_pct,
+                rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+                skip_rollover_within_days=payload.skip_rollover_within_days,
+                immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
+                risk_capital_mode=payload.risk_capital_mode,
+                nifty_regime_arrays=nifty_regime_arrays,
+            ),
+        )
+        for chunk in chunks
+    ]
+    partials: list[dict[str, Any]] = []
+    for fut in asyncio.as_completed(futures):
+        if job_id is not None:
+            with _JOBS_LOCK:
+                job = _BATCH_JOBS.get(job_id)
+                if job is not None and job["cancel_requested"]:
+                    for rem in futures:
+                        rem.cancel()
+                    job["status"] = "cancelled"
+                    job["eta_sec"] = 0.0
+                    _prune_old_jobs_locked()
+                    return {}
+        part = await fut
+        partials.append(part)
+        if job_id is not None:
+            with _JOBS_LOCK:
+                job = _BATCH_JOBS.get(job_id)
+                if job is not None:
+                    job["completed"] += int(part["completed_count"])
+                    job["signals_found"] += int(part["diagnostics"]["signals_fired"])
+                    job["trades_found"] += sum(int(r["total_trades"]) for r in part["rows"])
+                    elapsed = max(0.001, time.monotonic() - float(job["started_at"]))
+                    job["elapsed_sec"] = round(elapsed, 1)
+                    done_n = int(job["completed"])
+                    total_n = int(job["total"])
+                    rate = done_n / elapsed if done_n > 0 else 0.0
+                    job["eta_sec"] = round((total_n - done_n) / rate, 1) if rate > 0 else None
+
+    return _merge_batch_partials(
+        partials=partials,
+        strategy_key=payload.strategy_key,
+        style=payload.style_profile,
+        exchange=payload.exchange,
+        start_date=payload.start_date,
+    )
 
 
 @router.post("/batch")
@@ -693,44 +1004,122 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
         else await asyncio.to_thread(resolve_active_fno_universe)
     )
     s_params = _resolve_strategy_params(payload.strategy_key, payload.sahil_params)
-    overrides = (
-        CostOverrides(
-            stt_sell_pct=payload.cost_overrides.stt_sell_pct,
-            stt_buy_pct=payload.cost_overrides.stt_buy_pct,
-            brokerage_flat=payload.cost_overrides.brokerage_flat,
-            slippage_mode=payload.cost_overrides.slippage_mode,
-            slippage_value=payload.cost_overrides.slippage_value,
-            include_dp_charges=payload.cost_overrides.include_dp_charges,
-        )
-        if payload.cost_overrides is not None
-        else None
+    overrides = _extract_overrides(payload.cost_overrides)
+    return await _execute_batch_parallel(
+        payload=payload,
+        targets=targets,
+        s_params=s_params,
+        overrides=overrides,
     )
-    loop = asyncio.get_running_loop()
-    with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:
-        fn = functools.partial(
-            _run_batch_backtest_sync,
-            symbols=targets,
-            exchange=payload.exchange,
-            segment=payload.segment,
-            strategy_key=payload.strategy_key,
-            style=payload.style_profile,
-            initial_capital=payload.initial_capital,
-            start_date=payload.start_date,
-            end_date=payload.end_date,
-            directions=tuple(payload.directions),
-            cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
-            sahil_params=s_params,
-            overrides=overrides,
-            single_lot_exit_mode=payload.single_lot_exit_mode,
-            simulate_circuit_breaker=payload.simulate_circuit_breaker,
-            simulate_fno_rollover=payload.simulate_fno_rollover,
-            rollover_basis_pct=payload.rollover_basis_pct,
-            rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
-            skip_rollover_within_days=payload.skip_rollover_within_days,
-            immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
-            risk_capital_mode=payload.risk_capital_mode,
+
+
+@router.post("/batch/start")
+async def start_batch_backtest_job(payload: BatchBacktestRequest) -> dict[str, Any]:
+    """Start async chunked batch backtest with live progress polling & cancellation."""
+    if payload.strategy_key not in VALID_SCANNER_KEYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown strategy_key {payload.strategy_key!r}.",
         )
-        return await loop.run_in_executor(pool, fn)
+    targets = (
+        sorted({s.strip().upper() for s in payload.symbols if s.strip()})
+        if payload.symbols
+        else await asyncio.to_thread(resolve_active_fno_universe)
+    )
+    s_params = _resolve_strategy_params(payload.strategy_key, payload.sahil_params)
+    overrides = _extract_overrides(payload.cost_overrides)
+    job_id = uuid4().hex[:12]
+    with _JOBS_LOCK:
+        _BATCH_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "running",
+            "completed": 0,
+            "total": len(targets),
+            "elapsed_sec": 0.0,
+            "eta_sec": None,
+            "signals_found": 0,
+            "trades_found": 0,
+            "cancel_requested": False,
+            "error": None,
+            "started_at": time.monotonic(),
+            "result": None,
+        }
+
+    async def _runner() -> None:
+        try:
+            merged = await _execute_batch_parallel(
+                payload=payload,
+                targets=targets,
+                s_params=s_params,
+                overrides=overrides,
+                job_id=job_id,
+            )
+            with _JOBS_LOCK:
+                job = _BATCH_JOBS.get(job_id)
+                if job is not None and job["status"] == "running":
+                    job["status"] = "completed"
+                    job["elapsed_sec"] = round(
+                        time.monotonic() - float(job["started_at"]), 1
+                    )
+                    job["eta_sec"] = 0.0
+                    job["result"] = merged
+                    _prune_old_jobs_locked()
+        except Exception as exc:
+            with _JOBS_LOCK:
+                job = _BATCH_JOBS.get(job_id)
+                if job is not None:
+                    job["status"] = "failed"
+                    job["error"] = str(exc)[:240]
+                    _prune_old_jobs_locked()
+
+    task = asyncio.create_task(_runner())
+    _ACTIVE_BATCH_TASKS.add(task)
+    task.add_done_callback(_ACTIVE_BATCH_TASKS.discard)
+    return {
+        "job_id": job_id,
+        "status": "running",
+        "total": len(targets),
+        "workers": _BATCH_POOL_MAX_WORKERS,
+    }
+
+
+@router.get("/batch/status/{job_id}")
+async def get_batch_backtest_status(job_id: str) -> dict[str, Any]:
+    """Return live progress snapshot for a running/finished batch backtest job."""
+    with _JOBS_LOCK:
+        job = _BATCH_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Batch job {job_id!r} not found.")
+        elapsed = (
+            round(time.monotonic() - float(job["started_at"]), 1)
+            if job["status"] == "running"
+            else job["elapsed_sec"]
+        )
+        return {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "completed": job["completed"],
+            "total": job["total"],
+            "elapsed_sec": elapsed,
+            "eta_sec": job["eta_sec"],
+            "signals_found": job["signals_found"],
+            "trades_found": job["trades_found"],
+            "error": job["error"],
+            "result": job["result"] if job["status"] == "completed" else None,
+        }
+
+
+@router.post("/batch/cancel/{job_id}")
+async def cancel_batch_backtest_job(job_id: str) -> dict[str, Any]:
+    """Request cooperative cancellation of an in-flight batch backtest job."""
+    with _JOBS_LOCK:
+        job = _BATCH_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Batch job {job_id!r} not found.")
+        job["cancel_requested"] = True
+        if job["status"] == "running":
+            job["status"] = "cancelled"
+        return {"job_id": job_id, "status": job["status"]}
 
 
 class SingleBacktestExportRequest(BaseModel):

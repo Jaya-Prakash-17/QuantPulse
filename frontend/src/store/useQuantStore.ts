@@ -2,7 +2,9 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import type {
+  BacktestSavedPreset,
   ChartFxConfig,
+  Direction,
   Exchange,
   NavScreenId,
   ScreenerSignalRow,
@@ -60,12 +62,50 @@ function savePersistedFx(cfg: ChartFxConfig): void {
   }
 }
 
+function loadPersistedPresets(): BacktestSavedPreset[] {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem("quantpulse-bt-presets-v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as BacktestSavedPreset[];
+      }
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return [];
+}
+
+function savePersistedPresets(presets: BacktestSavedPreset[]): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem("quantpulse-bt-presets-v1", JSON.stringify(presets));
+    }
+  } catch {
+    // Ignore quota/sandbox failures
+  }
+}
+
+export interface QuickCalcDraft {
+  symbol?: string;
+  segment?: Segment;
+  direction?: Direction;
+  entryPrice?: number | null;
+  stopLoss?: number | null;
+  lotSize?: number | null;
+  entryTimeIst?: string | null;
+}
+
 interface QuantStoreState {
   // Navigation & Top Context
   activeScreen: NavScreenId;
   previousScreen: NavScreenId | null;
   commandPaletteOpen: boolean;
   fxDrawerOpen: boolean;
+  quickCalcOpen: boolean;
+  quickCalcDraft: QuickCalcDraft | null;
+  savedBacktestPresets: BacktestSavedPreset[];
 
   // Shared Market & Screener Context
   strategyKey: string;
@@ -97,6 +137,10 @@ interface QuantStoreState {
   backToScreener: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setFxDrawerOpen: (open: boolean) => void;
+  openQuickCalc: (draft?: QuickCalcDraft | null) => void;
+  closeQuickCalc: () => void;
+  saveBacktestPreset: (preset: BacktestSavedPreset) => void;
+  deleteBacktestPreset: (id: string) => void;
   setStrategyKey: (key: string) => void;
   setStyleProfile: (style: StyleProfile) => void;
   setExchange: (ex: Exchange) => void;
@@ -156,6 +200,9 @@ export const useQuantStore = create<QuantStoreState>()(
       previousScreen: null,
       commandPaletteOpen: false,
       fxDrawerOpen: false,
+      quickCalcOpen: false,
+      quickCalcDraft: null,
+      savedBacktestPresets: loadPersistedPresets(),
 
       strategyKey: "sahil_5param",
       styleProfile: "swing_core",
@@ -203,6 +250,21 @@ export const useQuantStore = create<QuantStoreState>()(
 
       setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
       setFxDrawerOpen: (open) => set({ fxDrawerOpen: open }),
+      openQuickCalc: (draft = null) =>
+        set({ quickCalcOpen: true, quickCalcDraft: draft ?? get().quickCalcDraft }),
+      closeQuickCalc: () => set({ quickCalcOpen: false }),
+      saveBacktestPreset: (preset) =>
+        set((state) => {
+          const next = [...state.savedBacktestPresets.filter((p) => p.id !== preset.id), preset];
+          savePersistedPresets(next);
+          return { savedBacktestPresets: next };
+        }),
+      deleteBacktestPreset: (id) =>
+        set((state) => {
+          const next = state.savedBacktestPresets.filter((p) => p.id !== id);
+          savePersistedPresets(next);
+          return { savedBacktestPresets: next };
+        }),
       setStrategyKey: (key) => set({ strategyKey: key }),
       setStyleProfile: (style) => set({ styleProfile: style }),
       setExchange: (ex) => set({ exchange: ex }),

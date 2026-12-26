@@ -832,6 +832,35 @@ export interface BatchBacktestResponse {
   errors: Array<{ symbol: string; error: string }>;
 }
 
+export interface BatchBacktestStartResponse {
+  job_id: string;
+  status: "running" | string;
+  total: number;
+  workers: number;
+}
+
+export interface BatchBacktestStatusResponse {
+  job_id: string;
+  status: "running" | "completed" | "cancelled" | "failed" | string;
+  completed: number;
+  total: number;
+  elapsed_sec: number;
+  eta_sec: number | null;
+  signals_found: number;
+  trades_found: number;
+  error: string | null;
+  result: BatchBacktestResponse | null;
+}
+
+export interface BacktestSavedPreset {
+  id: string;
+  name: string;
+  strategyKey: string;
+  directions: Direction[];
+  riskCapitalMode: RiskCapitalMode;
+  sahilParams: SahilParamsPayload;
+}
+
 export interface MonteCarloResult {
   n_runs: number;
   mode: "bootstrap" | "permutation" | string;

@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   BookOpenCheck,
+  Calculator,
   CandlestickChart,
   Database,
   LayoutGrid,
@@ -39,6 +40,7 @@ interface AppShellProps {
   onSelectExchange: (exchange: Exchange) => void;
   onSelectSegment: (segment: Segment) => void;
   onOpenCommandPalette?: () => void;
+  onOpenQuickCalc?: () => void;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -73,6 +75,7 @@ export function AppShell({
   onSelectExchange,
   onSelectSegment,
   onOpenCommandPalette,
+  onOpenQuickCalc,
 }: AppShellProps) {
   return (
     <div className="flex min-h-screen bg-[#0B0F17] text-slate-100">
@@ -154,6 +157,21 @@ export function AppShell({
                 <span>Search F&amp;O</span>
                 <kbd className="rounded bg-[#0B0F17] px-1 py-0.5 text-[10px] tabular-mono text-slate-400">
                   Ctrl+K
+                </kbd>
+              </button>
+            )}
+            {onOpenQuickCalc && (
+              <button
+                type="button"
+                onClick={onOpenQuickCalc}
+                aria-label="Quick Risk & Size Calculator (Alt+C)"
+                data-testid="quick-calc-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20"
+              >
+                <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Risk Calc</span>
+                <kbd className="hidden rounded bg-[#0B0F17] px-1 py-0.5 text-[10px] tabular-mono text-cyan-300/80 sm:inline">
+                  Alt+C
                 </kbd>
               </button>
             )}

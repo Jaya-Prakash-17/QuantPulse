@@ -1,7 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { Download, Layers, Loader2, Play, SlidersHorizontal } from "lucide-react";
+import {
+  BookmarkPlus,
+  Calculator,
+  Download,
+  Layers,
+  Loader2,
+  Play,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
@@ -13,10 +22,14 @@ import {
   formatNum,
   getStyleMeta,
 } from "../constants/styles";
+import { useQuantStore } from "../store/useQuantStore";
 import type {
   BacktestReportResponse,
   BacktestRunHistoryItem,
+  BacktestSavedPreset,
+  BatchBacktestPayload,
   BatchBacktestResponse,
+  BatchBacktestStatusResponse,
   ChartCandlePoint,
   ChartInterval,
   Direction,
@@ -25,6 +38,7 @@ import type {
   RiskCapitalMode,
   SahilParamsPayload,
   Segment,
+  SimulatedBacktestTrade,
   StyleProfile,
   TwelveMetricAudit,
 } from "../types/api";
@@ -134,6 +148,56 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   block_opposing_divergence: true,
 };
 
+const BUILTIN_PRESETS: ReadonlyArray<BacktestSavedPreset> = [
+  {
+    id: "builtin-run5-winner",
+    name: "Default (Run #5 Winner)",
+    strategyKey: "master_mtf_custom",
+    directions: ["LONG"],
+    riskCapitalMode: "DEDICATED_RISK",
+    sahilParams: {
+      ...DEFAULT_MASTER_CUSTOM_PARAMS,
+      regime_gate_enabled: true,
+      regime_gate_mode: "ema_20_50_200",
+      adx_min: 25,
+      adx_max: 75,
+      sl_mode: "daily_swing_low",
+      swing_lookback: 5,
+      min_sl_pct: 1.5,
+      max_sl_pct: 8.0,
+      runner_trail_mode: "daily_swing_low",
+      candle_tier_filter: "TIER_1",
+      skip_last_15m_entries: true,
+      skip_midday_chop: true,
+      block_opposing_divergence: true,
+      use_ranked_patterns: true,
+    },
+  },
+  {
+    id: "builtin-v21-strict",
+    name: "V2.1 Strict Master",
+    strategyKey: "sahil_5param",
+    directions: ["LONG", "SHORT"],
+    riskCapitalMode: "CONSERVATIVE",
+    sahilParams: DEFAULT_SAHIL_PARAMS,
+  },
+];
+
+const COMBINED_TRADES_PAGE_SIZE = 50;
+
+function tradeQuarter(utcIso?: string | null): string {
+  if (!utcIso || utcIso.length < 7) return "—";
+  const year = utcIso.slice(0, 4);
+  const month = Number.parseInt(utcIso.slice(5, 7), 10);
+  if (!Number.isFinite(month) || month < 1 || month > 12) return "—";
+  return `${year}-Q${Math.floor((month - 1) / 3) + 1}`;
+}
+
+function tradeSlPct(tr: SimulatedBacktestTrade): number {
+  if (!Number.isFinite(tr.entry_price) || tr.entry_price <= 0) return 0;
+  return (Math.abs(tr.entry_price - tr.initial_sl) / tr.entry_price) * 100;
+}
+
 export function BacktestLab({
   api,
   exchange,
@@ -142,7 +206,10 @@ export function BacktestLab({
   initialSymbol,
 }: BacktestLabProps) {
   const styleMeta = getStyleMeta(styleProfile);
+  const { savedBacktestPresets, saveBacktestPreset, deleteBacktestPreset, openQuickCalc } =
+    useQuantStore();
   const [mode, setMode] = useState<"single" | "batch">("single");
+  const [batchView, setBatchView] = useState<"leaderboard" | "trades">("leaderboard");
   const [activeTab, setActiveTab] = useState<BacktestTab>("overview");
   const [symbol, setSymbol] = useState<string>(initialSymbol ?? DEFAULT_SCAN_SYMBOLS[segment][0]);
   const [initialCapitalStr, setInitialCapitalStr] = useState<string>("1000000");
@@ -192,10 +259,35 @@ export function BacktestLab({
   const [history, setHistory] = useState<BacktestRunHistoryItem[]>([]);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isBatchRunning, setIsBatchRunning] = useState<boolean>(false);
+  const [batchProgress, setBatchProgress] = useState<BatchBacktestStatusResponse | null>(null);
+  const [isCancellingBatch, setIsCancellingBatch] = useState<boolean>(false);
   const [isChartLoading, setIsChartLoading] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [showGlobalProps, setShowGlobalProps] = useState<boolean>(false);
+  const [savingPreset, setSavingPreset] = useState<boolean>(false);
+  const [presetNameInput, setPresetNameInput] = useState<string>("");
+  const [tradeSearch, setTradeSearch] = useState<string>("");
+  const [tradeDirFilter, setTradeDirFilter] = useState<"ALL" | Direction>("ALL");
+  const [tradePatternFilter, setTradePatternFilter] = useState<string>("ALL");
+  const [tradeExitFilter, setTradeExitFilter] = useState<string>("ALL");
+  const [tradeQuarterFilter, setTradeQuarterFilter] = useState<string>("ALL");
+  const [tradeSlFilter, setTradeSlFilter] = useState<"ALL" | "LT2" | "B2_5" | "GT5">("ALL");
+  const [tradePage, setTradePage] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
+  const batchPollTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const activeJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (batchPollTimerRef.current !== null) {
+        window.clearTimeout(batchPollTimerRef.current);
+        batchPollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialSymbol) setSymbol(initialSymbol);
@@ -455,8 +547,54 @@ export function BacktestLab({
     }
   }
 
+  function applyPreset(preset: BacktestSavedPreset) {
+    setStrategyKey(preset.strategyKey);
+    setDirections(preset.directions.length > 0 ? [...preset.directions] : ["LONG"]);
+    setRiskCapitalMode(preset.riskCapitalMode);
+    setSahilParams({ ...preset.sahilParams });
+  }
+
+  function handleSaveCurrentPreset() {
+    const cleanName = presetNameInput.trim();
+    if (!cleanName) return;
+    const id = `custom-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36)}`;
+    saveBacktestPreset({
+      id,
+      name: cleanName,
+      strategyKey,
+      directions: directions.length > 0 ? [...directions] : ["LONG", "SHORT"],
+      riskCapitalMode,
+      sahilParams: sanitizeSahilParams(sahilParams),
+    });
+    setPresetNameInput("");
+    setSavingPreset(false);
+  }
+
+  function clearBatchPollTimer() {
+    if (batchPollTimerRef.current !== null) {
+      window.clearTimeout(batchPollTimerRef.current);
+      batchPollTimerRef.current = null;
+    }
+  }
+
+  async function handleCancelBatch() {
+    const jobId = activeJobIdRef.current ?? batchProgress?.job_id;
+    if (!jobId) return;
+    setIsCancellingBatch(true);
+    try {
+      await api.cancelBatchBacktest(jobId);
+    } catch {
+      // Polling loop will reconcile final state
+    } finally {
+      if (mountedRef.current) setIsCancellingBatch(false);
+    }
+  }
+
   async function executeBatchBacktest() {
+    clearBatchPollTimer();
     setIsBatchRunning(true);
+    setIsCancellingBatch(false);
+    setBatchProgress(null);
     setError(null);
     setMode("batch");
     const parsedCapital = safeNumber(initialCapitalStr, 1_000_000, 10_000, 1_000_000_000);
@@ -464,40 +602,108 @@ export function BacktestLab({
     const parsedBrokerage = safeNumber(brokerageStr, 20, 0, 500);
     const parsedSlippage = computeSlippageOverride(slippageMode, slippageValStr);
     const safeSahil = sanitizeSahilParams(sahilParams);
+    const payload: BatchBacktestPayload = {
+      exchange,
+      segment: "FNO",
+      strategy_key: strategyKey,
+      style_profile: styleProfile === "day_trading" ? "positional" : styleProfile,
+      initial_capital: parsedCapital,
+      start_date: startDate.trim() || null,
+      end_date: endDate.trim() || null,
+      directions: directions.length > 0 ? directions : ["LONG", "SHORT"],
+      cash_fallback_on_oversized: cashFallbackOnOversized,
+      sahil_params: safeSahil,
+      simulate_fno_rollover: simulateRollover,
+      rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.55, 0, 5) / 100,
+      rollover_flat_inr_per_lot: (() => {
+        const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
+        return v > 0 ? v : null;
+      })(),
+      immediate_breakeven_on_lot1: immediateBreakevenOnLot1,
+      risk_capital_mode: riskCapitalMode,
+      cost_overrides: {
+        stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
+        brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
+        slippage_mode: slippageMode,
+        slippage_value: Number.isFinite(parsedSlippage) ? parsedSlippage : null,
+        include_dp_charges: includeDp,
+      },
+    };
+
     try {
-      const res = await api.runBatchBacktest({
-        exchange,
-        segment: "FNO",
-        strategy_key: strategyKey,
-        style_profile: styleProfile === "day_trading" ? "positional" : styleProfile,
-        initial_capital: parsedCapital,
-        start_date: startDate.trim() || null,
-        end_date: endDate.trim() || null,
-        directions: directions.length > 0 ? directions : ["LONG", "SHORT"],
-        cash_fallback_on_oversized: cashFallbackOnOversized,
-        sahil_params: safeSahil,
-        simulate_fno_rollover: simulateRollover,
-        rollover_basis_pct: safeNumber(rolloverBasisPctStr, 0.55, 0, 5) / 100,
-        rollover_flat_inr_per_lot:
-          (() => {
-            const v = safeNumber(rolloverFlatStr, 0, 0, 50_000);
-            return v > 0 ? v : null;
-          })(),
-        immediate_breakeven_on_lot1: immediateBreakevenOnLot1,
-        risk_capital_mode: riskCapitalMode,
-        cost_overrides: {
-          stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
-          brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
-          slippage_mode: slippageMode,
-          slippage_value: Number.isFinite(parsedSlippage) ? parsedSlippage : null,
-          include_dp_charges: includeDp,
-        },
-      });
-      setBatchReport(res);
+      const started = await api.startBatchBacktest(payload);
+      activeJobIdRef.current = started.job_id;
+      if (mountedRef.current) {
+        setBatchProgress({
+          job_id: started.job_id,
+          status: started.status,
+          completed: 0,
+          total: started.total,
+          elapsed_sec: 0,
+          eta_sec: null,
+          signals_found: 0,
+          trades_found: 0,
+          error: null,
+          result: null,
+        });
+      }
+
+      const pollStatus = async (jobId: string): Promise<void> => {
+        if (!mountedRef.current) return;
+        try {
+          const status = await api.fetchBatchBacktestStatus(jobId);
+          if (!mountedRef.current) return;
+          setBatchProgress(status);
+          if (status.status === "running") {
+            batchPollTimerRef.current = window.setTimeout(() => {
+              void pollStatus(jobId);
+            }, 600);
+            return;
+          }
+          activeJobIdRef.current = null;
+          setIsBatchRunning(false);
+          if (status.status === "completed" && status.result) {
+            setBatchReport(status.result);
+            setTradePage(1);
+          } else if (status.status === "cancelled") {
+            setError("Batch backtest cancelled.");
+          } else {
+            setError(status.error ?? "Batch F&O backtest failed");
+          }
+        } catch (pollErr) {
+          activeJobIdRef.current = null;
+          if (!mountedRef.current) return;
+          setIsBatchRunning(false);
+          setError(pollErr instanceof ApiError ? pollErr.detail : "Batch status polling failed");
+        }
+      };
+
+      batchPollTimerRef.current = window.setTimeout(() => {
+        void pollStatus(started.job_id);
+      }, 600);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Batch F&O backtest failed");
-    } finally {
-      setIsBatchRunning(false);
+      // Compatibility fallback if running against a test/legacy mock lacking /batch/start
+      if (err instanceof ApiError && err.status === 404) {
+        try {
+          const res = await api.runBatchBacktest(payload);
+          if (mountedRef.current) {
+            setBatchReport(res);
+            setTradePage(1);
+          }
+        } catch (fbErr) {
+          if (mountedRef.current) {
+            setError(fbErr instanceof ApiError ? fbErr.detail : "Batch F&O backtest failed");
+          }
+        } finally {
+          if (mountedRef.current) setIsBatchRunning(false);
+        }
+        return;
+      }
+      activeJobIdRef.current = null;
+      if (mountedRef.current) {
+        setError(err instanceof ApiError ? err.detail : "Batch F&O backtest failed");
+        setIsBatchRunning(false);
+      }
     }
   }
 
@@ -544,6 +750,71 @@ export function BacktestLab({
     styleProfile === "day_trading" ? "positional" : styleProfile;
   const isStaleStyle =
     report !== null && report.overview.style_profile !== expectedStyleProfile;
+
+  const combinedTrades = useMemo(() => batchReport?.all_trades ?? [], [batchReport]);
+  const patternOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of combinedTrades) {
+      if (t.candle_pattern) s.add(t.candle_pattern);
+    }
+    return Array.from(s).sort();
+  }, [combinedTrades]);
+  const exitOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of combinedTrades) {
+      if (t.exit_reason) s.add(t.exit_reason);
+    }
+    return Array.from(s).sort();
+  }, [combinedTrades]);
+  const quarterOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of combinedTrades) {
+      const q = tradeQuarter(t.entry_time_utc);
+      if (q !== "—") s.add(q);
+    }
+    return Array.from(s).sort();
+  }, [combinedTrades]);
+  const filteredCombinedTrades = useMemo(() => {
+    const q = tradeSearch.trim().toUpperCase();
+    return combinedTrades.filter((t) => {
+      if (tradeDirFilter !== "ALL" && t.direction !== tradeDirFilter) return false;
+      if (tradePatternFilter !== "ALL" && (t.candle_pattern ?? "") !== tradePatternFilter) {
+        return false;
+      }
+      if (tradeExitFilter !== "ALL" && t.exit_reason !== tradeExitFilter) return false;
+      if (tradeQuarterFilter !== "ALL" && tradeQuarter(t.entry_time_utc) !== tradeQuarterFilter) {
+        return false;
+      }
+      if (tradeSlFilter !== "ALL") {
+        const slp = tradeSlPct(t);
+        if (tradeSlFilter === "LT2" && slp >= 2) return false;
+        if (tradeSlFilter === "B2_5" && (slp < 2 || slp > 5)) return false;
+        if (tradeSlFilter === "GT5" && slp <= 5) return false;
+      }
+      if (q) {
+        const hay = `${t.symbol} ${t.candle_pattern ?? ""} ${t.exit_reason}`.toUpperCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    combinedTrades,
+    tradeSearch,
+    tradeDirFilter,
+    tradePatternFilter,
+    tradeExitFilter,
+    tradeQuarterFilter,
+    tradeSlFilter,
+  ]);
+  const totalTradePages = Math.max(
+    1,
+    Math.ceil(filteredCombinedTrades.length / COMBINED_TRADES_PAGE_SIZE),
+  );
+  const safeTradePage = Math.min(tradePage, totalTradePages);
+  const pagedCombinedTrades = useMemo(() => {
+    const start = (safeTradePage - 1) * COMBINED_TRADES_PAGE_SIZE;
+    return filteredCombinedTrades.slice(start, start + COMBINED_TRADES_PAGE_SIZE);
+  }, [filteredCombinedTrades, safeTradePage]);
 
   function handleTradeListKeyDown(event: KeyboardEvent<HTMLTableSectionElement>) {
     if (!report || report.list_of_trades.length === 0) return;
@@ -1299,9 +1570,100 @@ export function BacktestLab({
         </div>
       )}
 
+      {/* 1-Click Saved Strategy Presets Strip */}
+      <div
+        data-testid="backtest-presets-bar"
+        className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#1E2430] bg-[#0B0F17] px-3 py-1.5 text-[11px]"
+      >
+        <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+          Presets
+        </span>
+        {BUILTIN_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            data-testid={`preset-btn-${preset.id}`}
+            onClick={() => applyPreset(preset)}
+            className={`rounded border px-2 py-0.5 font-medium transition ${
+              strategyKey === preset.strategyKey &&
+              preset.directions.join(",") === directions.join(",") &&
+              preset.riskCapitalMode === riskCapitalMode
+                ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
+                : "border-[#2A3142] bg-[#111827] text-slate-300 hover:border-cyan-500/40 hover:text-white"
+            }`}
+          >
+            {preset.name}
+          </button>
+        ))}
+        {savedBacktestPresets.map((preset) => (
+          <span
+            key={preset.id}
+            className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-200"
+          >
+            <button
+              type="button"
+              data-testid={`preset-btn-${preset.id}`}
+              onClick={() => applyPreset(preset)}
+              className="font-medium hover:text-white"
+            >
+              {preset.name}
+            </button>
+            <button
+              type="button"
+              aria-label={`Delete preset ${preset.name}`}
+              onClick={() => deleteBacktestPreset(preset.id)}
+              className="text-emerald-300/70 hover:text-red-300"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        ))}
+        {savingPreset ? (
+          <span className="inline-flex items-center gap-1">
+            <input
+              type="text"
+              data-testid="preset-name-input"
+              value={presetNameInput}
+              onChange={(e) => setPresetNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSaveCurrentPreset();
+                if (e.key === "Escape") setSavingPreset(false);
+              }}
+              placeholder="Preset name…"
+              className="w-36 rounded border border-cyan-500/50 bg-[#111827] px-2 py-0.5 text-[11px] text-white outline-none"
+            />
+            <button
+              type="button"
+              data-testid="preset-save-confirm-btn"
+              onClick={handleSaveCurrentPreset}
+              className="rounded bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-slate-950"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setSavingPreset(false)}
+              className="rounded border border-[#2A3142] px-1.5 py-0.5 text-[10px] text-slate-400"
+            >
+              Cancel
+            </button>
+          </span>
+        ) : (
+          <button
+            type="button"
+            data-testid="save-preset-btn"
+            onClick={() => setSavingPreset(true)}
+            className="ml-auto inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#111827] px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-cyan-500/40 hover:text-white"
+          >
+            <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
+            Save Current
+          </button>
+        )}
+      </div>
+
       {mode === "batch" ? (
         <div className="bento-card p-4 space-y-3" data-testid="batch-backtest-panel">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-white">
                 F&amp;O Portfolio Batch Backtest — Expectancy Leaderboard
@@ -1312,6 +1674,35 @@ export function BacktestLab({
             </div>
             {batchReport && (
               <div className="flex flex-wrap items-center gap-1.5">
+                <div className="mr-1 inline-flex rounded-md border border-[#2A3142] bg-[#0B0F17] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    data-testid="batch-view-leaderboard"
+                    onClick={() => setBatchView("leaderboard")}
+                    className={`rounded px-2 py-0.5 font-semibold ${
+                      batchView === "leaderboard"
+                        ? "bg-cyan-500 text-slate-950"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Leaderboard ({batchReport.results.length})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="batch-view-trades"
+                    onClick={() => {
+                      setBatchView("trades");
+                      setTradePage(1);
+                    }}
+                    className={`rounded px-2 py-0.5 font-semibold ${
+                      batchView === "trades"
+                        ? "bg-cyan-500 text-slate-950"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    All Trades Combined ({combinedTrades.length})
+                  </button>
+                </div>
                 <span
                   data-testid="batch-style-badge"
                   className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-bold text-cyan-200"
@@ -1360,7 +1751,7 @@ export function BacktestLab({
                 <p className="text-xs text-slate-400 py-8 text-center">
                   Click <strong>Run F&amp;O Portfolio Batch</strong> to rank all active NSE F&amp;O stocks by expectancy.
                 </p>
-              ) : (
+              ) : batchView === "leaderboard" ? (
                 <div className="overflow-x-auto max-h-[520px]">
                   <table className="w-full text-left text-xs">
                     <thead className="sticky top-0 bg-[#0B0F17] border-b border-[#1E2430] text-[11px] uppercase text-slate-400">
@@ -1427,6 +1818,213 @@ export function BacktestLab({
                     </tbody>
                   </table>
                 </div>
+              ) : (
+                <div className="space-y-2" data-testid="batch-combined-trades-panel">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <input
+                      type="text"
+                      data-testid="combined-trade-search"
+                      value={tradeSearch}
+                      onChange={(e) => {
+                        setTradeSearch(e.target.value);
+                        setTradePage(1);
+                      }}
+                      placeholder="Search symbol / pattern / exit…"
+                      className="w-52 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-white placeholder:text-slate-500"
+                    />
+                    <div className="inline-flex rounded border border-[#2A3142] bg-[#0B0F17] p-0.5">
+                      {(["ALL", "LONG", "SHORT"] as const).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => {
+                            setTradeDirFilter(d);
+                            setTradePage(1);
+                          }}
+                          className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                            tradeDirFilter === d
+                              ? "bg-cyan-500 text-slate-950"
+                              : "text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {d}
+                        </button>
+                      ))}
+                    </div>
+                    <select
+                      aria-label="Filter by candle pattern"
+                      value={tradePatternFilter}
+                      onChange={(e) => {
+                        setTradePatternFilter(e.target.value);
+                        setTradePage(1);
+                      }}
+                      className="rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-200"
+                    >
+                      <option value="ALL">Pattern: All</option>
+                      {patternOptions.map((pat) => (
+                        <option key={pat} value={pat}>
+                          {pat}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by exit reason"
+                      value={tradeExitFilter}
+                      onChange={(e) => {
+                        setTradeExitFilter(e.target.value);
+                        setTradePage(1);
+                      }}
+                      className="rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-200"
+                    >
+                      <option value="ALL">Exit: All</option>
+                      {exitOptions.map((ex) => (
+                        <option key={ex} value={ex}>
+                          {ex}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by quarter"
+                      value={tradeQuarterFilter}
+                      onChange={(e) => {
+                        setTradeQuarterFilter(e.target.value);
+                        setTradePage(1);
+                      }}
+                      className="rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-200"
+                    >
+                      <option value="ALL">Quarter: All</option>
+                      {quarterOptions.map((qtr) => (
+                        <option key={qtr} value={qtr}>
+                          {qtr}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by SL percentage"
+                      value={tradeSlFilter}
+                      onChange={(e) => {
+                        setTradeSlFilter(e.target.value as "ALL" | "LT2" | "B2_5" | "GT5");
+                        setTradePage(1);
+                      }}
+                      className="rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] text-slate-200"
+                    >
+                      <option value="ALL">SL %: All</option>
+                      <option value="LT2">SL &lt; 2%</option>
+                      <option value="B2_5">SL 2–5%</option>
+                      <option value="GT5">SL &gt; 5%</option>
+                    </select>
+                    <span className="tabular-mono ml-auto text-[10px] text-slate-400">
+                      Showing {pagedCombinedTrades.length} of {filteredCombinedTrades.length} trade(s)
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-[460px]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 border-b border-[#1E2430] bg-[#0B0F17] text-[10px] uppercase text-slate-400">
+                        <tr>
+                          <th className="px-2 py-2">Symbol</th>
+                          <th className="px-2 py-2">Dir</th>
+                          <th className="px-2 py-2">Entry (IST)</th>
+                          <th className="px-2 py-2">Entry → Exit</th>
+                          <th className="px-2 py-2">SL %</th>
+                          <th className="px-2 py-2">Pattern</th>
+                          <th className="px-2 py-2">Net P&amp;L</th>
+                          <th className="px-2 py-2">R</th>
+                          <th className="px-2 py-2">Calc</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1E2430]/60 tabular-mono">
+                        {pagedCombinedTrades.map((tr) => (
+                          <tr
+                            key={`${tr.symbol}-${tr.trade_id}-${tr.entry_time_utc}`}
+                            onClick={() => {
+                              if (!isBatchRunning) void executeSingleBacktest(tr.symbol, "FNO");
+                            }}
+                            className="cursor-pointer hover:bg-[#161F30]/60"
+                          >
+                            <td className="px-2 py-1.5 font-sans font-bold text-cyan-300">
+                              {tr.symbol}
+                            </td>
+                            <td
+                              className={`px-2 py-1.5 font-bold ${
+                                tr.direction === "LONG" ? "text-[#10B981]" : "text-[#EF4444]"
+                              }`}
+                            >
+                              {tr.direction}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-[10px] text-slate-300">
+                              {formatIstDateTime(tr.entry_time_utc)}
+                            </td>
+                            <td className="px-2 py-1.5 text-[11px] text-slate-200">
+                              {formatNum(tr.entry_price)} → {formatNum(tr.lot2_exit_price)}
+                              <div className="text-[9px] text-slate-400">{tr.exit_reason}</div>
+                            </td>
+                            <td className="px-2 py-1.5 text-[10px] text-slate-300">
+                              {formatNum(tradeSlPct(tr), 2)}%
+                            </td>
+                            <td className="px-2 py-1.5 font-sans text-[10px] text-emerald-200">
+                              {tr.candle_pattern || "—"}
+                            </td>
+                            <td
+                              className={`px-2 py-1.5 font-semibold ${
+                                tr.net_pnl >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+                              }`}
+                            >
+                              {formatInr(tr.net_pnl)}
+                            </td>
+                            <td className="px-2 py-1.5 text-slate-200">
+                              {formatNum(tr.realized_r)}R
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <button
+                                type="button"
+                                aria-label={`Calculate size for ${tr.symbol}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openQuickCalc({
+                                    symbol: tr.symbol,
+                                    segment: "FNO",
+                                    direction: tr.direction === "SHORT" ? "SHORT" : "LONG",
+                                    entryPrice: tr.entry_price,
+                                    stopLoss: tr.initial_sl,
+                                    entryTimeIst: formatIstDateTime(tr.entry_time_utc),
+                                  });
+                                }}
+                                className="rounded border border-[#2A3142] bg-[#0B0F17] p-1 text-cyan-300 hover:border-cyan-400"
+                              >
+                                <Calculator className="h-3 w-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="flex items-center justify-between pt-1 text-[11px] text-slate-400">
+                    <span className="tabular-mono">
+                      Page {safeTradePage} / {totalTradePages}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="combined-trades-prev"
+                        disabled={safeTradePage <= 1}
+                        onClick={() => setTradePage((p) => Math.max(1, p - 1))}
+                        className="rounded border border-[#2A3142] bg-[#0B0F17] px-2.5 py-0.5 text-slate-200 disabled:opacity-40"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="combined-trades-next"
+                        disabled={safeTradePage >= totalTradePages}
+                        onClick={() => setTradePage((p) => Math.min(totalTradePages, p + 1))}
+                        className="rounded border border-[#2A3142] bg-[#0B0F17] px-2.5 py-0.5 text-slate-200 disabled:opacity-40"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
             {isBatchRunning && (
@@ -1442,12 +2040,52 @@ export function BacktestLab({
                     Running F&amp;O Portfolio Batch…
                   </div>
                   <div className="mt-1 text-[11px] text-slate-400">
-                    {strategyKey} • {expectedStyleProfile.toUpperCase()} — testing ~223 active NSE F&amp;O stocks.
-                    Previous results are disabled until complete.
+                    {strategyKey} • {expectedStyleProfile.toUpperCase()}
+                    {batchProgress
+                      ? ` — ${batchProgress.completed} / ${batchProgress.total} symbols`
+                      : " — testing active NSE F&O universe…"}
                   </div>
-                  <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[#1E2430]">
-                    <div className="h-full w-2/3 animate-pulse rounded-full bg-gradient-to-r from-cyan-500/40 via-cyan-400 to-emerald-400/60" />
+                  <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#1E2430]">
+                    <div
+                      data-testid="batch-progress-bar"
+                      style={{
+                        width:
+                          batchProgress && batchProgress.total > 0
+                            ? `${Math.min(100, Math.round((batchProgress.completed / batchProgress.total) * 100))}%`
+                            : "20%",
+                      }}
+                      className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300"
+                    />
                   </div>
+                  {batchProgress && (
+                    <div
+                      data-testid="batch-progress-stats"
+                      className="tabular-mono mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-slate-300"
+                    >
+                      <span>Elapsed {formatNum(batchProgress.elapsed_sec, 1)}s</span>
+                      <span>
+                        ETA{" "}
+                        {batchProgress.eta_sec !== null
+                          ? `${formatNum(batchProgress.eta_sec, 1)}s`
+                          : "—"}
+                      </span>
+                      <span className="text-cyan-300">
+                        {batchProgress.signals_found} signals
+                      </span>
+                      <span className="text-emerald-300">
+                        {batchProgress.trades_found} trades
+                      </span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="cancel-batch-btn"
+                    disabled={isCancellingBatch}
+                    onClick={() => void handleCancelBatch()}
+                    className="mt-3 rounded border border-red-500/50 bg-red-950/50 px-3 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
+                  >
+                    {isCancellingBatch ? "Cancelling…" : "Cancel Batch"}
+                  </button>
                 </div>
               </div>
             )}

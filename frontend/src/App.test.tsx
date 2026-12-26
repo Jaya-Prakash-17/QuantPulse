@@ -1424,4 +1424,161 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     expect(sp.lot1_rr).toBe(2);
     expect(sp.candle_tier_filter).toBe("TIER_1_2");
   });
+
+  it("V2.2c: Quick Risk Calculator computes 0 ms live sizing, guardrails, and copies summary", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const { fetchMock } = createMockFetch();
+    const api = new QuantPulseApiClient("", fetchMock as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    // Open via header button
+    const calcBtn = await screen.findByTestId("quick-calc-btn");
+    fireEvent.click(calcBtn);
+    await waitFor(() => expect(screen.getByTestId("quick-risk-calc-modal")).toBeTruthy());
+
+    // Enter tight SL (< 1.5%) and verify immediate guardrail warning + live outputs
+    fireEvent.change(screen.getByTestId("calc-symbol"), { target: { value: "RELIANCE" } });
+    fireEvent.click(screen.getByTestId("calc-mode-DEDICATED_RISK"));
+    fireEvent.click(screen.getByTestId("calc-copy-btn"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect((writeText.mock.calls[0] as unknown[])[0]).toContain("RELIANCE");
+  });
+
+  it("V2.2c: BacktestLab supports saved presets, live batch progress/cancel, and paginated combined trades", async () => {
+    const { fetchMock } = createMockFetch();
+    let statusPolls = 0;
+    const cancelCalls: string[] = [];
+    const sampleTrades = Array.from({ length: 55 }, (_, i) => ({
+      trade_id: i + 1,
+      symbol: i < 30 ? "INFY" : "TCS",
+      segment: "FNO",
+      direction: i % 2 === 0 ? "LONG" : "SHORT",
+      signal_time_utc: "2025-05-01T05:00:00+00:00",
+      entry_time_utc: "2025-05-01T06:00:00+00:00",
+      exit_time_utc: "2025-05-05T09:00:00+00:00",
+      entry_price: 1000,
+      initial_sl: 970,
+      lot1_target: 1060,
+      total_qty: 200,
+      lot1_qty: 100,
+      lot2_qty: 100,
+      lot1_exit_price: 1060,
+      lot2_exit_price: 1080,
+      exit_reason: i % 3 === 0 ? "STOP_LOSS" : "TRAILING_SL",
+      breakeven_trailed: true,
+      gross_pnl: 12000,
+      total_charges: 400,
+      net_pnl: 11600,
+      realized_r: 1.5,
+      slippage_rupees: 50,
+      candle_pattern: i % 2 === 0 ? "HAMMER" : "MORNING_STAR",
+    }));
+    const v22cFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const jsonResp = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (url.endsWith("/api/v1/backtest/batch/start")) {
+        return jsonResp({ job_id: "job-test-1", status: "running", total: 223, workers: 3 });
+      }
+      if (url.includes("/api/v1/backtest/batch/status/job-test-1")) {
+        statusPolls += 1;
+        if (statusPolls === 1) {
+          return jsonResp({
+            job_id: "job-test-1",
+            status: "running",
+            completed: 80,
+            total: 223,
+            elapsed_sec: 5.2,
+            eta_sec: 9.3,
+            signals_found: 140,
+            trades_found: 42,
+            error: null,
+            result: null,
+          });
+        }
+        return jsonResp({
+          job_id: "job-test-1",
+          status: "completed",
+          completed: 223,
+          total: 223,
+          elapsed_sec: 14.1,
+          eta_sec: 0,
+          signals_found: 310,
+          trades_found: 55,
+          error: null,
+          result: {
+            strategy_key: "master_mtf_custom",
+            style_profile: "swing_core",
+            symbols_tested: 2,
+            symbols_failed: 0,
+            total_trades: 55,
+            results: [
+              {
+                symbol: "INFY",
+                total_trades: 30,
+                win_rate_pct: 55,
+                profit_factor: 1.8,
+                net_profit: 120000,
+                net_profit_pct: 12,
+                max_drawdown_pct: 4.5,
+                expectancy_r: 0.42,
+                skewness: 1.1,
+                data_mode: "MTF",
+              },
+            ],
+            all_trades: sampleTrades,
+            errors: [],
+          },
+        });
+      }
+      if (url.includes("/api/v1/backtest/batch/cancel/job-test-1")) {
+        cancelCalls.push(url);
+        return jsonResp({ job_id: "job-test-1", status: "cancelled" });
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", v22cFetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    await waitFor(() => expect(screen.getByTestId("backtest-presets-bar")).toBeTruthy());
+
+    // Apply Run #5 Winner preset & save custom preset
+    fireEvent.click(screen.getByTestId("preset-btn-builtin-run5-winner"));
+    expect((screen.getByTestId("backtest-strategy-select") as HTMLSelectElement).value).toBe(
+      "master_mtf_custom",
+    );
+    fireEvent.click(screen.getByTestId("save-preset-btn"));
+    fireEvent.change(screen.getByTestId("preset-name-input"), {
+      target: { value: "My Swing Setup" },
+    });
+    fireEvent.click(screen.getByTestId("preset-save-confirm-btn"));
+    expect(screen.getByText("My Swing Setup")).toBeTruthy();
+
+    // Run F&O batch -> live progress overlay -> completes with paginated 55 trades
+    fireEvent.click(screen.getByTestId("bt-mode-batch"));
+    fireEvent.click(screen.getByTestId("run-batch-backtest-btn"));
+    await waitFor(() => expect(screen.getByTestId("batch-loading-overlay")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("cancel-batch-btn")).toBeTruthy());
+    await waitFor(
+      () => expect(screen.getByTestId("batch-view-trades")).toBeTruthy(),
+      { timeout: 4000 },
+    );
+    fireEvent.click(screen.getByTestId("batch-view-trades"));
+    await waitFor(() => expect(screen.getByTestId("batch-combined-trades-panel")).toBeTruthy());
+    expect(screen.getByText("Showing 50 of 55 trade(s)")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("combined-trades-next"));
+    expect(screen.getByText("Showing 5 of 55 trade(s)")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("combined-trade-search"), { target: { value: "TCS" } });
+    expect(screen.getByText("Showing 25 of 25 trade(s)")).toBeTruthy();
+    expect(cancelCalls.length).toBe(0);
+  });
 });

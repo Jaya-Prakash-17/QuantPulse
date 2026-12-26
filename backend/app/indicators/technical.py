@@ -189,20 +189,17 @@ def rsi(series: pd.Series, period: int = 5) -> pd.Series:
     avg_loss = wilder_rma(losses, period).to_numpy(dtype=np.float64)
 
     out = np.full(len(series), np.nan, dtype=np.float64)
-    for i in range(len(series)):
-        ag = avg_gain[i]
-        al = avg_loss[i]
-        if np.isnan(ag) or np.isnan(al):
-            continue
-        if al == 0.0 and ag == 0.0:
-            out[i] = 50.0
-        elif al == 0.0:
-            out[i] = 100.0
-        elif ag == 0.0:
-            out[i] = 0.0
-        else:
-            rs = ag / al
-            out[i] = 100.0 - (100.0 / (1.0 + rs))
+    valid = (~np.isnan(avg_gain)) & (~np.isnan(avg_loss))
+    both_zero = valid & (avg_loss == 0.0) & (avg_gain == 0.0)
+    loss_zero = valid & (avg_loss == 0.0) & (~both_zero)
+    gain_zero = valid & (avg_gain == 0.0) & (~both_zero)
+    normal = valid & (~both_zero) & (~loss_zero) & (~gain_zero)
+    out[both_zero] = 50.0
+    out[loss_zero] = 100.0
+    out[gain_zero] = 0.0
+    if np.any(normal):
+        rs = avg_gain[normal] / avg_loss[normal]
+        out[normal] = 100.0 - (100.0 / (1.0 + rs))
     return pd.Series(out, index=series.index, dtype=float)
 
 

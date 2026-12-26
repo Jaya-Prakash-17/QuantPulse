@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.51] - 2026-12-26
+### Added & Changed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2c** (off `32029b6`) — vectorized regime/alignment/RSI/pivot detection, short-circuited `_eval_fast_bar`, bounded `64`-frame/`120 MB` `float64` LRU Parquet cache, persistent 3-worker `ProcessPoolExecutor`, async `/batch/{start,status,cancel}` progress & cancel UI, 1-click saved presets, paginated/filterable All Trades Combined view, and 0 ms `Alt+C` Quick Risk Calculator (`223`-symbol batch `33.01s` cold / `28.16s` warm, `1.04–1.06 GB` tree RSS, `mismatches=0`, `max_diff=0.000000`, `300/300` pytest, `19/19` Vitest, `mypy` `74` files clean, `ruff` clean, `vite build` `556ms`, `live_db_count_after_suite: 2`).
+
 ## [2.0.50] - 2026-12-25
 ### Added & Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2a.2** (off `8804fcc`) — `regime_gate_mode` (`off | ema_50_200 | ema_20_50_200`, default expansion on `master_mtf_custom`, `expansion_bull`/`expansion_bear` UI pill), `min_sl_pct` (`1.5%` default floor returning `SL_TOO_TIGHT_BELOW_MIN_PCT`), opt-in `skip_midday_chop` (`11:15/12:15/13:15 IST` deferred fill w/ SL invalidation), `BT-002` hash binding, and untouched V2.1 `sahil_5param` parity (`295/295` pytest, `17/17` Vitest, `mypy` `74` files clean, `ruff` clean, `vite build` `478ms`, `live_db_count_after_suite: 2`).

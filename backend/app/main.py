@@ -68,6 +68,7 @@ def create_app(
                     await task
             if runtime.feed_worker is not None and runtime.feed_worker.is_running:
                 runtime.feed_worker.stop()
+            backtest.shutdown_backtest_pool()
             if lock is not None:
                 lock.release()
 

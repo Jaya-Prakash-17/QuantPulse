@@ -100,6 +100,39 @@ def _is_pivot_high(vals: NDArray[np.float64], idx: int, left: int, right: int) -
     return True
 
 
+def _compute_pivot_masks(
+    vals: NDArray[np.float64], left: int, right: int
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Vectorized pivot-low / pivot-high masks matching `_is_pivot_low/high` exactly."""
+    n = len(vals)
+    low_mask = np.zeros(n, dtype=bool)
+    high_mask = np.zeros(n, dtype=bool)
+    if n < left + right + 1:
+        return low_mask, high_mask
+
+    start = left
+    end = n - right
+    center = vals[start:end]
+    finite = np.isfinite(center)
+    is_low = finite.copy()
+    is_high = finite.copy()
+
+    for offset in range(1, left + 1):
+        nbr = vals[start - offset : end - offset]
+        nbr_fin = np.isfinite(nbr)
+        is_low &= nbr_fin & (center < nbr)
+        is_high &= nbr_fin & (center > nbr)
+    for offset in range(1, right + 1):
+        nbr = vals[start + offset : end + offset]
+        nbr_fin = np.isfinite(nbr)
+        is_low &= nbr_fin & (center <= nbr)
+        is_high &= nbr_fin & (center >= nbr)
+
+    low_mask[start:end] = is_low
+    high_mask[start:end] = is_high
+    return low_mask, high_mask
+
+
 def detect_rsi_divergences(
     df: pd.DataFrame,
     *,
@@ -146,26 +179,33 @@ def detect_rsi_divergences(
     prev_low_p: int | None = None
     prev_high_p: int | None = None
 
-    last_pivot = n - 1 - pivot_right
-    for p in range(pivot_left, last_pivot + 1):
+    low_mask, high_mask = _compute_pivot_masks(r_vals, pivot_left, pivot_right)
+    low_pivots = np.nonzero(low_mask)[0]
+    high_pivots = np.nonzero(high_mask)[0]
+    tagged_events: list[tuple[int, int, DivergenceEvent]] = []
+
+    for p_np in low_pivots:
+        p = int(p_np)
         conf_idx = p + pivot_right
-        if _is_pivot_low(r_vals, p, pivot_left, pivot_right):
-            if prev_low_p is not None:
-                dist = p - prev_low_p
-                if range_lower <= dist <= range_upper:
-                    p_rsi_prev, p_rsi_curr = float(r_vals[prev_low_p]), float(r_vals[p])
-                    p_px_prev, p_px_curr = float(lows[prev_low_p]), float(lows[p])
-                    div_t: DivType | None = None
-                    if p_px_curr < p_px_prev and p_rsi_curr > p_rsi_prev:
-                        div_t = "REG_BULL"
-                    elif (
-                        include_hidden
-                        and p_px_curr > p_px_prev
-                        and p_rsi_curr < p_rsi_prev
-                    ):
-                        div_t = "HID_BULL"
-                    if div_t is not None:
-                        events.append(
+        if prev_low_p is not None:
+            dist = p - prev_low_p
+            if range_lower <= dist <= range_upper:
+                p_rsi_prev, p_rsi_curr = float(r_vals[prev_low_p]), float(r_vals[p])
+                p_px_prev, p_px_curr = float(lows[prev_low_p]), float(lows[p])
+                div_t: DivType | None = None
+                if p_px_curr < p_px_prev and p_rsi_curr > p_rsi_prev:
+                    div_t = "REG_BULL"
+                elif (
+                    include_hidden
+                    and p_px_curr > p_px_prev
+                    and p_rsi_curr < p_rsi_prev
+                ):
+                    div_t = "HID_BULL"
+                if div_t is not None:
+                    tagged_events.append(
+                        (
+                            conf_idx,
+                            0,
                             DivergenceEvent(
                                 div_type=div_t,
                                 badge_tag=_TYPE_TO_TAG[div_t],
@@ -179,27 +219,33 @@ def detect_rsi_divergences(
                                 end_rsi=p_rsi_curr,
                                 start_price=p_px_prev,
                                 end_price=p_px_curr,
-                            )
+                            ),
                         )
-            prev_low_p = p
+                    )
+        prev_low_p = p
 
-        if _is_pivot_high(r_vals, p, pivot_left, pivot_right):
-            if prev_high_p is not None:
-                dist = p - prev_high_p
-                if range_lower <= dist <= range_upper:
-                    h_rsi_prev, h_rsi_curr = float(r_vals[prev_high_p]), float(r_vals[p])
-                    h_px_prev, h_px_curr = float(highs[prev_high_p]), float(highs[p])
-                    div_t = None
-                    if h_px_curr > h_px_prev and h_rsi_curr < h_rsi_prev:
-                        div_t = "REG_BEAR"
-                    elif (
-                        include_hidden
-                        and h_px_curr < h_px_prev
-                        and h_rsi_curr > h_rsi_prev
-                    ):
-                        div_t = "HID_BEAR"
-                    if div_t is not None:
-                        events.append(
+    for p_np in high_pivots:
+        p = int(p_np)
+        conf_idx = p + pivot_right
+        if prev_high_p is not None:
+            dist = p - prev_high_p
+            if range_lower <= dist <= range_upper:
+                h_rsi_prev, h_rsi_curr = float(r_vals[prev_high_p]), float(r_vals[p])
+                h_px_prev, h_px_curr = float(highs[prev_high_p]), float(highs[p])
+                div_t = None
+                if h_px_curr > h_px_prev and h_rsi_curr < h_rsi_prev:
+                    div_t = "REG_BEAR"
+                elif (
+                    include_hidden
+                    and h_px_curr < h_px_prev
+                    and h_rsi_curr > h_rsi_prev
+                ):
+                    div_t = "HID_BEAR"
+                if div_t is not None:
+                    tagged_events.append(
+                        (
+                            conf_idx,
+                            1,
                             DivergenceEvent(
                                 div_type=div_t,
                                 badge_tag=_TYPE_TO_TAG[div_t],
@@ -213,9 +259,13 @@ def detect_rsi_divergences(
                                 end_rsi=h_rsi_curr,
                                 start_price=h_px_prev,
                                 end_price=h_px_curr,
-                            )
+                            ),
                         )
-            prev_high_p = p
+                    )
+        prev_high_p = p
+
+    tagged_events.sort(key=lambda item: (item[0], item[1]))
+    events = [item[2] for item in tagged_events]
 
     # Latest active divergence confirmed within last `active_lookback` closed bars
     active_cutoff = max(0, n - active_lookback)

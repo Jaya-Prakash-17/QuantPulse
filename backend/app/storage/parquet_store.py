@@ -12,6 +12,8 @@ import contextlib
 import logging
 import os
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -26,6 +28,19 @@ logger = logging.getLogger(__name__)
 _IST = ZoneInfo("Asia/Kolkata")
 _NON_INTRADAY_INTERVALS = frozenset({"1D", "1W", "1M"})
 _NSE_CLOSE_MINS_IST = 15 * 60 + 30
+_PARQUET_CACHE_MAX_ITEMS = 64
+_PARQUET_CACHE_MAX_BYTES = 120 * 1024 * 1024  # 120 MB cap per worker/process
+_CACHE_LOCK = threading.Lock()
+_PARQUET_CACHE: OrderedDict[tuple[str, int, int], tuple[pd.DataFrame, int]] = OrderedDict()
+_PARQUET_CACHE_BYTES = 0
+
+
+def clear_parquet_cache() -> None:
+    """Clear the bounded in-process Parquet LRU cache."""
+    global _PARQUET_CACHE_BYTES
+    with _CACHE_LOCK:
+        _PARQUET_CACHE.clear()
+        _PARQUET_CACHE_BYTES = 0
 
 # SEC-003: Strict path-component validation (allows '&' for NSE tickers like M&M, GET&D)
 _SAFE_PART_RE = re.compile(r"^[A-Za-z0-9._&-]{1,64}$")
@@ -185,12 +200,41 @@ def read_candles(
     interval: str,
     symbol: str,
 ) -> pd.DataFrame:
-    """Read candles from a Parquet file, returning an empty DataFrame if missing."""
+    """Read candles from Parquet via bounded mtime-keyed LRU cache (auto-invalidates on sync)."""
+    global _PARQUET_CACHE_BYTES
     path = parquet_path(exchange, segment, interval, symbol)
     if not path.is_file():
         return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
+    try:
+        st = path.stat()
+        cache_key = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
+
+    with _CACHE_LOCK:
+        cached = _PARQUET_CACHE.get(cache_key)
+        if cached is not None:
+            _PARQUET_CACHE.move_to_end(cache_key)
+            return cached[0]
+
     table = pq.read_table(path, schema=CANDLE_SCHEMA)
-    return clamp_intraday_session_close(table.to_pandas(), interval)
+    df = clamp_intraday_session_close(table.to_pandas(), interval)
+    est_bytes = int(df.memory_usage(deep=False).sum()) if not df.empty else 0
+
+    if est_bytes <= _PARQUET_CACHE_MAX_BYTES // 2:
+        with _CACHE_LOCK:
+            existing = _PARQUET_CACHE.pop(cache_key, None)
+            if existing is not None:
+                _PARQUET_CACHE_BYTES -= existing[1]
+            while _PARQUET_CACHE and (
+                len(_PARQUET_CACHE) >= _PARQUET_CACHE_MAX_ITEMS
+                or _PARQUET_CACHE_BYTES + est_bytes > _PARQUET_CACHE_MAX_BYTES
+            ):
+                _, (_, evicted_bytes) = _PARQUET_CACHE.popitem(last=False)
+                _PARQUET_CACHE_BYTES -= evicted_bytes
+            _PARQUET_CACHE[cache_key] = (df, est_bytes)
+            _PARQUET_CACHE_BYTES += est_bytes
+    return df
 
 
 def append_candles(

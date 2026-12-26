@@ -37,7 +37,6 @@ from backend.app.indicators.divergence import divergence_tags_by_bar
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
-    cci,
     check_obv_divergence,
     ema,
     modified_bollinger,
@@ -56,7 +55,7 @@ from backend.app.strategy.price_action import (
 )
 from backend.app.strategy.regime_gate import (
     RegimeArrays,
-    evaluate_regime_at,
+    evaluate_regime_arrays_vectorized,
     precompute_regime_arrays,
 )
 from backend.app.strategy.runner_trail import (
@@ -309,6 +308,7 @@ class BacktestEngine:
         run_mc: bool = True,
         risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
         nifty_daily_df: pd.DataFrame | None = None,
+        nifty_regime_arrays: RegimeArrays | None = None,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         if sahil_params is not None:
@@ -435,6 +435,7 @@ class BacktestEngine:
                 atr_period=atr_period,
                 cfg=cfg,
                 nifty_daily_df=nifty_daily_df,
+                nifty_regime_arrays=nifty_regime_arrays,
             )
             if precomputed_signals is None and not exec_closed.empty
             else None
@@ -581,13 +582,61 @@ class BacktestEngine:
                         }
                     )
 
+        # V2.2c: Pre-extract NumPy arrays & UTC timestamps once before the bar loop
+        n_exec = len(exec_closed)
+        open_arr = exec_closed["open"].to_numpy(dtype=np.float64) if n_exec else np.empty(0)
+        high_arr = exec_closed["high"].to_numpy(dtype=np.float64) if n_exec else np.empty(0)
+        low_arr = exec_closed["low"].to_numpy(dtype=np.float64) if n_exec else np.empty(0)
+        close_arr = exec_closed["close"].to_numpy(dtype=np.float64) if n_exec else np.empty(0)
+        atr_arr = atr_series.to_numpy(dtype=np.float64) if n_exec else np.empty(0)
+        open_ts_list: list[pd.Timestamp] = (
+            pd.to_datetime(exec_closed["bar_open_time"], utc=True).tolist() if n_exec else []
+        )
+        close_ts_list: list[pd.Timestamp] = (
+            pd.to_datetime(exec_closed["bar_close_time"], utc=True).tolist() if n_exec else []
+        )
+        trade_dates_list: list[date] = [ts.date() for ts in close_ts_list]
+        has_daily_for_trail = (
+            cfg.runner_trail_mode == "daily_swing_low"
+            and not daily_closed.empty
+            and len(daily_close_ns) > 0
+            and len(exec_close_ns) > 0
+        )
+        t_idx_arr: NDArray[np.int64] | None = None
+        m_idx_arr: NDArray[np.int64] | None = None
+        if precomputed_signals is None and pre_eval is not None and len(exec_close_ns) > 0:
+            t_idx_arr = (
+                np.asarray(
+                    np.searchsorted(trend_close_ns, exec_close_ns, side="right") - 1,
+                    dtype=np.int64,
+                )
+                if len(trend_close_ns) > 0
+                else np.full(n_exec, -1, dtype=np.int64)
+            )
+            m_idx_arr = (
+                np.asarray(
+                    np.searchsorted(mom_close_ns, exec_close_ns, side="right") - 1,
+                    dtype=np.int64,
+                )
+                if len(mom_close_ns) > 0
+                else np.full(n_exec, -1, dtype=np.int64)
+            )
+
+        def _get_daily_closed_as_of(idx_val: int) -> pd.DataFrame | None:
+            if not has_daily_for_trail or idx_val >= len(exec_close_ns):
+                return None
+            d_end_pos = int(
+                np.searchsorted(daily_close_ns, int(exec_close_ns[idx_val]), side="right")
+            )
+            return daily_closed.iloc[:d_end_pos] if d_end_pos > 0 else None
+
         for i in range(sim_start_idx, sim_end_idx + 1):
+            bar_open_t = open_ts_list[i]
+            bar_close_t = close_ts_list[i]
             if simulate_circuit_breaker and cb_state == "QUIT" and i >= cb_quit_until_idx:
                 cb_events.append(
                     {
-                        "time": pd.Timestamp(exec_closed.iloc[i]["bar_close_time"])
-                        .tz_convert("UTC")
-                        .isoformat(),
+                        "time": bar_close_t.isoformat(),
                         "prev_state": "QUIT",
                         "new_state": "INDIFFERENT",
                         "reason": "HISTORICAL_COOLDOWN_RESET",
@@ -598,34 +647,24 @@ class BacktestEngine:
                 cb_react_wins = 0
                 cb_size_mult = 1.0
 
-            bar = exec_closed.iloc[i]
-            bar_open_t = pd.Timestamp(bar["bar_open_time"]).tz_convert("UTC")
-            bar_close_t = pd.Timestamp(bar["bar_close_time"]).tz_convert("UTC")
-            b_open = float(bar["open"])
-            b_high = float(bar["high"])
-            b_low = float(bar["low"])
-            b_close = float(bar["close"])
-            trade_dt = bar_close_t.date()
-            exec_atr_i = (
-                float(atr_series.iloc[i]) if np.isfinite(atr_series.iloc[i]) else None
-            )
+            b_open = float(open_arr[i])
+            b_high = float(high_arr[i])
+            b_low = float(low_arr[i])
+            b_close = float(close_arr[i])
+            trade_dt = trade_dates_list[i]
+            atr_raw_i = float(atr_arr[i])
+            exec_atr_i = atr_raw_i if np.isfinite(atr_raw_i) else None
             d_floor_i = (
                 float(daily_atr_floor_arr[i])
                 if i < len(daily_atr_floor_arr) and np.isfinite(daily_atr_floor_arr[i])
                 else None
             )
-            daily_closed_as_of: pd.DataFrame | None = None
-            if (
-                cfg.runner_trail_mode == "daily_swing_low"
-                and not daily_closed.empty
-                and len(daily_close_ns) > 0
-                and i < len(exec_close_ns)
-            ):
-                d_end_pos = int(
-                    np.searchsorted(daily_close_ns, int(exec_close_ns[i]), side="right")
-                )
-                if d_end_pos > 0:
-                    daily_closed_as_of = daily_closed.iloc[:d_end_pos]
+            # Only slice daily_closed when an open position can trail (Lot 1 already exited)
+            daily_closed_as_of: pd.DataFrame | None = (
+                _get_daily_closed_as_of(i)
+                if position is not None and position.lot1_exited and has_daily_for_trail
+                else None
+            )
 
             # 1. Manage existing open position (conservative SL-before-Target, gap-through SL)
             if position is not None:
@@ -889,6 +928,15 @@ class BacktestEngine:
                                 divergence_priority=pending.divergence_priority,
                             )
                             # Conservative intra-bar check on entry bar (BT-001)
+                            entry_daily_slice = (
+                                _get_daily_closed_as_of(i)
+                                if has_daily_for_trail
+                                and (
+                                    (position.direction == "LONG" and b_high >= eff_target)
+                                    or (position.direction == "SHORT" and b_low <= eff_target)
+                                )
+                                else None
+                            )
                             closed_same = self._step_open_position(
                                 pos=position,
                                 bar_idx=i,
@@ -911,7 +959,7 @@ class BacktestEngine:
                                 pivot_lookback=runner_pivot_lookback,
                                 immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
                                 runner_trail_mode=cfg.runner_trail_mode,
-                                daily_closed_as_of=daily_closed_as_of,
+                                daily_closed_as_of=entry_daily_slice,
                             )
                             if closed_same is not None:
                                 if closed_same.is_open_mtm:
@@ -952,9 +1000,8 @@ class BacktestEngine:
                 if precomputed_signals is not None and i in precomputed_signals:
                     sig = precomputed_signals[i]
                 elif precomputed_signals is None and pre_eval is not None:
-                    bar_close_ns = int(exec_close_ns[i])
-                    t_end = int(np.searchsorted(trend_close_ns, bar_close_ns, side="right"))
-                    m_end = int(np.searchsorted(mom_close_ns, bar_close_ns, side="right"))
+                    t_i = int(t_idx_arr[i]) if t_idx_arr is not None else -1
+                    m_i = int(m_idx_arr[i]) if m_idx_arr is not None else -1
                     sig, block_key = self._eval_fast_bar(
                         symbol=symbol,
                         segment=segment,
@@ -963,8 +1010,8 @@ class BacktestEngine:
                         directions=directions,
                         bar_idx=i,
                         bar_close_t=bar_close_t,
-                        t_idx=t_end - 1,
-                        m_idx=m_end - 1,
+                        t_idx=t_i,
+                        m_idx=m_i,
                         tick_size=tick_size,
                         cache=pre_eval,
                         cfg=cfg,
@@ -1622,6 +1669,7 @@ class BacktestEngine:
         atr_period: int = 5,
         cfg: SahilParams | None = None,
         nifty_daily_df: pd.DataFrame | None = None,
+        nifty_regime_arrays: RegimeArrays | None = None,
     ) -> dict[str, Any]:
         params = cfg or SahilParams()
         e_len = len(exec_closed)
@@ -1667,12 +1715,18 @@ class BacktestEngine:
             d_valid = d_idx >= 0
             d_atr_floor[d_valid] = d_atr_vals[d_idx[d_valid]]
 
-        m_bull, m_bear, m_avail = _causal_align_bool_ema(monthly_closed, monthly_close_ns)
-        w_bull, w_bear, w_avail = _causal_align_bool_ema(weekly_closed, weekly_close_ns)
-        d_bull, d_bear, d_avail = _causal_align_bool_ema(daily_closed, daily_close_ns)
-        # Precompute Trend arrays once
+        need_ema3 = strategy_key == "ema_score_leader"
+        if need_ema3:
+            m_bull, m_bear, m_avail = _causal_align_bool_ema(monthly_closed, monthly_close_ns)
+            w_bull, w_bear, w_avail = _causal_align_bool_ema(weekly_closed, weekly_close_ns)
+            d_bull, d_bear, d_avail = _causal_align_bool_ema(daily_closed, daily_close_ns)
+        else:
+            empty_b = np.zeros(e_len, dtype=bool)
+            m_bull = m_bear = w_bull = w_bear = d_bull = d_bear = empty_b
+            m_avail = w_avail = d_avail = False
+        # Precompute Trend arrays once (skip unused EMAs)
         t_len = len(trend_closed)
-        if t_len >= 28:
+        if t_len >= 28 and strategy_key in ("sahil_5param", "master_mtf_custom"):
             t_adx_df = adx_dmi(trend_closed, 14)
             t_adx = t_adx_df["adx"].to_numpy(dtype=float)
             t_pdi = t_adx_df["plus_di"].to_numpy(dtype=float)
@@ -1681,48 +1735,54 @@ class BacktestEngine:
             t_adx = np.full(t_len, np.nan)
             t_pdi = np.full(t_len, np.nan)
             t_mdi = np.full(t_len, np.nan)
-        t_e20 = (
-            ema(trend_closed["close"], 20).to_numpy(dtype=float)
-            if t_len >= 20
-            else np.full(t_len, np.nan)
-        )
-        t_e50 = (
-            ema(trend_closed["close"], 50).to_numpy(dtype=float)
-            if t_len >= 50
-            else np.full(t_len, np.nan)
-        )
-        t_close = (
-            trend_closed["close"].to_numpy(dtype=float) if t_len > 0 else np.empty(0, dtype=float)
-        )
+        t_e20 = np.empty(0, dtype=float)
+        t_e50 = np.empty(0, dtype=float)
+        t_close = np.empty(0, dtype=float)
 
-        # Precompute Momentum arrays once
+        # Precompute Momentum arrays once (only active oscillators)
         m_len = len(mom_closed)
-        if m_len >= 10:
+        osc_cfg = params.momentum_oscillator.upper()
+        need_mom_block = strategy_key in ("sahil_5param", "master_mtf_custom")
+        need_stoch = need_mom_block and (
+            style == StyleProfile.SCALPING or osc_cfg in ("STOCH5", "STOCH_RSI")
+        )
+        need_srsi = need_mom_block and (
+            style == StyleProfile.SCALPING or osc_cfg == "STOCH_RSI"
+        )
+        if m_len >= 10 and need_mom_block:
             m_rsi5 = rsi(mom_closed["close"], params.rsi_period).to_numpy(dtype=float)
-            m_stoch5 = stochastic_k(mom_closed, 5).to_numpy(dtype=float)
-            m_srsi = stoch_rsi(mom_closed["close"], params.rsi_period, 5).to_numpy(dtype=float)
-            m_cci20 = (
-                cci(mom_closed, 20).to_numpy(dtype=float) if m_len >= 20 else np.full(m_len, np.nan)
+            m_stoch5 = (
+                stochastic_k(mom_closed, 5).to_numpy(dtype=float)
+                if need_stoch
+                else np.full(m_len, np.nan)
+            )
+            m_srsi = (
+                stoch_rsi(mom_closed["close"], params.rsi_period, 5).to_numpy(dtype=float)
+                if need_srsi
+                else np.full(m_len, np.nan)
             )
         else:
             m_rsi5 = np.full(m_len, np.nan)
             m_stoch5 = np.full(m_len, np.nan)
             m_srsi = np.full(m_len, np.nan)
-            m_cci20 = np.full(m_len, np.nan)
+        m_cci20 = np.empty(0, dtype=float)
 
-        # Precompute Exec arrays once
+        # Precompute Exec arrays once (skip dead indicators per strategy_key)
         e_len = len(exec_closed)
-        e_bb = modified_bollinger(exec_closed["close"], 20, 1.0) if e_len >= 20 else None
-        e_bb_up = (
-            e_bb["upper"].to_numpy(dtype=float) if e_bb is not None else np.full(e_len, np.nan)
+        if strategy_key == "mod_bb_pullback" and e_len >= 20:
+            e_bb = modified_bollinger(exec_closed["close"], 20, 1.0)
+            e_bb_up = e_bb["upper"].to_numpy(dtype=float)
+            e_bb_mid = e_bb["mid"].to_numpy(dtype=float)
+            e_bb_low = e_bb["lower"].to_numpy(dtype=float)
+        else:
+            e_bb_up = e_bb_mid = e_bb_low = np.full(e_len, np.nan)
+        need_exec_adx = strategy_key in (
+            "adx_3atr_swing",
+            "mod_bb_pullback",
+            "range_retest",
+            "ema_score_leader",
         )
-        e_bb_mid = (
-            e_bb["mid"].to_numpy(dtype=float) if e_bb is not None else np.full(e_len, np.nan)
-        )
-        e_bb_low = (
-            e_bb["lower"].to_numpy(dtype=float) if e_bb is not None else np.full(e_len, np.nan)
-        )
-        e_adx_df = adx_dmi(exec_closed, 14) if e_len >= 28 else None
+        e_adx_df = adx_dmi(exec_closed, 14) if need_exec_adx and e_len >= 28 else None
         e_adx = (
             e_adx_df["adx"].to_numpy(dtype=float)
             if e_adx_df is not None
@@ -1738,21 +1798,21 @@ class BacktestEngine:
             if e_adx_df is not None
             else np.full(e_len, np.nan)
         )
-        e_e20 = (
-            ema(exec_closed["close"], 20).to_numpy(dtype=float)
-            if e_len >= 20
-            else np.full(e_len, np.nan)
-        )
-        e_e50 = (
-            ema(exec_closed["close"], 50).to_numpy(dtype=float)
-            if e_len >= 50
-            else np.full(e_len, np.nan)
-        )
+        e_e20 = np.empty(0, dtype=float)
+        e_e50 = np.empty(0, dtype=float)
 
         e_high_arr = exec_closed["high"].to_numpy(dtype=float)
         e_low_arr = exec_closed["low"].to_numpy(dtype=float)
-        e_full_hi = np.maximum.accumulate(e_high_arr) if e_len > 0 else np.empty(0, dtype=float)
-        e_full_lo = np.minimum.accumulate(e_low_arr) if e_len > 0 else np.empty(0, dtype=float)
+        e_full_hi = (
+            np.maximum.accumulate(e_high_arr)
+            if strategy_key == "mod_bb_pullback" and e_len > 0
+            else np.empty(0, dtype=float)
+        )
+        e_full_lo = (
+            np.minimum.accumulate(e_low_arr)
+            if strategy_key == "mod_bb_pullback" and e_len > 0
+            else np.empty(0, dtype=float)
+        )
         is_custom_cache = strategy_key == "master_mtf_custom"
         is_daily_exec = style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
         need_div = is_custom_cache or params.block_opposing_divergence
@@ -1780,10 +1840,16 @@ class BacktestEngine:
             # Daily-exec style without separate daily_df: map 1:1 from exec_closed
             d_close_idx_arr = np.arange(e_len, dtype=np.int64)
             d_div_raw = [str(t) for t in divergence_tags_by_bar(exec_closed, rsi_period=14)]
-        nifty_regime_arrays: RegimeArrays | None = (
-            precompute_regime_arrays(nifty_daily_df)
-            if resolve_regime_gate_mode(params) != "off"
-            else None
+        eff_regime_mode = resolve_regime_gate_mode(params)
+        eff_nifty_arrays: RegimeArrays | None
+        if nifty_regime_arrays is not None:
+            eff_nifty_arrays = nifty_regime_arrays
+        elif eff_regime_mode != "off":
+            eff_nifty_arrays = precompute_regime_arrays(nifty_daily_df)
+        else:
+            eff_nifty_arrays = None
+        regime_long_ok, regime_short_ok = evaluate_regime_arrays_vectorized(
+            exec_ns, eff_nifty_arrays, mode=eff_regime_mode
         )
         e_open_times = (
             exec_closed["bar_open_time"].tolist()
@@ -1840,7 +1906,9 @@ class BacktestEngine:
                 else None
             ),
             "exec_close_ns": exec_ns,
-            "nifty_regime_arrays": nifty_regime_arrays,
+            "nifty_regime_arrays": eff_nifty_arrays,
+            "regime_long_ok": regime_long_ok,
+            "regime_short_ok": regime_short_ok,
             "e_open_times": e_open_times,
         }
 
@@ -2080,20 +2148,14 @@ class BacktestEngine:
             return None, "scope_guard"
         if style == StyleProfile.DAY_TRADING:
             return None, "scope_guard"
-        regime_arrays: RegimeArrays | None = cache.get("nifty_regime_arrays")
-        exec_ns_arr = cache.get("exec_close_ns")
-        exec_ts_ns = (
-            int(exec_ns_arr[bar_idx])
-            if exec_ns_arr is not None and bar_idx < len(exec_ns_arr)
-            else int(bar_close_t.as_unit("ns").value)
-        )
         eff_directions = directions
-        eff_regime_mode = resolve_regime_gate_mode(params)
-        if eff_regime_mode != "off":
+        if resolve_regime_gate_mode(params) != "off":
+            r_long = cache["regime_long_ok"]
+            r_short = cache["regime_short_ok"]
             eff_directions = tuple(
                 d
                 for d in directions
-                if evaluate_regime_at(exec_ts_ns, regime_arrays, d, mode=eff_regime_mode)[0]
+                if bool(r_long[bar_idx] if d == "LONG" else r_short[bar_idx])
             )
             if not eff_directions:
                 return None, "regime_gate_blocked"
@@ -2109,41 +2171,20 @@ class BacktestEngine:
             return None, "trend_di_or_exhaustion"
 
         rsi_v = float(cache["m_rsi5"][m_idx])
-        stoch_v = float(cache["m_stoch5"][m_idx])
-        srsi_v = float(cache["m_srsi"][m_idx])
         # P0: Entry trigger, initial SL & Lot-1 target use strictly exec TF ATR(5);
         # Daily ATR(5) floor is isolated exclusively to Lot-2 runner trailing in runner_trail.py.
         atr_v = float(cache["e_atr"][bar_idx])
         if not np.isfinite(rsi_v) or not np.isfinite(atr_v) or atr_v <= 0:
             return None, "momentum_no_pullback"
 
+        stoch_v = float(cache["m_stoch5"][m_idx])
+        srsi_v = float(cache["m_srsi"][m_idx])
         osc = params.momentum_oscillator.upper()
         lb = max(1, int(params.reclaim_lookback))
         rsi_win = cache["m_rsi5"][max(0, m_idx - lb) : m_idx + 1]
         rsi_win_finite = rsi_win[np.isfinite(rsi_win)]
         short_rec_hi = 100.0 - params.reclaim_min_rsi
         short_rec_lo = 100.0 - params.reclaim_max_rsi
-        div_tags = cache.get("e_div_tags") or []
-        hourly_div_i = str(div_tags[bar_idx]) if bar_idx < len(div_tags) else "NONE"
-        d_close_idx_arr = cache.get("d_close_idx")
-        d_idx_i = (
-            int(d_close_idx_arr[bar_idx])
-            if d_close_idx_arr is not None and bar_idx < len(d_close_idx_arr)
-            else -1
-        )
-        d_div_raw = cache.get("d_div_raw") or []
-        daily_div_i = (
-            str(d_div_raw[d_idx_i])
-            if 0 <= d_idx_i < len(d_div_raw)
-            else "NONE"
-        )
-        daily_closed_ref = cache.get("daily_closed_ref")
-        daily_slice: pd.DataFrame | None = (
-            daily_closed_ref.iloc[: d_idx_i + 1]
-            if daily_closed_ref is not None and d_idx_i >= 0
-            else None
-        )
-        div_tag_i = hourly_div_i if hourly_div_i != "NONE" else daily_div_i
 
         first_block: str | None = None
         for d in eff_directions:
@@ -2162,6 +2203,12 @@ class BacktestEngine:
                     direct_mom = stoch_v < 20.0
                 else:
                     direct_mom = rsi_v <= params.rsi_oversold
+                reclaim_rsi_ok = (
+                    params.reclaim_enabled
+                    and len(rsi_win_finite) > 0
+                    and float(np.min(rsi_win_finite)) <= params.reclaim_min_rsi
+                    and rsi_v <= params.reclaim_max_rsi
+                )
             else:
                 trend_ok = mdi_v > params.di_dom_min and pdi_v < params.di_opp_max
                 if not trend_ok:
@@ -2176,6 +2223,34 @@ class BacktestEngine:
                     direct_mom = stoch_v > 80.0
                 else:
                     direct_mom = rsi_v >= params.rsi_overbought
+                reclaim_rsi_ok = (
+                    params.reclaim_enabled
+                    and len(rsi_win_finite) > 0
+                    and float(np.max(rsi_win_finite)) >= short_rec_hi
+                    and rsi_v >= short_rec_lo
+                )
+
+            # V2.2c: Short-circuit ~85% of bars before expensive iloc + price-action scan
+            if not direct_mom and not reclaim_rsi_ok:
+                first_block = first_block or "momentum_no_pullback"
+                continue
+
+            div_tags = cache.get("e_div_tags") or []
+            hourly_div_i = str(div_tags[bar_idx]) if bar_idx < len(div_tags) else "NONE"
+            d_close_idx_arr = cache.get("d_close_idx")
+            d_idx_i = (
+                int(d_close_idx_arr[bar_idx])
+                if d_close_idx_arr is not None and bar_idx < len(d_close_idx_arr)
+                else -1
+            )
+            d_div_raw = cache.get("d_div_raw") or []
+            daily_div_i = (
+                str(d_div_raw[d_idx_i])
+                if 0 <= d_idx_i < len(d_div_raw)
+                else "NONE"
+            )
+            daily_closed_ref = cache.get("daily_closed_ref")
+            div_tag_i = hourly_div_i if hourly_div_i != "NONE" else daily_div_i
 
             exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
             pa = evaluate_price_action(
@@ -2204,22 +2279,7 @@ class BacktestEngine:
 
             if direct_mom:
                 r2_tag = "R2_DIRECT_OVERSOLD" if d == "LONG" else "R2_DIRECT_OVERBOUGHT"
-            elif (
-                params.reclaim_enabled
-                and is_rev
-                and len(rsi_win_finite) > 0
-                and (
-                    (
-                        float(np.min(rsi_win_finite)) <= params.reclaim_min_rsi
-                        and rsi_v <= params.reclaim_max_rsi
-                    )
-                    if d == "LONG"
-                    else (
-                        float(np.max(rsi_win_finite)) >= short_rec_hi
-                        and rsi_v >= short_rec_lo
-                    )
-                )
-            ):
+            elif reclaim_rsi_ok and is_rev:
                 r2_tag = "R2_OVERSOLD_RECLAIM" if d == "LONG" else "R2_OVERBOUGHT_RECLAIM"
             else:
                 first_block = first_block or "momentum_no_pullback"
@@ -2260,6 +2320,11 @@ class BacktestEngine:
                 continue
 
             if is_custom:
+                daily_slice: pd.DataFrame | None = (
+                    daily_closed_ref.iloc[: d_idx_i + 1]
+                    if daily_closed_ref is not None and d_idx_i >= 0
+                    else None
+                )
                 c_entry, c_sl, c_tgt, c_err = compute_custom_trade_levels(
                     exec_closed=exec_win,
                     atr_val=atr_v,

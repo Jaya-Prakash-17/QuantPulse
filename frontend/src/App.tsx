@@ -6,6 +6,7 @@ import { ChartInspector } from "./components/ChartInspector";
 import { CommandPalette } from "./components/CommandPalette";
 import { FxCatalogDrawer } from "./components/FxCatalogDrawer";
 import { OperationalBanners } from "./components/OperationalBanners";
+import { QuickRiskCalculatorModal } from "./components/QuickRiskCalculatorModal";
 import { ScreenerDashboard } from "./components/ScreenerDashboard";
 import { useQuantPulseWs } from "./hooks/useQuantPulseWs";
 import { useQuantStore } from "./store/useQuantStore";
@@ -72,6 +73,10 @@ export function App({ apiClient }: AppProps) {
     setCommandPaletteOpen,
     fxDrawerOpen,
     setFxDrawerOpen,
+    quickCalcOpen,
+    quickCalcDraft,
+    openQuickCalc,
+    closeQuickCalc,
   } = useQuantStore();
 
   const [optionsRegimeAlert, setOptionsRegimeAlert] =
@@ -87,10 +92,39 @@ export function App({ apiClient }: AppProps) {
         e.preventDefault();
         setCommandPaletteOpen(!commandPaletteOpen);
       }
+      if (e.altKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        if (quickCalcOpen) {
+          closeQuickCalc();
+        } else {
+          openQuickCalc(
+            inspectedSignal
+              ? {
+                  symbol: inspectedSignal.symbol,
+                  segment: inspectedSignal.segment,
+                  direction: inspectedSignal.direction,
+                  entryPrice: inspectedSignal.entry_price,
+                  stopLoss: inspectedSignal.stop_loss,
+                  lotSize: inspectedSignal.lot_size ?? null,
+                  entryTimeIst: inspectedSignal.trigger_time_ist ?? null,
+                }
+              : { symbol: inspectedSymbol, segment },
+          );
+        }
+      }
     };
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [commandPaletteOpen, setCommandPaletteOpen]);
+  }, [
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    quickCalcOpen,
+    openQuickCalc,
+    closeQuickCalc,
+    inspectedSignal,
+    inspectedSymbol,
+    segment,
+  ]);
 
   const bootstrapSession = useCallback(async () => {
     setSessionError(null);
@@ -177,6 +211,21 @@ export function App({ apiClient }: AppProps) {
       onSelectExchange={setExchange}
       onSelectSegment={setSegment}
       onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+      onOpenQuickCalc={() =>
+        openQuickCalc(
+          inspectedSignal
+            ? {
+                symbol: inspectedSignal.symbol,
+                segment: inspectedSignal.segment,
+                direction: inspectedSignal.direction,
+                entryPrice: inspectedSignal.entry_price,
+                stopLoss: inspectedSignal.stop_loss,
+                lotSize: inspectedSignal.lot_size ?? null,
+                entryTimeIst: inspectedSignal.trigger_time_ist ?? null,
+              }
+            : { symbol: inspectedSymbol, segment },
+        )
+      }
       banners={
         <OperationalBanners
           wsConnected={wsState.wsConnected}
@@ -278,6 +327,14 @@ export function App({ apiClient }: AppProps) {
           setInspectedSymbol(sym, null);
           setActiveScreen("backtest");
         }}
+      />
+
+      <QuickRiskCalculatorModal
+        open={quickCalcOpen}
+        api={api}
+        styleProfile={styleProfile}
+        draft={quickCalcDraft}
+        onClose={closeQuickCalc}
       />
     </AppShell>
   );
