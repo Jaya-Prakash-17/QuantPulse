@@ -215,7 +215,8 @@ def read_candles(
         cached = _PARQUET_CACHE.get(cache_key)
         if cached is not None:
             _PARQUET_CACHE.move_to_end(cache_key)
-            return cached[0]
+            # AUDIT20-02: Shallow copy isolates column/index mutations from the LRU cache.
+            return cached[0].copy(deep=False)
 
     table = pq.read_table(path, schema=CANDLE_SCHEMA)
     df = clamp_intraday_session_close(table.to_pandas(), interval)
@@ -234,6 +235,7 @@ def read_candles(
                 _PARQUET_CACHE_BYTES -= evicted_bytes
             _PARQUET_CACHE[cache_key] = (df, est_bytes)
             _PARQUET_CACHE_BYTES += est_bytes
+        return df.copy(deep=False)
     return df
 
 

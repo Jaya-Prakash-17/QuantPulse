@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.52] - 2026-12-26
+### Fixed & Added
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2c.1** (off `f66e7ca`) — `AUDIT20-01` (decoupled `fetchFnoLotSize` effect in `QuickRiskCalculatorModal`), `AUDIT20-02` (`copy(deep=False)` LRU cache isolation in `parquet_store.py`), `AUDIT20-03` (`daily_atr5_floor` reuse in `runner_trail.py`), and `backend/tests/test_lookahead_invariance.py` (prefix truncation + `5.0×` future-mutation invariance across `sahil_5param` and `master_mtf_custom`, `304/304` pytest, `20/20` Vitest, `mypy` `74` files clean, `ruff` clean, `vite build` `481ms`, `live_db_count_after_suite: 2`).
+
 ## [2.0.51] - 2026-12-26
 ### Added & Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2c** (off `32029b6`) — vectorized regime/alignment/RSI/pivot detection, short-circuited `_eval_fast_bar`, bounded `64`-frame/`120 MB` `float64` LRU Parquet cache, persistent 3-worker `ProcessPoolExecutor`, async `/batch/{start,status,cancel}` progress & cancel UI, 1-click saved presets, paginated/filterable All Trades Combined view, and 0 ms `Alt+C` Quick Risk Calculator (`223`-symbol batch `33.01s` cold / `28.16s` warm, `1.04–1.06 GB` tree RSS, `mismatches=0`, `max_diff=0.000000`, `300/300` pytest, `19/19` Vitest, `mypy` `74` files clean, `ruff` clean, `vite build` `556ms`, `live_db_count_after_suite: 2`).

@@ -67,13 +67,11 @@ export function QuickRiskCalculatorModal({
   const parsedLot = Math.max(1, Number.parseInt(lotSizeStr, 10) || 1);
   const parsedCapital = Math.max(0, Number.parseFloat(capitalStr) || 0);
 
-  // Debounced backend verification for official NSE lot size & SPAN+ELM margin
+  // AUDIT20-01: Fetch official NSE lot size strictly when symbol/segment/open changes
   useEffect(() => {
     if (!open) return;
     const cleanSym = symbol.trim().toUpperCase();
-    if (!cleanSym || !Number.isFinite(parsedEntry) || !Number.isFinite(parsedSl) || parsedEntry === parsedSl) {
-      return;
-    }
+    if (!cleanSym) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       api
@@ -86,6 +84,22 @@ export function QuickRiskCalculatorModal({
         .catch(() => {
           // Keep local value
         });
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, api, symbol, segment]);
+
+  // Debounced backend verification for SPAN+ELM margin & 13-tier sizing
+  useEffect(() => {
+    if (!open) return;
+    const cleanSym = symbol.trim().toUpperCase();
+    if (!cleanSym || !Number.isFinite(parsedEntry) || !Number.isFinite(parsedSl) || parsedEntry === parsedSl) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
       api
         .previewPositionSize({
           strategy_key: "master_mtf_custom",

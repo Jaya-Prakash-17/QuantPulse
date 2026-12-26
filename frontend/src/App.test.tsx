@@ -1581,4 +1581,48 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     expect(screen.getByText("Showing 25 of 25 trade(s)")).toBeTruthy();
     expect(cancelCalls.length).toBe(0);
   });
+
+  it("AUDIT20-01: manually editing Lot Size in QuickRiskCalculatorModal does not re-fetch or overwrite lot size", async () => {
+    let lotFetchCount = 0;
+    const { fetchMock } = createMockFetch();
+    const auditFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/v1/screener/lot-sizes/")) {
+        lotFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            symbol: "RELIANCE",
+            segment: "FNO",
+            lot_size: 500,
+            effective_month: "DEC-26",
+            source: "NSE_OFFICIAL",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+    const api = new QuantPulseApiClient("", auditFetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    fireEvent.click(await screen.findByTestId("quick-calc-btn"));
+    await waitFor(() => expect(screen.getByTestId("quick-risk-calc-modal")).toBeTruthy());
+
+    // Ensure F&O segment is selected so Lot Size input is active
+    fireEvent.change(screen.getByTestId("calc-segment"), { target: { value: "FNO" } });
+
+    // Wait for initial debounced lot-size fetch (300ms)
+    await waitFor(() => expect(lotFetchCount).toBe(1), { timeout: 1500 });
+    await waitFor(() =>
+      expect((screen.getByTestId("calc-lot") as HTMLInputElement).value).toBe("500"),
+    );
+
+    // Manually edit Lot Size and wait beyond the 300ms debounce window
+    const lotInput = screen.getByTestId("calc-lot") as HTMLInputElement;
+    fireEvent.change(lotInput, { target: { value: "750" } });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    expect(lotFetchCount).toBe(1);
+    expect(lotInput.value).toBe("750");
+  });
 });

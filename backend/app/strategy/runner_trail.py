@@ -130,18 +130,18 @@ def compute_runner_trail_stop(
     )
     if use_daily_swing and daily_closed is not None:
         d_tail = daily_closed.tail(5)
+        # AUDIT20-03: Reuse precomputed causal daily_atr5_floor before recomputing ATR(5).
         d_atr_val: float | None = None
-        if len(daily_closed) >= 5:
-            d_s = atr(daily_closed, period=5)
-            if not d_s.empty and math.isfinite(float(d_s.iloc[-1])) and float(d_s.iloc[-1]) > 0.0:
-                d_atr_val = float(d_s.iloc[-1])
         if (
-            d_atr_val is None
-            and daily_atr5_floor is not None
+            daily_atr5_floor is not None
             and math.isfinite(daily_atr5_floor)
             and daily_atr5_floor > 0.0
         ):
             d_atr_val = float(daily_atr5_floor)
+        elif len(daily_closed) >= 5:
+            d_s = atr(daily_closed, period=5)
+            if not d_s.empty and math.isfinite(float(d_s.iloc[-1])) and float(d_s.iloc[-1]) > 0.0:
+                d_atr_val = float(d_s.iloc[-1])
         buf = 0.25 * d_atr_val if d_atr_val is not None else 0.0
         if direction == "LONG":
             swing_px = round_to_tick(float(d_tail["low"].min()) - buf, tick_size)

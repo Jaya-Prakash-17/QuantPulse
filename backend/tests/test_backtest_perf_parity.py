@@ -126,6 +126,13 @@ def test_parquet_lru_cache_mtime_invalidation_and_eviction(
 
     df_a = read_candles("NSE", "FNO", "1D", "AAA")
     assert float(df_a["open"].iloc[0]) == 100.0
+    # AUDIT20-02: Mutating a returned DataFrame's columns/index must not pollute the LRU cache.
+    df_a["injected_col"] = 999.0
+    df_a["open"] = -1.0
+    df_a_hit = read_candles("NSE", "FNO", "1D", "AAA")
+    assert "injected_col" not in df_a_hit.columns
+    assert float(df_a_hit["open"].iloc[0]) == 100.0
+
     read_candles("NSE", "FNO", "1D", "BBB")
     read_candles("NSE", "FNO", "1D", "CCC")
     assert len(parquet_store._PARQUET_CACHE) == 2
