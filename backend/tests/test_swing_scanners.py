@@ -66,13 +66,15 @@ class TestSwingScannerPureHelpers:
         expected = {
             "sahil_5param",
             "master_mtf_custom",
+            "gfs_standard",
+            "gfs_advance",
             "adx_3atr_swing",
             "mod_bb_pullback",
             "range_retest",
             "ema_score_leader",
         }
         assert expected == VALID_SCANNER_KEYS
-        assert len(SCANNER_CATALOG) == 6
+        assert len(SCANNER_CATALOG) == 8
         assert all(m.eod_compatible for m in SCANNER_CATALOG)
 
     def test_classify_adx_regime_bands(self) -> None:

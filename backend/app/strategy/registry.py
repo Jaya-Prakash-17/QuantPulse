@@ -216,6 +216,94 @@ _STRATEGY_RULE_BOOK: dict[str, dict[str, Any]] = {
         "required_indicators": ["ema_20", "ema_50", "adx_dmi", "obv", "atr_14"],
         "default_params": {"ema_fast": 20, "ema_slow": 50, "adx_min": 25.0},
     },
+    "gfs_standard": {
+        "entry_rules": [
+            "Grandfather (1M): Closed Monthly Wilder RSI(14) > 60 (Long) / < 40 (Short).",
+            "Father (1W): Closed Weekly Wilder RSI(14) > 60 (Long) / < 40 (Short).",
+            (
+                "Son (1D): RSI(14) pullback into 40-support zone (3-bar min <= 45 with rising "
+                "RSI <= 55, OR direct <= 42 with Tier 1-2 bullish candle / close > prev high); "
+                "exact mirror at 60-zone for Short."
+            ),
+            (
+                "Entry Trigger: Next-bar HIGH_BREAK_STOP (Signal High + 1 tick Long / "
+                "Low - 1 tick Short, 3-bar Daily TTL) with OBV + NIFTY regime + 1D div gates."
+            ),
+        ],
+        "stop_loss_rules": [
+            (
+                "5-bar closed Daily Swing Low - 0.25x Daily ATR(5) (Long) / Swing High "
+                "+ 0.25x Daily ATR(5) (Short), bounded by [min_sl_pct=3.0%, max_sl_pct=8.0%]."
+            ),
+        ],
+        "target_rules": [
+            "Lot 1 (50%): Book at 2.0R; immediately arm Breakeven-Trailed Stop.",
+            "Lot 2 (50%): Trail via causal 5-bar Daily Swing Low/High (switchable to ATR pivot).",
+        ],
+        "required_indicators": [
+            "rsi_14_1m",
+            "rsi_14_1w",
+            "rsi_14_1d",
+            "ema_20",
+            "atr_5",
+            "obv",
+            "price_action",
+        ],
+        "default_params": {
+            "regime_gate_mode": "ema_50_200",
+            "sl_mode": "daily_swing_low",
+            "swing_lookback": 5,
+            "min_sl_pct": 3.0,
+            "max_sl_pct": 8.0,
+            "lot1_rr": 2.0,
+            "runner_trail_mode": "daily_swing_low",
+            "block_opposing_divergence": True,
+        },
+    },
+    "gfs_advance": {
+        "entry_rules": [
+            "Grandfather (1M): Closed Monthly Wilder RSI(14) > 60 (Long) / < 40 (Short).",
+            "Father (1W): Closed Weekly Wilder RSI(14) > 60 (Long) / < 40 (Short).",
+            (
+                "Son (1D): Daily RSI(14) crosses above 60 (prev <= 60 < curr <= 75) with "
+                "bullish close > open and Close > EMA(20); mirrored cross below 40 (>= 25) "
+                "with Close < EMA(20) for Short."
+            ),
+            (
+                "Entry Trigger: Next-bar HIGH_BREAK_STOP (Signal High + 1 tick Long / "
+                "Low - 1 tick Short, 3-bar Daily TTL) with OBV + NIFTY regime + 1D div gates."
+            ),
+        ],
+        "stop_loss_rules": [
+            (
+                "5-bar closed Daily Swing Low - 0.25x Daily ATR(5) (Long) / Swing High "
+                "+ 0.25x Daily ATR(5) (Short), bounded by [min_sl_pct=3.0%, max_sl_pct=8.0%]."
+            ),
+        ],
+        "target_rules": [
+            "Lot 1 (50%): Book at 2.0R; immediately arm Breakeven-Trailed Stop.",
+            "Lot 2 (50%): Trail via causal 5-bar Daily Swing Low/High (switchable to ATR pivot).",
+        ],
+        "required_indicators": [
+            "rsi_14_1m",
+            "rsi_14_1w",
+            "rsi_14_1d",
+            "ema_20",
+            "atr_5",
+            "obv",
+            "price_action",
+        ],
+        "default_params": {
+            "regime_gate_mode": "ema_50_200",
+            "sl_mode": "daily_swing_low",
+            "swing_lookback": 5,
+            "min_sl_pct": 3.0,
+            "max_sl_pct": 8.0,
+            "lot1_rr": 2.0,
+            "runner_trail_mode": "daily_swing_low",
+            "block_opposing_divergence": True,
+        },
+    },
 }
 
 

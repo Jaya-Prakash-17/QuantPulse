@@ -24,6 +24,7 @@ import pandas as pd
 import pytest
 
 from backend.app.backtest.engine import BacktestEngine, SimulatedBacktestTrade
+from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS
 from backend.app.strategy.regime_gate import precompute_regime_arrays
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
@@ -364,4 +365,180 @@ def test_future_price_mutation_5x_zero_lookahead_invariance(
     mut_nifty = _mutate_future(nifty_1d, t_cut, factor=5.0)
     mut_trades = _run_swing(strategy_key, params, mut_1h, mut_1d, mut_nifty)
 
+    _assert_trades_match_bit_for_bit(full_trades, mut_trades, t_cut)
+
+
+def _resample_htf(daily_df: pd.DataFrame, rule: str) -> pd.DataFrame:
+    work = daily_df.copy()
+    work["idx"] = pd.to_datetime(work["bar_open_time"], utc=True)
+    work = work.set_index("idx")
+    agg = work.resample(rule).agg(
+        bar_open_time=("bar_open_time", "first"),
+        bar_close_time=("bar_close_time", "last"),
+        open=("open", "first"),
+        high=("high", "max"),
+        low=("low", "min"),
+        close=("close", "last"),
+        volume=("volume", "sum"),
+    )
+    agg = agg.dropna(subset=["open", "close"]).reset_index(drop=True)
+    agg["oi"] = 0.0
+    agg["is_closed"] = True
+    agg["source"] = "SYNTHETIC"
+    return agg
+
+
+def _generate_gfs_daily_dataset() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Generate ~780 trading days (~36 months) of 1D + 1W + 1M + NIFTY 1D bars.
+
+    Maintains strong structural uptrend (1M/1W RSI(14) > 60) with recurring
+    7-day RSI-40 pullbacks and strong RSI-60 momentum breakout thrusts so both
+    ``gfs_standard`` and ``gfs_advance`` emit and close >=3 trades.
+    """
+    start_day = date(2022, 1, 3)
+    trading_days: list[date] = []
+    cur = start_day
+    while len(trading_days) < 780:
+        if cur.weekday() < 5:
+            trading_days.append(cur)
+        cur += timedelta(days=1)
+
+    nifty_rows: list[dict[str, Any]] = []
+    d_rows: list[dict[str, Any]] = []
+    nifty_px = 15_000.0
+    px = 200.0
+    for idx, dt_d in enumerate(trading_days):
+        nifty_op = nifty_px
+        nifty_cl = nifty_op * 1.0012
+        nifty_rows.append(
+            {
+                "bar_open_time": datetime(dt_d.year, dt_d.month, dt_d.day, 3, 45, tzinfo=UTC),
+                "bar_close_time": datetime(dt_d.year, dt_d.month, dt_d.day, 10, 0, tzinfo=UTC),
+                "open": round(nifty_op, 2),
+                "high": round(max(nifty_op, nifty_cl) * 1.004, 2),
+                "low": round(min(nifty_op, nifty_cl) * 0.996, 2),
+                "close": round(nifty_cl, 2),
+                "volume": 1_000_000.0,
+                "oi": 0.0,
+                "is_closed": True,
+                "source": "SYNTHETIC",
+            }
+        )
+        nifty_px = nifty_cl
+
+        phase = idx % 38
+        if idx < 380:
+            # Strong bull warmup so 1M & 1W Wilder RSI(14) climb cleanly > 65
+            pct = 0.0085 if idx % 3 != 0 else -0.0020
+            vol = 40_000.0 if pct > 0 else 20_000.0
+        elif phase < 8:
+            # Crisp pullback phase driving Daily RSI(14) cleanly down near 38..44
+            pct = -0.0075 if phase < 6 else -0.0045
+            vol = 12_000.0
+        elif phase < 30:
+            # Strong thrust bouncing off 40-zone and crossing cleanly above 60
+            pct = 0.0155 if phase < 18 else 0.0120
+            vol = 180_000.0
+        else:
+            # Controlled swing dip to stop out Lot 2 runner while keeping 1M/1W RSI > 65
+            pct = -0.0095
+            vol = 15_000.0
+
+        op = px
+        cl = op * (1.0 + pct)
+        hi = max(op, cl) * (1.005 if pct > 0 else 1.002)
+        lo = min(op, cl) * (0.995 if pct > 0 else 0.992)
+        d_rows.append(
+            {
+                "bar_open_time": datetime(dt_d.year, dt_d.month, dt_d.day, 3, 45, tzinfo=UTC),
+                "bar_close_time": datetime(dt_d.year, dt_d.month, dt_d.day, 10, 0, tzinfo=UTC),
+                "open": round(op, 2),
+                "high": round(hi, 2),
+                "low": round(lo, 2),
+                "close": round(cl, 2),
+                "volume": vol,
+                "oi": 0.0,
+                "is_closed": True,
+                "source": "SYNTHETIC",
+            }
+        )
+        px = cl
+
+    daily_df = pd.DataFrame(d_rows)
+    weekly_df = _resample_htf(daily_df, "W-FRI")
+    monthly_df = _resample_htf(daily_df, "ME")
+    nifty_df = pd.DataFrame(nifty_rows)
+    return daily_df, weekly_df, monthly_df, nifty_df
+
+
+def _run_gfs(
+    strategy_key: str,
+    daily_df: pd.DataFrame,
+    weekly_df: pd.DataFrame,
+    monthly_df: pd.DataFrame,
+    nifty_df: pd.DataFrame,
+) -> list[SimulatedBacktestTrade]:
+    eng = BacktestEngine()
+    rep = eng.run(
+        symbol="SYNTHGFS",
+        segment="CASH",
+        exchange="NSE",
+        strategy_key=strategy_key,
+        style=StyleProfile.POSITIONAL,
+        trend_df=daily_df,
+        momentum_df=daily_df,
+        exec_df=daily_df,
+        initial_capital=1_000_000.0,
+        lot_size=1,
+        directions=("LONG",),
+        run_mc=False,
+        start_date=date(2022, 1, 3),
+        sahil_params=GFS_DEFAULT_PARAMS,
+        daily_df=daily_df,
+        weekly_df=weekly_df,
+        monthly_df=monthly_df,
+        nifty_regime_arrays=precompute_regime_arrays(nifty_df),
+    )
+    return rep.list_of_trades
+
+
+@pytest.mark.parametrize("strategy_key", ["gfs_standard", "gfs_advance"])
+def test_gfs_prefix_truncation_zero_lookahead_invariance(strategy_key: str) -> None:
+    daily_df, weekly_df, monthly_df, nifty_df = _generate_gfs_daily_dataset()
+    full_trades = _run_gfs(strategy_key, daily_df, weekly_df, monthly_df, nifty_df)
+    assert len(full_trades) >= 3, (
+        f"{strategy_key}: synthetic dataset must produce >=3 trades (got {len(full_trades)})"
+    )
+    t_cut = pd.Timestamp(full_trades[1].exit_time_utc)
+    if t_cut.tzinfo is None:
+        t_cut = t_cut.tz_localize("UTC")
+
+    trunc_trades = _run_gfs(
+        strategy_key,
+        _truncate_at(daily_df, t_cut),
+        _truncate_at(weekly_df, t_cut),
+        _truncate_at(monthly_df, t_cut),
+        _truncate_at(nifty_df, t_cut),
+    )
+    _assert_trades_match_bit_for_bit(full_trades, trunc_trades, t_cut)
+
+
+@pytest.mark.parametrize("strategy_key", ["gfs_standard", "gfs_advance"])
+def test_gfs_future_price_mutation_5x_zero_lookahead_invariance(strategy_key: str) -> None:
+    daily_df, weekly_df, monthly_df, nifty_df = _generate_gfs_daily_dataset()
+    full_trades = _run_gfs(strategy_key, daily_df, weekly_df, monthly_df, nifty_df)
+    assert len(full_trades) >= 3, (
+        f"{strategy_key}: synthetic dataset must produce >=3 trades (got {len(full_trades)})"
+    )
+    t_cut = pd.Timestamp(full_trades[1].exit_time_utc)
+    if t_cut.tzinfo is None:
+        t_cut = t_cut.tz_localize("UTC")
+
+    mut_trades = _run_gfs(
+        strategy_key,
+        _mutate_future(daily_df, t_cut, factor=5.0),
+        _mutate_future(weekly_df, t_cut, factor=5.0),
+        _mutate_future(monthly_df, t_cut, factor=5.0),
+        _mutate_future(nifty_df, t_cut, factor=5.0),
+    )
     _assert_trades_match_bit_for_bit(full_trades, mut_trades, t_cut)

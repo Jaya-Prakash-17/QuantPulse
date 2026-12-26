@@ -1551,11 +1551,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     fireEvent.click(screen.getByLabelText("Backtest"));
     await waitFor(() => expect(screen.getByTestId("backtest-presets-bar")).toBeTruthy());
 
-    // Apply Run #5 Winner preset & save custom preset
-    fireEvent.click(screen.getByTestId("preset-btn-builtin-run5-winner"));
+    // Apply Test B Winner preset & save custom preset
+    fireEvent.click(screen.getByTestId("preset-btn-builtin-test-b-winner"));
     expect((screen.getByTestId("backtest-strategy-select") as HTMLSelectElement).value).toBe(
       "master_mtf_custom",
     );
+    expect(screen.getByTestId("preset-btn-builtin-gfs-standard")).toBeTruthy();
+    expect(screen.getByTestId("preset-btn-builtin-gfs-advance")).toBeTruthy();
     fireEvent.click(screen.getByTestId("save-preset-btn"));
     fireEvent.change(screen.getByTestId("preset-name-input"), {
       target: { value: "My Swing Setup" },

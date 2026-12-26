@@ -48,6 +48,13 @@ from backend.app.indicators.technical import (
 from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
+from backend.app.strategy.gfs_strategy import (
+    GFS_DEFAULT_PARAMS,
+    GFS_STRATEGY_KEYS,
+    GfsArrays,
+    evaluate_gfs_bar,
+    precompute_gfs_arrays,
+)
 from backend.app.strategy.price_action import (
     ALL_REVERSAL_PATTERNS,
     evaluate_price_action,
@@ -75,6 +82,7 @@ from backend.app.strategy.sahil_5param import (
     compute_divergence_alignment,
     is_last_15m_ist,
     is_midday_chop_ist,
+    is_morning_session_ist,
     resolve_regime_gate_mode,
 )
 from backend.app.strategy.swing_scanners import VALID_SCANNER_KEYS
@@ -315,13 +323,15 @@ class BacktestEngine:
             cfg = sahil_params
         elif strategy_key == "master_mtf_custom":
             cfg = MASTER_CUSTOM_DEFAULT_PARAMS
+        elif strategy_key in GFS_STRATEGY_KEYS:
+            cfg = GFS_DEFAULT_PARAMS
         else:
             cfg = SahilParams(atr_period=STYLE_MATRIX[style].atr_period)
         if strategy_key not in self._strategies and strategy_key not in VALID_SCANNER_KEYS:
             raise ValueError(f"Unknown strategy_key: {strategy_key!r}")
 
         exec_tf = STYLE_MATRIX[style].exec_tf
-        if eod_fallback_used:
+        if eod_fallback_used or strategy_key in GFS_STRATEGY_KEYS:
             exec_tf = "1D"
         runner_min_base_bars, runner_pivot_lookback = runner_base_params(exec_tf)
         if max_pending_bars is not None:
@@ -370,6 +380,19 @@ class BacktestEngine:
                 f"|min_sl_pct={cfg.min_sl_pct}"
                 f"|regime={eff_rmode}"
                 f"|midday={cfg.skip_midday_chop}"
+                f"|morning={cfg.morning_only_entries}"
+                f"|div_block={cfg.block_opposing_divergence}"
+            )
+            data_hash = hashlib.sha256(f"{data_hash}{cfg_tag}".encode()).hexdigest()
+        elif strategy_key in GFS_STRATEGY_KEYS:
+            eff_rmode = resolve_regime_gate_mode(cfg)
+            cfg_tag = (
+                f"|gfs={strategy_key}"
+                f"|min_sl_pct={cfg.min_sl_pct}"
+                f"|max_sl_pct={cfg.max_sl_pct}"
+                f"|lot1_rr={cfg.lot1_rr}"
+                f"|regime={eff_rmode}"
+                f"|trail={cfg.runner_trail_mode}"
                 f"|div_block={cfg.block_opposing_divergence}"
             )
             data_hash = hashlib.sha256(f"{data_hash}{cfg_tag}".encode()).hexdigest()
@@ -507,6 +530,7 @@ class BacktestEngine:
             "sl_too_tight": 0,
             "last_15m_skipped": 0,
             "midday_chop_skipped": 0,
+            "afternoon_skipped": 0,
             "regime_gate_blocked": 0,
             "opposing_divergence_blocked": 0,
         }
@@ -800,6 +824,12 @@ class BacktestEngine:
                 skip_this_midday_bar = (
                     cfg.skip_midday_chop and is_midday_chop_ist(bar_open_t)
                 )
+                skip_this_afternoon_bar = (
+                    strategy_key == "master_mtf_custom"
+                    and cfg.morning_only_entries
+                    and exec_tf not in ("1D", "1W", "1M")
+                    and not is_morning_session_ist(bar_open_t)
+                )
                 if i >= pending.expires_at_idx:
                     pending_expired_count += 1
                     pending = None
@@ -817,6 +847,13 @@ class BacktestEngine:
                         pending = None
                     else:
                         blocked_counts["midday_chop_skipped"] += 1
+                elif skip_this_afternoon_bar:
+                    # V2.2b: Still invalidate on SL/pattern breach; defer 11:15-15:15 IST fills
+                    if sl_inv_hit:
+                        pending_invalidated_sl_count += 1
+                        pending = None
+                    else:
+                        blocked_counts["afternoon_skipped"] += 1
                 elif gap_open_chase:
                     gap_chase_rejected_count += 1
                     pending = None
@@ -1029,7 +1066,7 @@ class BacktestEngine:
                     signals_fired += 1
                     is_confirm_stop = (
                         sig.confirm_status == "HIGH_BREAK_STOP"
-                        and strategy_key == "master_mtf_custom"
+                        and strategy_key in ("master_mtf_custom", *GFS_STRATEGY_KEYS)
                     )
                     ttl_bars = 3 if is_confirm_stop else max(1, eff_max_pending_bars)
                     pat_inv_lvl = (
@@ -1190,6 +1227,7 @@ class BacktestEngine:
             "opposing_divergence_blocked": blocked_counts["opposing_divergence_blocked"],
             "sl_too_tight": blocked_counts["sl_too_tight"],
             "midday_chop_skipped": blocked_counts["midday_chop_skipped"],
+            "afternoon_skipped": blocked_counts["afternoon_skipped"],
             "blocked_counts": blocked_counts,
             "summary_note": summary_note,
         }
@@ -1814,12 +1852,27 @@ class BacktestEngine:
             else np.empty(0, dtype=float)
         )
         is_custom_cache = strategy_key == "master_mtf_custom"
-        is_daily_exec = style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
-        need_div = is_custom_cache or params.block_opposing_divergence
+        is_gfs_cache = strategy_key in GFS_STRATEGY_KEYS
+        is_daily_exec = (
+            is_gfs_cache or style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+        )
+        need_div = is_custom_cache or is_gfs_cache or params.block_opposing_divergence
         e_div_tags = (
             divergence_tags_by_bar(exec_closed, rsi_period=14)
             if e_len > 0 and need_div and not is_daily_exec
             else []
+        )
+        gfs_arrays: GfsArrays | None = (
+            precompute_gfs_arrays(
+                exec_daily_closed=exec_closed,
+                exec_close_ns=exec_ns,
+                weekly_closed=weekly_closed,
+                weekly_close_ns=weekly_close_ns,
+                monthly_closed=monthly_closed,
+                monthly_close_ns=monthly_close_ns,
+            )
+            if is_gfs_cache and e_len > 0
+            else None
         )
         d_div_raw: list[str] = []
         d_close_idx_arr: NDArray[np.int64] = np.full(e_len, -1, dtype=np.int64)
@@ -1909,6 +1962,7 @@ class BacktestEngine:
             "nifty_regime_arrays": eff_nifty_arrays,
             "regime_long_ok": regime_long_ok,
             "regime_short_ok": regime_short_ok,
+            "gfs_arrays": gfs_arrays,
             "e_open_times": e_open_times,
         }
 
@@ -2141,6 +2195,83 @@ class BacktestEngine:
                         return _make_sig(d, entry, sl, tgt, "EMA_LEADER"), None
                     return None, "obv_divergence"
             return None, "trend_di_or_exhaustion"
+
+        # V2.2b: GFS Standard (RSI 40) & GFS Advance (RSI 60) on 1M -> 1W -> 1D
+        if strategy_key in GFS_STRATEGY_KEYS:
+            gfs_arrays: GfsArrays | None = cache.get("gfs_arrays")
+            if gfs_arrays is None:
+                return None, "missing_htf_data"
+            eff_directions = directions
+            if resolve_regime_gate_mode(params) != "off":
+                r_long = cache["regime_long_ok"]
+                r_short = cache["regime_short_ok"]
+                eff_directions = tuple(
+                    d
+                    for d in directions
+                    if bool(r_long[bar_idx] if d == "LONG" else r_short[bar_idx])
+                )
+                if not eff_directions:
+                    return None, "regime_gate_blocked"
+            atr5_v = float(cache["e_atr"][bar_idx])
+            d_close_idx_arr = cache.get("d_close_idx")
+            d_idx_i = (
+                int(d_close_idx_arr[bar_idx])
+                if d_close_idx_arr is not None and bar_idx < len(d_close_idx_arr)
+                else -1
+            )
+            d_div_raw = cache.get("d_div_raw") or []
+            daily_div_i = str(d_div_raw[d_idx_i]) if 0 <= d_idx_i < len(d_div_raw) else "NONE"
+            gfs_block: str | None = None
+            for d in eff_directions:
+                res = evaluate_gfs_bar(
+                    strategy_key=strategy_key,
+                    direction=d,
+                    bar_idx=bar_idx,
+                    exec_daily_closed=exec_closed,
+                    arrays=gfs_arrays,
+                    atr5_val=atr5_v,
+                    tick_size=tick_size,
+                    params=params,
+                    open_arr=cache["e_open"],
+                    high_arr=cache["e_high"],
+                    low_arr=cache["e_low"],
+                    close_arr=cache["e_close"],
+                )
+                if not res.matched:
+                    gfs_block = gfs_block or res.block_key
+                    continue
+                is_opp_div, div_prio = compute_divergence_alignment(
+                    direction=d,
+                    daily_div=daily_div_i,
+                    hourly_div="NONE",
+                )
+                if params.block_opposing_divergence and is_opp_div:
+                    gfs_block = gfs_block or "opposing_divergence_blocked"
+                    continue
+                if res.entry_price is None or res.stop_loss is None or res.lot1_target is None:
+                    gfs_block = gfs_block or "momentum_no_pullback"
+                    continue
+                return (
+                    _make_sig(
+                        d,
+                        res.entry_price,
+                        res.stop_loss,
+                        res.lot1_target,
+                        res.price_action_tag,
+                        r2_tag=res.r2_trigger_tag,
+                        r5_grade="A" if res.pattern_tier in (1, 2) else "B",
+                        confirm_status=res.confirm_status,
+                        confirm_level=res.confirm_level,
+                        rsi_div_tag=daily_div_i,
+                        rsi_div_daily=daily_div_i,
+                        rsi_div_hourly="NONE",
+                        divergence_priority=div_prio,
+                        pattern_high=res.pattern_high,
+                        pattern_low=res.pattern_low,
+                    ),
+                    None,
+                )
+            return None, gfs_block
 
         # Default: Strict Sahil 5-Param MTF (V2.1 exact) OR MASTER MTF (Custom) (V2.2a)
         is_custom = strategy_key == "master_mtf_custom"

@@ -115,6 +115,7 @@ class SahilParams:
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     skip_last_15m_entries: bool = False
     skip_midday_chop: bool = False
+    morning_only_entries: bool = False
     use_ranked_patterns: bool = False
     regime_gate_enabled: bool = False
     regime_gate_mode: RegimeGateMode = "off"
@@ -142,6 +143,7 @@ MASTER_CUSTOM_DEFAULT_PARAMS = SahilParams(
     runner_trail_mode="atr_pivot",
     skip_last_15m_entries=True,
     skip_midday_chop=False,
+    morning_only_entries=False,
     use_ranked_patterns=True,
     regime_gate_enabled=True,
     regime_gate_mode="ema_20_50_200",
@@ -169,6 +171,18 @@ def is_midday_chop_ist(bar_open_time: object) -> bool:
         ts = ts.tz_localize("UTC")
     ist = ts.tz_convert("Asia/Kolkata")
     return bool(ist.hour in (11, 12, 13) and ist.minute == 15)
+
+
+def is_morning_session_ist(bar_open_time: object) -> bool:
+    """Return True if an intraday bar opens in morning window (09:15 <= IST < 11:15)."""
+    if bar_open_time is None:
+        return False
+    ts = pd.Timestamp(bar_open_time)
+    if ts.tzinfo is None:
+        ts = ts.tz_localize("UTC")
+    ist = ts.tz_convert("Asia/Kolkata")
+    mins = int(ist.hour) * 60 + int(ist.minute)
+    return bool((9 * 60 + 15) <= mins < (11 * 60 + 15))
 
 
 def compute_custom_trade_levels(

@@ -751,6 +751,7 @@ export interface SahilParamsPayload {
   runner_trail_mode?: "atr_pivot" | "daily_swing_low";
   skip_last_15m_entries?: boolean;
   skip_midday_chop?: boolean;
+  morning_only_entries?: boolean;
   use_ranked_patterns?: boolean;
   regime_gate_enabled?: boolean;
   regime_gate_mode?: "off" | "ema_50_200" | "ema_20_50_200";
@@ -816,6 +817,7 @@ export interface BatchBacktestDiagnostics {
   opposing_divergence_blocked?: number;
   sl_too_tight?: number;
   midday_chop_skipped?: number;
+  afternoon_skipped?: number;
 }
 
 export interface BatchBacktestResponse {
@@ -933,6 +935,7 @@ export interface BacktestDiagnostic {
   opposing_divergence_blocked?: number;
   sl_too_tight?: number;
   midday_chop_skipped?: number;
+  afternoon_skipped?: number;
   blocked_counts: Record<string, number>;
   summary_note: string;
 }

@@ -41,6 +41,7 @@ from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
 from backend.app.storage.duckdb_client import shared_live_connection
 from backend.app.storage.parquet_store import parquet_path, read_candles
+from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
 from backend.app.strategy.regime_gate import (
     RegimeArrays,
@@ -137,6 +138,7 @@ class ScreenerScanRequest(BaseModel):
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] | None = None
     skip_last_15m_entries: bool | None = None
     skip_midday_chop: bool | None = None
+    morning_only_entries: bool | None = None
     regime_gate_enabled: bool | None = None
     regime_gate_mode: Literal["off", "ema_50_200", "ema_20_50_200"] | None = None
     block_opposing_divergence: bool | None = None
@@ -515,8 +517,12 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
         )
     clean_syms = [s.strip().upper() for s in payload.symbols if s.strip()]
     custom_params: SahilParams | None = None
-    if payload.strategy_key == "master_mtf_custom":
-        base_c = MASTER_CUSTOM_DEFAULT_PARAMS
+    if payload.strategy_key in ("master_mtf_custom", *GFS_STRATEGY_KEYS):
+        base_c = (
+            GFS_DEFAULT_PARAMS
+            if payload.strategy_key in GFS_STRATEGY_KEYS
+            else MASTER_CUSTOM_DEFAULT_PARAMS
+        )
         custom_params = SahilParams(
             adx_min=base_c.adx_min,
             adx_max=base_c.adx_max,
@@ -578,6 +584,11 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
                 payload.skip_midday_chop
                 if payload.skip_midday_chop is not None
                 else base_c.skip_midday_chop
+            ),
+            morning_only_entries=(
+                payload.morning_only_entries
+                if payload.morning_only_entries is not None
+                else base_c.morning_only_entries
             ),
             use_ranked_patterns=True,
             regime_gate_enabled=(

@@ -123,6 +123,7 @@ const DEFAULT_SAHIL_PARAMS: SahilParamsPayload = {
   runner_trail_mode: "atr_pivot",
   skip_last_15m_entries: false,
   skip_midday_chop: false,
+  morning_only_entries: false,
   use_ranked_patterns: false,
   regime_gate_enabled: false,
   regime_gate_mode: "off",
@@ -142,16 +143,37 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   runner_trail_mode: "atr_pivot",
   skip_last_15m_entries: true,
   skip_midday_chop: false,
+  morning_only_entries: false,
   use_ranked_patterns: true,
   regime_gate_enabled: true,
   regime_gate_mode: "ema_20_50_200",
   block_opposing_divergence: true,
 };
 
+const DEFAULT_GFS_PARAMS: SahilParamsPayload = {
+  ...DEFAULT_SAHIL_PARAMS,
+  sl_mode: "daily_swing_low",
+  swing_lookback: 5,
+  sl_buffer_atr: 0.25,
+  min_sl_pct: 3.0,
+  max_sl_pct: 8.0,
+  lot1_rr: 2.0,
+  candle_tier_filter: "OFF",
+  candle_confirm_mode: "high_break_stop",
+  runner_trail_mode: "daily_swing_low",
+  skip_last_15m_entries: false,
+  skip_midday_chop: false,
+  morning_only_entries: false,
+  use_ranked_patterns: true,
+  regime_gate_enabled: true,
+  regime_gate_mode: "ema_50_200",
+  block_opposing_divergence: true,
+};
+
 const BUILTIN_PRESETS: ReadonlyArray<BacktestSavedPreset> = [
   {
-    id: "builtin-run5-winner",
-    name: "Default (Run #5 Winner)",
+    id: "builtin-test-b-winner",
+    name: "Default (Test B Winner)",
     strategyKey: "master_mtf_custom",
     directions: ["LONG"],
     riskCapitalMode: "DEDICATED_RISK",
@@ -163,15 +185,32 @@ const BUILTIN_PRESETS: ReadonlyArray<BacktestSavedPreset> = [
       adx_max: 75,
       sl_mode: "daily_swing_low",
       swing_lookback: 5,
-      min_sl_pct: 1.5,
+      min_sl_pct: 3.0,
       max_sl_pct: 8.0,
       runner_trail_mode: "daily_swing_low",
       candle_tier_filter: "TIER_1",
       skip_last_15m_entries: true,
       skip_midday_chop: true,
+      morning_only_entries: false,
       block_opposing_divergence: true,
       use_ranked_patterns: true,
     },
+  },
+  {
+    id: "builtin-gfs-standard",
+    name: "GFS Standard (1M-1W-1D LONG)",
+    strategyKey: "gfs_standard",
+    directions: ["LONG"],
+    riskCapitalMode: "DEDICATED_RISK",
+    sahilParams: DEFAULT_GFS_PARAMS,
+  },
+  {
+    id: "builtin-gfs-advance",
+    name: "GFS Advance (1M-1W-1D LONG)",
+    strategyKey: "gfs_advance",
+    directions: ["LONG"],
+    riskCapitalMode: "DEDICATED_RISK",
+    sahilParams: DEFAULT_GFS_PARAMS,
   },
   {
     id: "builtin-v21-strict",
@@ -1062,6 +1101,17 @@ export function BacktestLab({
               />
               Skip Midday Chop (11:15–13:15)
             </label>
+            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                data-testid="bt-morning-only"
+                checked={Boolean(sahilParams.morning_only_entries)}
+                onChange={(e) =>
+                  setSahilParams((p) => ({ ...p, morning_only_entries: e.target.checked }))
+                }
+              />
+              Morning-Only Entries (09:15–10:15 IST)
+            </label>
             <label className="col-span-2 space-y-0.5">
               <span className="font-sans text-[10px] text-cyan-300">NIFTY 50 Regime Gate</span>
               <select
@@ -1336,6 +1386,8 @@ export function BacktestLab({
               setStrategyKey(next);
               if (next === "master_mtf_custom") {
                 setSahilParams(DEFAULT_MASTER_CUSTOM_PARAMS);
+              } else if (next === "gfs_standard" || next === "gfs_advance") {
+                setSahilParams(DEFAULT_GFS_PARAMS);
               } else if (next === "sahil_5param") {
                 setSahilParams(DEFAULT_SAHIL_PARAMS);
               }
@@ -1344,6 +1396,8 @@ export function BacktestLab({
           >
             <option value="sahil_5param">MASTER 5-Param MTF</option>
             <option value="master_mtf_custom">MASTER MTF (Custom)</option>
+            <option value="gfs_standard">GFS Standard (RSI 40)</option>
+            <option value="gfs_advance">GFS Advance (RSI 60)</option>
             <option value="adx_3atr_swing">ADX + 3xATR Swing</option>
             <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
             <option value="range_retest">Range Breakout Retest</option>
@@ -1725,6 +1779,9 @@ export function BacktestLab({
                     {batchReport.diagnostics.opposing_divergence_blocked ?? 0} div-blk •{" "}
                     {batchReport.diagnostics.sl_too_tight ?? 0} tight-sl •{" "}
                     {batchReport.diagnostics.midday_chop_skipped ?? 0} chop-skip •{" "}
+                    {(batchReport.diagnostics.afternoon_skipped ?? 0) > 0
+                      ? `${batchReport.diagnostics.afternoon_skipped} pm-skip • `
+                      : ""}
                     {batchReport.diagnostics.open_mtm_count} open MTM
                   </span>
                 )}
@@ -2176,6 +2233,9 @@ export function BacktestLab({
                       : ""}
                     {(report.overview.diagnostic.midday_chop_skipped ?? 0) > 0
                       ? ` • Chop skip: ${report.overview.diagnostic.midday_chop_skipped}`
+                      : ""}
+                    {(report.overview.diagnostic.afternoon_skipped ?? 0) > 0
+                      ? ` • PM skip: ${report.overview.diagnostic.afternoon_skipped}`
                       : ""}
                     {report.overview.data_mode === "POSITIONAL_EOD_FALLBACK"
                       ? " • POSITIONAL_EOD_FALLBACK (1W/1D/1D)"

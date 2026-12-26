@@ -29,8 +29,13 @@ from backend.app.indicators.technical import (
     round_to_tick,
     rsi,
 )
+from backend.app.strategy.gfs_strategy import (
+    GFS_DEFAULT_PARAMS,
+    GFS_STRATEGY_KEYS,
+    evaluate_gfs_latest,
+)
 from backend.app.strategy.price_action import evaluate_price_action, format_pattern_badge
-from backend.app.strategy.regime_gate import RegimeArrays
+from backend.app.strategy.regime_gate import RegimeArrays, evaluate_regime_at
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     Sahil5ParamStrategy,
@@ -38,6 +43,7 @@ from backend.app.strategy.sahil_5param import (
     StyleProfile,
     compute_directional_3tf_ema_score,
     compute_divergence_alignment,
+    resolve_regime_gate_mode,
 )
 
 _STATUS_RANK: dict[str, int] = {
@@ -104,6 +110,20 @@ SCANNER_CATALOG: tuple[ScannerMetadata, ...] = (
         description="M/W/D EMA(20/50) routing (Monthly=1 required for Cash Delivery).",
         default_style="trend_invest",
         badge="Monthly Gate",
+    ),
+    ScannerMetadata(
+        key="gfs_standard",
+        label="GFS Standard (RSI 40)",
+        description="1M/1W RSI(14) > 60 trend + Daily pullback into RSI 40 zone (mirror Short).",
+        default_style="positional",
+        badge="1M→1W→1D RSI 40",
+    ),
+    ScannerMetadata(
+        key="gfs_advance",
+        label="GFS Advance (RSI 60)",
+        description="1M/1W RSI(14) > 60 + Daily RSI crosses 60 (<=75) & Close > EMA(20).",
+        default_style="positional",
+        badge="1M→1W→1D RSI 60",
     ),
 )
 
@@ -943,6 +963,125 @@ def _enrich_v22_badges(
     return row
 
 
+def _eval_gfs_scanner(
+    *,
+    strategy_key: str,
+    symbol: str,
+    segment: str,
+    style: StyleProfile,
+    direction: str,
+    daily_df: pd.DataFrame | None,
+    weekly_df: pd.DataFrame | None,
+    monthly_df: pd.DataFrame | None,
+    ca_warning: dict[str, Any] | None,
+    tick_size: float,
+    sahil_params: SahilParams | None,
+    nifty_regime_arrays: RegimeArrays | None,
+) -> dict[str, Any]:
+    cfg = sahil_params or GFS_DEFAULT_PARAMS
+    ev = evaluate_gfs_latest(
+        strategy_key=strategy_key,
+        direction=direction,
+        daily_df=daily_df,
+        weekly_df=weekly_df,
+        monthly_df=monthly_df,
+        tick_size=tick_size,
+        params=cfg,
+    )
+    bar_ts_iso = ""
+    d_rsi_val = ev.daily_rsi14
+    d_atr_val: float | None = None
+    d_div_tag = "NONE"
+    if daily_df is not None and not daily_df.empty:
+        closed_d = (
+            daily_df[daily_df["is_closed"].astype(bool)]
+            if "is_closed" in daily_df.columns
+            else daily_df
+        )
+        if not closed_d.empty:
+            last_ts = closed_d["bar_close_time"].iloc[-1]
+            bar_ts_iso = pd.Timestamp(last_ts).isoformat()
+            atr_s = atr(closed_d, 5)
+            if not atr_s.empty and np.isfinite(float(atr_s.iloc[-1])):
+                d_atr_val = round(float(atr_s.iloc[-1]), 2)
+            d_div_tag = str(detect_rsi_divergences(closed_d, rsi_period=14).latest_tag)
+
+    status = ev.status
+    rejection = ev.rejection_reason
+    regime_status = "BYPASSED"
+    regime_mode = resolve_regime_gate_mode(cfg)
+    if regime_mode != "off" and bar_ts_iso:
+        ts_ns = int(pd.Timestamp(bar_ts_iso).tz_convert("UTC").as_unit("ns").value)
+        reg_ok, reg_reason = evaluate_regime_at(
+            ts_ns, nifty_regime_arrays, direction, mode=regime_mode
+        )
+        regime_status = reg_reason
+        if status == "SIGNAL_FIRED" and not reg_ok:
+            status = "REJECTED"
+            rejection = reg_reason
+
+    is_opp_div, div_prio = compute_divergence_alignment(
+        direction=direction,
+        daily_div=d_div_tag,
+        hourly_div="NONE",
+    )
+    if status == "SIGNAL_FIRED" and cfg.block_opposing_divergence and is_opp_div:
+        status = "REJECTED"
+        rejection = f"OPPOSING_DIV_{d_div_tag}"
+
+    badge_note = format_pattern_badge(
+        ev.price_action_tag,
+        ev.pattern_tier or None,
+        ev.confirm_status,
+        ev.confirm_level,
+        direction=direction,
+    )
+    rsi_note = (
+        f"1M:{ev.monthly_rsi14 if ev.monthly_rsi14 is not None else '—'} "
+        f"/ 1W:{ev.weekly_rsi14 if ev.weekly_rsi14 is not None else '—'} "
+        f"/ 1D:{ev.daily_rsi14 if ev.daily_rsi14 is not None else '—'}"
+    )
+    row = _base_row(
+        symbol=symbol,
+        segment=segment,
+        strategy_key=strategy_key,
+        style=style,
+        direction=direction,
+        status=status,
+        rejection_reason=rejection,
+        tf_score=ev.tf_score,
+        adx_val=None,
+        rsi_val=d_rsi_val,
+        atr_val=d_atr_val,
+        obv_status=ev.obv_status,
+        pa_tag=ev.price_action_tag,
+        entry_px=ev.entry_price,
+        sl_px=ev.stop_loss,
+        target_px=ev.lot1_target,
+        bar_close_iso=bar_ts_iso,
+        is_confirmed=(status == "SIGNAL_FIRED"),
+        ca_warning=ca_warning,
+        pattern_tier=ev.pattern_tier or None,
+        needs_confirm=(ev.confirm_status == "HIGH_BREAK_STOP"),
+        confirm_status=ev.confirm_status,
+        confirm_level=ev.confirm_level,
+        rsi_div_tag=d_div_tag,
+        rsi_div_daily=d_div_tag,
+        rsi_div_hourly="NONE",
+        divergence_priority=div_prio,
+        regime_status=regime_status,
+        sl_mode="daily_swing_low",
+        runner_trail_mode=cfg.runner_trail_mode,
+    )
+    row["monthly_rsi14"] = ev.monthly_rsi14
+    row["weekly_rsi14"] = ev.weekly_rsi14
+    row["daily_rsi14"] = ev.daily_rsi14
+    row["gfs_rsi_summary"] = rsi_note
+    row["pattern_badge"] = f"{badge_note} • {rsi_note}"
+    row["r2_trigger_tag"] = ev.r2_trigger_tag
+    return row
+
+
 def evaluate_scanner_strategy(
     *,
     strategy_key: str,
@@ -1038,6 +1177,22 @@ def evaluate_scanner_strategy(
             exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
             direction=direction,
             tick_size=tick_size,
+        )
+
+    if strategy_key in GFS_STRATEGY_KEYS:
+        return _eval_gfs_scanner(
+            strategy_key=strategy_key,
+            symbol=symbol,
+            segment=segment,
+            style=style,
+            direction=direction,
+            daily_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            weekly_df=weekly_df,
+            monthly_df=monthly_df,
+            ca_warning=ca_warning,
+            tick_size=tick_size,
+            sahil_params=sahil_params,
+            nifty_regime_arrays=nifty_regime_arrays,
         )
 
     # Core MTF strategy: sahil_5param (exact V2.1) or master_mtf_custom (V2.2a)

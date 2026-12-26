@@ -35,6 +35,7 @@ from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.risk.matrix import RiskCapitalMode
 from backend.app.storage.parquet_store import read_candles
+from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
 from backend.app.strategy.regime_gate import (
     RegimeArrays,
     load_nifty_daily_regime_df,
@@ -123,6 +124,7 @@ class SahilParamsSchema(BaseModel):
     runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
     skip_last_15m_entries: bool = False
     skip_midday_chop: bool = False
+    morning_only_entries: bool = False
     use_ranked_patterns: bool = False
     regime_gate_enabled: bool = False
     regime_gate_mode: Literal["off", "ema_50_200", "ema_20_50_200"] = "off"
@@ -134,11 +136,13 @@ def _resolve_strategy_params(
 ) -> SahilParams | None:
     if schema is not None:
         raw = schema.model_dump()
-        if strategy_key == "master_mtf_custom":
+        if strategy_key == "master_mtf_custom" or strategy_key in GFS_STRATEGY_KEYS:
             raw["use_ranked_patterns"] = True
         return SahilParams(**raw)
     if strategy_key == "master_mtf_custom":
         return MASTER_CUSTOM_DEFAULT_PARAMS
+    if strategy_key in GFS_STRATEGY_KEYS:
+        return GFS_DEFAULT_PARAMS
     return None
 
 
@@ -217,6 +221,26 @@ def _load_mtf_frames(
     pd.DataFrame | None,
     pd.DataFrame | None,
 ]:
+    # V2.2b: GFS strategies ALWAYS execute on 1D with 1W + 1M (skip 1H completely for speed)
+    if strategy_key in GFS_STRATEGY_KEYS:
+        daily_df = read_candles(exchange, segment, "1D", symbol)
+        if daily_df.empty:
+            raise FileNotFoundError(
+                f"No historical 1D candles found in Parquet lake for "
+                f"{exchange}/{segment}/{symbol}."
+            )
+        weekly_df = read_candles(exchange, segment, "1W", symbol)
+        monthly_df = read_candles(exchange, segment, "1M", symbol)
+        return (
+            daily_df,
+            daily_df,
+            daily_df,
+            False,
+            daily_df,
+            weekly_df if not weekly_df.empty else None,
+            monthly_df if not monthly_df.empty else None,
+        )
+
     tf = STYLE_MATRIX[style]
     exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
     eod_fallback = False
@@ -541,6 +565,7 @@ def _empty_diag_totals() -> dict[str, int]:
         "opposing_divergence_blocked": 0,
         "sl_too_tight": 0,
         "midday_chop_skipped": 0,
+        "afternoon_skipped": 0,
     }
 
 
@@ -761,6 +786,7 @@ def _run_batch_chunk_sync(
             )
             diag_totals["sl_too_tight"] += int(diag.get("sl_too_tight", 0))
             diag_totals["midday_chop_skipped"] += int(diag.get("midday_chop_skipped", 0))
+            diag_totals["afternoon_skipped"] += int(diag.get("afternoon_skipped", 0))
             if has_open_mtm:
                 diag_totals["open_mtm_count"] += 1
 

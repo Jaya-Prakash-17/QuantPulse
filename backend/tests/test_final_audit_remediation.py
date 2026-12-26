@@ -1319,6 +1319,7 @@ def test_batch_backtest_forwards_cost_overrides_and_skips_mc(
         "opposing_divergence_blocked",
         "sl_too_tight",
         "midday_chop_skipped",
+        "afternoon_skipped",
     }
     assert "signals_fired" in out["results"][0]
     assert "has_open_mtm" in out["results"][0]
