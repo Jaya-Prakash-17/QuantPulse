@@ -19,6 +19,7 @@ export type RiskCapitalMode = "CONSERVATIVE" | "DEDICATED_RISK";
 
 export type NavScreenId =
   | "screener"
+  | "advisor"
   | "charts"
   | "backtest"
   | "risk_journal"
@@ -255,7 +256,10 @@ export interface ScreenerSignalRow {
   rsi_div_tag?: "BULL_DIV" | "BEAR_DIV" | "HID_BULL" | "HID_BEAR" | "NONE" | string;
   rsi_div_daily?: string;
   rsi_div_hourly?: string;
+  rsi_div_weekly?: string;
   divergence_priority?: number;
+  divergence_suggestion?: string;
+  divergence_note?: string;
   regime_status?: string;
   sl_mode?: "atr" | "swing_low" | "daily_swing_low" | string;
   runner_trail_mode?: "atr_pivot" | "daily_swing_low" | string;
@@ -722,7 +726,10 @@ export interface SimulatedBacktestTrade {
   rsi_div_tag?: string;
   rsi_div_daily?: string;
   rsi_div_hourly?: string;
+  rsi_div_weekly?: string;
   divergence_priority?: number;
+  divergence_suggestion?: string;
+  divergence_note?: string;
 }
 
 export interface SahilParamsPayload {
@@ -990,6 +997,92 @@ export interface BacktestRunHistoryItem {
   random_seed: number;
   summary_metrics: Record<string, TwelveMetricAudit> | null;
   monte_carlo: MonteCarloResult | null;
+}
+
+export type DivergenceSuggestion =
+  | "STRONG_CONFLUENCE_DUAL_TF"
+  | "CONFLUENCE_SINGLE_TF"
+  | "NEUTRAL"
+  | "CAUTION_OPPOSING_SINGLE_TF"
+  | "CAUTION_OPPOSING_DUAL_TF";
+
+export interface UniversalDivergenceContext {
+  primary_tag: string;
+  htf_div: string;
+  ltf_div: string;
+  htf_label: string;
+  ltf_label: string;
+  is_opposing: boolean;
+  divergence_priority: number;
+  divergence_suggestion: DivergenceSuggestion;
+  divergence_note: string;
+}
+
+export type AdvisorVerdict =
+  | "ENTER_CONFIRMED"
+  | "WAIT_FOR_CONFIRMATION"
+  | "ADD_TO_WATCHLIST"
+  | "IGNORE_AVOID";
+
+export interface AdvisorRuleCheck {
+  rule_id: string;
+  rule_name: string;
+  status: "PASS" | "WAIT" | "FAIL" | "INFO";
+  observed_value: string;
+  reason: string;
+}
+
+export interface AdvisorDirectionEvaluation {
+  direction: Direction;
+  verdict: AdvisorVerdict;
+  verdict_label: string;
+  verdict_summary: string;
+  tf_score: number;
+  action_plan: {
+    entry_price: number | null;
+    confirm_level: number | null;
+    confirm_status: string;
+    stop_loss: number | null;
+    sl_pct: number | null;
+    lot1_target: number | null;
+    lot1_rr: number | null;
+    lot2_trail_rule: string;
+    risk_per_share: number | null;
+    one_r_inr: number | null;
+    recommended_qty: number;
+    recommended_lots: number | null;
+    position_notional_inr: number | null;
+    sizing_note: string;
+  };
+  divergence: UniversalDivergenceContext;
+  regime_status: string;
+  rule_checks: AdvisorRuleCheck[];
+  next_trigger_watch: string | null;
+}
+
+export interface SetupEvaluatePayload {
+  symbol: string;
+  exchange?: Exchange;
+  segment: Segment;
+  strategy_key: string;
+  style_profile: StyleProfile;
+  direction: "BOTH" | Direction;
+  capital: number;
+  risk_capital_mode: RiskCapitalMode;
+}
+
+export interface SetupEvaluateResponse {
+  symbol: string;
+  segment: Segment;
+  strategy_key: string;
+  strategy_label: string;
+  style_profile: string;
+  evaluated_at_bar_close_iso: string;
+  last_close_price: number | null;
+  lot_size: number;
+  data_mode: string;
+  recommended_direction: "LONG" | "SHORT" | "NONE";
+  evaluations: AdvisorDirectionEvaluation[];
 }
 
 export interface LiveTickItem {

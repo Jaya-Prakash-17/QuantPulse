@@ -20,7 +20,10 @@ import numpy as np
 import pandas as pd
 
 from backend.app.core.time_utils import build_trigger_date_meta
-from backend.app.indicators.divergence import detect_rsi_divergences
+from backend.app.indicators.divergence import (
+    classify_universal_divergence,
+    detect_rsi_divergences,
+)
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -157,7 +160,7 @@ def routing_bucket_for_score(tf_score: int) -> str:
 
 
 def rank_scanner_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Deterministically rank shortlisted rows (best setups + aligned RSI Div first)."""
+    """Deterministically rank shortlisted rows (status -> div priority -> TF score -> ADX)."""
     def _key(r: dict[str, Any]) -> tuple[int, int, int, float, str]:
         status_r = _STATUS_RANK.get(str(r.get("status", "REJECTED")), 9)
         tf_s = int(r.get("tf_score") or 0)
@@ -168,7 +171,7 @@ def rank_scanner_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if isinstance(adx_raw, int | float) and np.isfinite(adx_raw)
             else -1.0
         )
-        return (status_r, -tf_s, -div_p, -adx_num, str(r.get("symbol", "")))
+        return (status_r, -div_p, -tf_s, -adx_num, str(r.get("symbol", "")))
 
     return sorted(rows, key=_key)
 
@@ -916,11 +919,13 @@ def _enrich_v22_badges(
     *,
     exec_df: pd.DataFrame,
     daily_df: pd.DataFrame | None = None,
+    weekly_df: pd.DataFrame | None = None,
+    is_daily_exec: bool = False,
     direction: str,
     tick_size: float,
     candle_confirm_mode: str = "high_break_stop",
 ) -> dict[str, Any]:
-    """Attach ranked V2.2a/V2.2a.1 Candle Pattern & Dual-TF RSI(14) Divergence metadata."""
+    """Attach ranked V2.2a Candle Pattern & Universal V2.3 Dual-TF RSI(14) Divergence."""
     if not row.get("pattern_badge"):
         pa_v22 = evaluate_price_action(
             exec_df,
@@ -941,25 +946,53 @@ def _enrich_v22_badges(
                 pa_v22.confirm_level,
                 direction=direction,
             )
-    if daily_df is exec_df:
-        daily_div = str(detect_rsi_divergences(exec_df).latest_tag)
-        hourly_div = "NONE"
-    elif daily_df is None or daily_df.empty:
-        hourly_div = str(detect_rsi_divergences(exec_df).latest_tag)
-        daily_div = "NONE"
-    else:
-        hourly_div = str(detect_rsi_divergences(exec_df).latest_tag)
-        daily_div = str(detect_rsi_divergences(daily_df).latest_tag)
-    _, div_priority = compute_divergence_alignment(
-        direction=direction,
-        daily_div=daily_div,
-        hourly_div=hourly_div,
+    daily_src = (
+        daily_df
+        if daily_df is not None and not daily_df.empty
+        else (exec_df if is_daily_exec else None)
     )
+    if is_daily_exec or (daily_df is not None and daily_df is exec_df):
+        weekly_div = (
+            str(detect_rsi_divergences(weekly_df, rsi_period=14).latest_tag)
+            if weekly_df is not None and not weekly_df.empty
+            else "NONE"
+        )
+        daily_div = (
+            str(detect_rsi_divergences(daily_src, rsi_period=14).latest_tag)
+            if daily_src is not None and not daily_src.empty
+            else "NONE"
+        )
+        hourly_div = "NONE"
+        udiv = classify_universal_divergence(
+            direction=direction,
+            htf_div=weekly_div,
+            ltf_div=daily_div,
+            htf_label="1W",
+            ltf_label="1D",
+        )
+    else:
+        weekly_div = "NONE"
+        hourly_div = str(detect_rsi_divergences(exec_df, rsi_period=14).latest_tag)
+        daily_div = (
+            str(detect_rsi_divergences(daily_src, rsi_period=14).latest_tag)
+            if daily_src is not None and not daily_src.empty
+            else "NONE"
+        )
+        udiv = classify_universal_divergence(
+            direction=direction,
+            htf_div=daily_div,
+            ltf_div=hourly_div,
+            htf_label="1D",
+            ltf_label="1H",
+        )
+
     row["rsi_div_hourly"] = hourly_div
     row["rsi_div_daily"] = daily_div
-    row["divergence_priority"] = div_priority
-    if not row.get("rsi_div_tag") or row.get("rsi_div_tag") == "NONE":
-        row["rsi_div_tag"] = hourly_div if hourly_div != "NONE" else daily_div
+    row["rsi_div_weekly"] = weekly_div
+    row["rsi_div_tag"] = udiv.primary_tag
+    row["divergence_priority"] = udiv.divergence_priority
+    row["divergence_suggestion"] = udiv.divergence_suggestion
+    row["divergence_note"] = udiv.divergence_note
     return row
 
 
@@ -992,6 +1025,7 @@ def _eval_gfs_scanner(
     d_rsi_val = ev.daily_rsi14
     d_atr_val: float | None = None
     d_div_tag = "NONE"
+    w_div_tag = "NONE"
     if daily_df is not None and not daily_df.empty:
         closed_d = (
             daily_df[daily_df["is_closed"].astype(bool)]
@@ -999,19 +1033,36 @@ def _eval_gfs_scanner(
             else daily_df
         )
         if not closed_d.empty:
+            # AUDIT22-02: Sort ascending by bar_close_time before .iloc[-1], ATR, and divergence.
+            closed_d = closed_d.sort_values("bar_close_time").reset_index(drop=True)
             last_ts = closed_d["bar_close_time"].iloc[-1]
-            bar_ts_iso = pd.Timestamp(last_ts).isoformat()
+            bar_ts_iso = pd.to_datetime(last_ts, utc=True).isoformat()
             atr_s = atr(closed_d, 5)
             if not atr_s.empty and np.isfinite(float(atr_s.iloc[-1])):
                 d_atr_val = round(float(atr_s.iloc[-1]), 2)
             d_div_tag = str(detect_rsi_divergences(closed_d, rsi_period=14).latest_tag)
+    if weekly_df is not None and not weekly_df.empty:
+        closed_w = (
+            weekly_df[weekly_df["is_closed"].astype(bool)]
+            if "is_closed" in weekly_df.columns
+            else weekly_df
+        )
+        if not closed_w.empty:
+            closed_w = closed_w.sort_values("bar_close_time").reset_index(drop=True)
+            if bar_ts_iso:
+                cutoff_ts = pd.to_datetime(bar_ts_iso, utc=True)
+                closed_w = closed_w.loc[
+                    pd.to_datetime(closed_w["bar_close_time"], utc=True) <= cutoff_ts
+                ]
+            if not closed_w.empty:
+                w_div_tag = str(detect_rsi_divergences(closed_w, rsi_period=14).latest_tag)
 
     status = ev.status
     rejection = ev.rejection_reason
     regime_status = "BYPASSED"
     regime_mode = resolve_regime_gate_mode(cfg)
     if regime_mode != "off" and bar_ts_iso:
-        ts_ns = int(pd.Timestamp(bar_ts_iso).tz_convert("UTC").as_unit("ns").value)
+        ts_ns = int(pd.to_datetime(bar_ts_iso, utc=True).as_unit("ns").value)
         reg_ok, reg_reason = evaluate_regime_at(
             ts_ns, nifty_regime_arrays, direction, mode=regime_mode
         )
@@ -1020,7 +1071,7 @@ def _eval_gfs_scanner(
             status = "REJECTED"
             rejection = reg_reason
 
-    is_opp_div, div_prio = compute_divergence_alignment(
+    is_opp_div, _ = compute_divergence_alignment(
         direction=direction,
         daily_div=d_div_tag,
         hourly_div="NONE",
@@ -1028,6 +1079,14 @@ def _eval_gfs_scanner(
     if status == "SIGNAL_FIRED" and cfg.block_opposing_divergence and is_opp_div:
         status = "REJECTED"
         rejection = f"OPPOSING_DIV_{d_div_tag}"
+
+    udiv = classify_universal_divergence(
+        direction=direction,
+        htf_div=w_div_tag,
+        ltf_div=d_div_tag,
+        htf_label="1W",
+        ltf_label="1D",
+    )
 
     badge_note = format_pattern_badge(
         ev.price_action_tag,
@@ -1065,10 +1124,10 @@ def _eval_gfs_scanner(
         needs_confirm=(ev.confirm_status == "HIGH_BREAK_STOP"),
         confirm_status=ev.confirm_status,
         confirm_level=ev.confirm_level,
-        rsi_div_tag=d_div_tag,
+        rsi_div_tag=udiv.primary_tag,
         rsi_div_daily=d_div_tag,
         rsi_div_hourly="NONE",
-        divergence_priority=div_prio,
+        divergence_priority=udiv.divergence_priority,
         regime_status=regime_status,
         sl_mode="daily_swing_low",
         runner_trail_mode=cfg.runner_trail_mode,
@@ -1076,6 +1135,9 @@ def _eval_gfs_scanner(
     row["monthly_rsi14"] = ev.monthly_rsi14
     row["weekly_rsi14"] = ev.weekly_rsi14
     row["daily_rsi14"] = ev.daily_rsi14
+    row["rsi_div_weekly"] = w_div_tag
+    row["divergence_suggestion"] = udiv.divergence_suggestion
+    row["divergence_note"] = udiv.divergence_note
     row["gfs_rsi_summary"] = rsi_note
     row["pattern_badge"] = f"{badge_note} • {rsi_note}"
     row["r2_trigger_tag"] = ev.r2_trigger_tag
@@ -1102,13 +1164,14 @@ def evaluate_scanner_strategy(
     nifty_regime_arrays: RegimeArrays | None = None,
 ) -> dict[str, Any]:
     """Dispatch scan evaluation to the requested strategy key in SCANNER_CATALOG."""
+    daily_exec_src = daily_df if daily_df is not None and not daily_df.empty else exec_df
     if strategy_key == "adx_3atr_swing":
         row = _eval_adx_3atr(
             symbol=symbol,
             segment=segment,
             style=style,
             direction=direction,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
             monthly_df=monthly_df,
             weekly_df=weekly_df,
             daily_df=daily_df,
@@ -1117,7 +1180,10 @@ def evaluate_scanner_strategy(
         )
         return _enrich_v22_badges(
             row,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
+            daily_df=daily_exec_src,
+            weekly_df=weekly_df,
+            is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
         )
@@ -1127,7 +1193,7 @@ def evaluate_scanner_strategy(
             segment=segment,
             style=style,
             direction=direction,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
             monthly_df=monthly_df,
             weekly_df=weekly_df,
             daily_df=daily_df,
@@ -1136,7 +1202,10 @@ def evaluate_scanner_strategy(
         )
         return _enrich_v22_badges(
             row,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
+            daily_df=daily_exec_src,
+            weekly_df=weekly_df,
+            is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
         )
@@ -1146,7 +1215,7 @@ def evaluate_scanner_strategy(
             segment=segment,
             style=style,
             direction=direction,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
             monthly_df=monthly_df,
             weekly_df=weekly_df,
             daily_df=daily_df,
@@ -1155,7 +1224,10 @@ def evaluate_scanner_strategy(
         )
         return _enrich_v22_badges(
             row,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
+            daily_df=daily_exec_src,
+            weekly_df=weekly_df,
+            is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
         )
@@ -1165,7 +1237,7 @@ def evaluate_scanner_strategy(
             segment=segment,
             style=style,
             direction=direction,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
             monthly_df=monthly_df,
             weekly_df=weekly_df,
             daily_df=daily_df,
@@ -1174,7 +1246,10 @@ def evaluate_scanner_strategy(
         )
         return _enrich_v22_badges(
             row,
-            exec_df=daily_df if daily_df is not None and not daily_df.empty else exec_df,
+            exec_df=daily_exec_src,
+            daily_df=daily_exec_src,
+            weekly_df=weekly_df,
+            is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
         )
@@ -1309,12 +1384,14 @@ def evaluate_scanner_strategy(
         sl_mode=sig.sl_mode,
         runner_trail_mode=sig.runner_trail_mode,
     )
-    if not is_custom:
-        row = _enrich_v22_badges(
-            row,
-            exec_df=exec_df,
-            daily_df=daily_df,
-            direction=direction,
-            tick_size=tick_size,
-        )
+    core_is_daily = style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+    row = _enrich_v22_badges(
+        row,
+        exec_df=exec_df,
+        daily_df=daily_df,
+        weekly_df=weekly_df,
+        is_daily_exec=core_is_daily,
+        direction=direction,
+        tick_size=tick_size,
+    )
     return row

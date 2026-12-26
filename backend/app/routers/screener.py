@@ -31,6 +31,7 @@ from backend.app.indicators.technical import (
 from backend.app.journal.paper_simulator import PaperTradingSimulator
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import ScreenerSignal, Watchlist
+from backend.app.risk.matrix import RiskCapitalMode
 from backend.app.risk.nse_margin import (
     get_nse_margin_summary,
     resolve_symbol_margin_rate,
@@ -55,6 +56,7 @@ from backend.app.strategy.sahil_5param import (
     SahilParams,
     StyleProfile,
 )
+from backend.app.strategy.setup_advisor import evaluate_setup_advisor
 from backend.app.strategy.swing_scanners import (
     SCANNER_CATALOG,
     VALID_SCANNER_KEYS,
@@ -504,6 +506,50 @@ async def sync_nse_margins_endpoint() -> dict[str, Any]:
             status_code=502,
             detail=f"Failed syncing official NSE Clearing margin archives: {exc}",
         ) from exc
+
+
+class SetupEvaluateRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64, pattern=_SAFE_SYMBOL_RE)
+    exchange: Literal["NSE", "BSE"] = "NSE"
+    segment: Literal["FNO", "CASH"] = "FNO"
+    strategy_key: str = "master_mtf_custom"
+    style_profile: StyleProfile = StyleProfile.SWING_CORE
+    direction: Literal["BOTH", "LONG", "SHORT"] = "BOTH"
+    capital: float = Field(default=1_000_000.0, gt=0.0, le=1_000_000_000.0)
+    risk_capital_mode: Literal["DEDICATED_RISK", "CONSERVATIVE"] = "DEDICATED_RISK"
+    sahil_params: dict[str, Any] | None = None
+
+
+@router.post("/screener/evaluate")
+async def evaluate_setup_endpoint(payload: SetupEvaluateRequest) -> dict[str, Any]:
+    """Interactive Trade Decision Advisor returning 4-state verdict + rule checks."""
+    if payload.strategy_key not in VALID_SCANNER_KEYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown strategy_key {payload.strategy_key!r}.",
+        )
+    s_params: SahilParams | None = None
+    if payload.sahil_params is not None:
+        allowed = {f for f in SahilParams.__dataclass_fields__}
+        filtered = {k: v for k, v in payload.sahil_params.items() if k in allowed}
+        s_params = SahilParams(**filtered)
+    risk_mode = (
+        RiskCapitalMode.DEDICATED_RISK
+        if payload.risk_capital_mode == "DEDICATED_RISK"
+        else RiskCapitalMode.CONSERVATIVE
+    )
+    return await asyncio.to_thread(
+        evaluate_setup_advisor,
+        symbol=payload.symbol,
+        exchange=payload.exchange,
+        segment=payload.segment,
+        strategy_key=payload.strategy_key,
+        style_profile=payload.style_profile,
+        direction=payload.direction,
+        capital=payload.capital,
+        risk_capital_mode=risk_mode,
+        sahil_params=s_params,
+    )
 
 
 @router.post("/screener/scan")

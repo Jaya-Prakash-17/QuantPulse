@@ -12,6 +12,7 @@ import {
   Calendar,
   ChevronDown,
   ChevronRight,
+  Compass,
   LineChart,
   Maximize2,
   PanelRightClose,
@@ -116,22 +117,47 @@ function renderDivPriorityBadge(item: ScreenerSignalRow) {
   const prio = item.divergence_priority ?? 0;
   const dTag = item.rsi_div_daily ?? "NONE";
   const hTag = item.rsi_div_hourly ?? "NONE";
-  if (prio < 1) return null;
+  const wTag = item.rsi_div_weekly ?? "NONE";
+  const note =
+    item.divergence_note ||
+    `RSI(14) Divergence — 1W: ${wTag} | 1D: ${dTag} | 1H: ${hTag} (Priority ${prio >= 0 ? "+" : ""}${prio})`;
+  if (prio === 0) {
+    return (
+      <span
+        data-testid={`div-priority-badge-${item.symbol}`}
+        title={note}
+        className="text-[10px] text-slate-500"
+      >
+        —
+      </span>
+    );
+  }
   const alignedSet =
     item.direction === "SHORT"
       ? new Set(["BEAR_DIV", "HID_BEAR"])
       : new Set(["BULL_DIV", "HID_BULL"]);
+  const hasW = alignedSet.has(wTag);
   const hasD = alignedSet.has(dTag);
   const hasH = alignedSet.has(hTag);
-  const label = hasD && hasH ? "DIV 1D+1H" : hasD ? "DIV 1D" : "DIV 1H";
-  const cls =
-    prio >= 2
-      ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
-      : "border-cyan-400/60 bg-cyan-500/15 text-cyan-200";
+  let label: string;
+  let cls: string;
+  if (prio >= 2) {
+    label = hasD && hasH ? "DIV 1D+1H" : hasW && hasD ? "DIV 1W+1D" : "+2 Dual Div";
+    cls = "border-emerald-400/70 bg-emerald-500/20 text-emerald-200";
+  } else if (prio === 1) {
+    label = hasD ? "DIV 1D" : hasH ? "DIV 1H" : hasW ? "DIV 1W" : "+1 Div";
+    cls = "border-teal-400/60 bg-teal-500/15 text-teal-200";
+  } else if (prio === -1) {
+    label = "-1 Caution";
+    cls = "border-amber-400/60 bg-amber-500/15 text-amber-200";
+  } else {
+    label = "-2 Caution";
+    cls = "border-rose-400/60 bg-rose-500/15 text-rose-200";
+  }
   return (
     <span
       data-testid={`div-priority-badge-${item.symbol}`}
-      title={`Dual-TF RSI(14) Divergence — 1D: ${dTag} | 1H: ${hTag} (Priority ${prio})`}
+      title={note}
       className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${cls}`}
     >
       {label}
@@ -312,6 +338,7 @@ export function ScreenerDashboard({
     expandedAuditKey,
     setExpandedAuditKey,
     openQuickCalc,
+    openSetupAdvisor,
     lastScanTimestamp,
     chartFx,
     setFxDrawerOpen,
@@ -451,10 +478,12 @@ export function ScreenerDashboard({
     return universeSymbols.length > 0 ? universeSymbols : DEFAULT_SCAN_SYMBOLS[segment];
   }, [activeWatchlist, segment, universeSymbols, watchlists]);
 
+  const [alignedDivOnly, setAlignedDivOnly] = useState<boolean>(false);
   const filteredSignals = useMemo(() => {
     const q = screenerSearch.trim().toUpperCase();
     return screenerSignals.filter((row) => {
       if (q && !row.symbol.toUpperCase().includes(q)) return false;
+      if (alignedDivOnly && (row.divergence_priority ?? 0) < 1) return false;
       if (screenerRoutingFilter === "FNO_AND_CASH") {
         return row.routing_bucket === "FNO_AND_CASH" || row.tf_score === 3;
       }
@@ -468,7 +497,7 @@ export function ScreenerDashboard({
       }
       return true;
     });
-  }, [screenerRoutingFilter, screenerSearch, screenerSignals]);
+  }, [alignedDivOnly, screenerRoutingFilter, screenerSearch, screenerSignals]);
 
   const selectedIndex = useMemo(() => {
     if (filteredSignals.length === 0) return 0;
@@ -918,6 +947,25 @@ export function ScreenerDashboard({
             <div className="inline-flex items-center gap-1">
               <button
                 type="button"
+                aria-label={`Analyze ${item.symbol} setup`}
+                data-testid={`analyze-setup-btn-${item.symbol}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openSetupAdvisor({
+                    symbol: item.symbol,
+                    segment: item.routing_bucket === "FNO_AND_CASH" ? "FNO" : segment,
+                    strategyKey,
+                    styleProfile,
+                    direction: item.direction,
+                  });
+                }}
+                className="inline-flex items-center rounded-md border border-[#2A3142] bg-[#0B0F17] p-1 text-emerald-300 hover:border-emerald-500/50"
+                title="Analyze Setup in Decision Advisor"
+              >
+                <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
                 aria-label={`Calculate risk size for ${item.symbol}`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -952,7 +1000,7 @@ export function ScreenerDashboard({
         },
       },
     ],
-    [activePaperBySymbol, expandedAuditKey, onInspectSymbol, openQuickCalc, setExpandedAuditKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf],
+    [activePaperBySymbol, expandedAuditKey, onInspectSymbol, openQuickCalc, openSetupAdvisor, segment, setExpandedAuditKey, strategyKey, styleMeta.execTf, styleMeta.momentumTf, styleMeta.trendTf, styleProfile],
   );
 
   const table = useLegacyTable({
@@ -1332,6 +1380,18 @@ export function ScreenerDashboard({
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              data-testid="filter-aligned-div-only"
+              onClick={() => setAlignedDivOnly((prev) => !prev)}
+              className={`rounded border px-2 py-0.5 font-semibold transition ${
+                alignedDivOnly
+                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                  : "border-[#2A3142] bg-[#0B0F17] text-slate-400 hover:text-emerald-200"
+              }`}
+            >
+              Aligned RSI Div Only
+            </button>
           </div>
           {filteredSignals.length > 0 && (
             <span className="tabular-mono text-[10px] text-slate-400">
@@ -1378,6 +1438,18 @@ export function ScreenerDashboard({
                 className="h-10 animate-pulse rounded-md border border-[#1E2430] bg-[#0B0F17]"
               />
             ))}
+            <button
+              type="button"
+              data-testid="filter-aligned-div-only"
+              onClick={() => setAlignedDivOnly((prev) => !prev)}
+              className={`rounded border px-2 py-0.5 font-semibold transition ${
+                alignedDivOnly
+                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                  : "border-[#2A3142] bg-[#0B0F17] text-slate-400 hover:text-emerald-200"
+              }`}
+            >
+              Aligned RSI Div Only
+            </button>
           </div>
         ) : isEmptyWatchlist || filteredSignals.length === 0 ? (
           <div

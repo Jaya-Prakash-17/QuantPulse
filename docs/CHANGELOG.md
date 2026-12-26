@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.54] - 2026-12-26
+### Added & Fixed
+- **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.3** (off `896b9ed`) — `AUDIT22-01`–`04`, `classify_universal_divergence()` (`+2..-2` priority & suggestion across all 8 strategies, `Div Suggestion` exports, Screener `"Aligned RSI Div Only"` filter, bit-for-bit V2.1 parity), and Interactive Setup Advisor (`backend/app/strategy/setup_advisor.py`, `POST /api/v1/screener/evaluate`, `SetupAdvisor.tsx` tab + Screener 1-click `"Analyze Setup"` + Quick Calc / Paper Ticket / Watchlist). Verified `340/340` pytest, `21/21` Vitest, `tsc --noEmit` `0`, `mypy` `76` files clean, `ruff` clean, `vite build` `432ms`, `live_db_count_after_suite: 2`.
+
 ## [2.0.53] - 2026-12-26
 ### Added & Changed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.2b** (off `5893d31`) — `Default (Test B Winner)` preset (`min_sl_pct=3.0`), opt-in `morning_only_entries` (`afternoon_skipped` diagnostic), and strictly causal `1M → 1W → 1D` **`gfs_standard`** (`GFS Standard (RSI 40)`) & **`gfs_advance`** (`GFS Advance (RSI 60)`) strategies across engine, screener, catalog (`8` strategies), and UI (`223`-symbol F&O batch: `gfs_standard` `12.30s` / `331` trades / `+₹7,16,957.81`; `gfs_advance` `10.41s` / `697` trades / `+₹29,62,719.72`; `992.1 MB` tree RSS; `8/8` look-ahead invariance tests passing; `312/312` pytest; `20/20` Vitest; `mypy` `75` files clean; `ruff` clean; `vite build` `432ms`; `live_db_count_after_suite: 2`).

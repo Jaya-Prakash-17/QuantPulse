@@ -135,14 +135,14 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   sl_mode: "daily_swing_low",
   swing_lookback: 5,
   sl_buffer_atr: 0.25,
-  min_sl_pct: 1.5,
+  min_sl_pct: 3.0,
   max_sl_pct: 8.0,
   lot1_rr: 2.0,
-  candle_tier_filter: "TIER_1_2",
+  candle_tier_filter: "TIER_1",
   candle_confirm_mode: "high_break_stop",
-  runner_trail_mode: "atr_pivot",
+  runner_trail_mode: "daily_swing_low",
   skip_last_15m_entries: true,
-  skip_midday_chop: false,
+  skip_midday_chop: true,
   morning_only_entries: false,
   use_ranked_patterns: true,
   regime_gate_enabled: true,
@@ -923,7 +923,9 @@ export function BacktestLab({
             Require R5 Candle Gate
           </label>
         </div>
-        {strategyKey === "master_mtf_custom" && (
+        {strategyKey === "master_mtf_custom" ||
+        strategyKey === "gfs_standard" ||
+        strategyKey === "gfs_advance" ? (
           <div
             data-testid="bt-custom-controls"
             className="mt-2 grid grid-cols-2 gap-2 border-t border-[#1E2430] pt-2 tabular-mono"
@@ -1079,10 +1081,22 @@ export function BacktestLab({
                 <option value="close_above_high">Close Above High</option>
               </select>
             </label>
-            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+            <label
+              className={`col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] ${
+                strategyKey === "gfs_standard" || strategyKey === "gfs_advance"
+                  ? "cursor-not-allowed text-slate-500 opacity-60"
+                  : "text-slate-300"
+              }`}
+              title={
+                strategyKey === "gfs_standard" || strategyKey === "gfs_advance"
+                  ? "Intraday 1H execution only"
+                  : undefined
+              }
+            >
               <input
                 type="checkbox"
                 data-testid="bt-skip-last-15m"
+                disabled={strategyKey === "gfs_standard" || strategyKey === "gfs_advance"}
                 checked={sahilParams.skip_last_15m_entries !== false}
                 onChange={(e) =>
                   setSahilParams((p) => ({ ...p, skip_last_15m_entries: e.target.checked }))
@@ -1090,10 +1104,22 @@ export function BacktestLab({
               />
               Skip 15:15 IST Closing-Bar Entries
             </label>
-            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+            <label
+              className={`col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] ${
+                strategyKey === "gfs_standard" || strategyKey === "gfs_advance"
+                  ? "cursor-not-allowed text-slate-500 opacity-60"
+                  : "text-slate-300"
+              }`}
+              title={
+                strategyKey === "gfs_standard" || strategyKey === "gfs_advance"
+                  ? "Intraday 1H execution only"
+                  : undefined
+              }
+            >
               <input
                 type="checkbox"
                 data-testid="bt-skip-midday-chop"
+                disabled={strategyKey === "gfs_standard" || strategyKey === "gfs_advance"}
                 checked={Boolean(sahilParams.skip_midday_chop)}
                 onChange={(e) =>
                   setSahilParams((p) => ({ ...p, skip_midday_chop: e.target.checked }))
@@ -1101,10 +1127,22 @@ export function BacktestLab({
               />
               Skip Midday Chop (11:15–13:15)
             </label>
-            <label className="col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] text-slate-300">
+            <label
+              className={`col-span-2 inline-flex items-center gap-1.5 font-sans text-[11px] ${
+                strategyKey === "gfs_standard" || strategyKey === "gfs_advance"
+                  ? "cursor-not-allowed text-slate-500 opacity-60"
+                  : "text-slate-300"
+              }`}
+              title={
+                strategyKey === "gfs_standard" || strategyKey === "gfs_advance"
+                  ? "Intraday 1H execution only"
+                  : undefined
+              }
+            >
               <input
                 type="checkbox"
                 data-testid="bt-morning-only"
+                disabled={strategyKey === "gfs_standard" || strategyKey === "gfs_advance"}
                 checked={Boolean(sahilParams.morning_only_entries)}
                 onChange={(e) =>
                   setSahilParams((p) => ({ ...p, morning_only_entries: e.target.checked }))
@@ -1147,7 +1185,7 @@ export function BacktestLab({
               Block Opposing RSI(14) Divergence (1D / 1H)
             </label>
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* April 2026 Cost & Capital */}
@@ -2469,8 +2507,22 @@ export function BacktestLab({
                                     {tr.candle_pattern || "—"}
                                   </div>
                                   {tr.rsi_div_tag && tr.rsi_div_tag !== "NONE" && (
-                                    <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1 py-0.5 text-[9px] font-semibold text-cyan-200">
+                                    <span
+                                      title={tr.divergence_note || tr.divergence_suggestion || undefined}
+                                      className={`rounded border px-1 py-0.5 text-[9px] font-semibold ${
+                                        (tr.divergence_priority ?? 0) >= 2
+                                          ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                                          : (tr.divergence_priority ?? 0) === 1
+                                            ? "border-teal-500/45 bg-teal-500/15 text-teal-200"
+                                            : (tr.divergence_priority ?? 0) < 0
+                                              ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                                              : "border-cyan-500/40 bg-cyan-500/15 text-cyan-200"
+                                      }`}
+                                    >
                                       {tr.rsi_div_tag}
+                                      {(tr.divergence_priority ?? 0) !== 0
+                                        ? ` (${(tr.divergence_priority ?? 0) > 0 ? "+" : ""}${tr.divergence_priority})`
+                                        : ""}
                                     </span>
                                   )}
                                 </div>

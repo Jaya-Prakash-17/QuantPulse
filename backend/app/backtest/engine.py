@@ -33,7 +33,10 @@ from backend.app.backtest.metrics import (
     compute_split_performance,
 )
 from backend.app.backtest.monte_carlo import MonteCarloResult, run_monte_carlo
-from backend.app.indicators.divergence import divergence_tags_by_bar
+from backend.app.indicators.divergence import (
+    classify_universal_divergence,
+    divergence_tags_by_bar,
+)
 from backend.app.indicators.technical import (
     adx_dmi,
     atr,
@@ -166,7 +169,10 @@ class SimulatedBacktestTrade:
     rsi_div_tag: str = "NONE"
     rsi_div_daily: str = "NONE"
     rsi_div_hourly: str = "NONE"
+    rsi_div_weekly: str = "NONE"
     divergence_priority: int = 0
+    divergence_suggestion: str = "NEUTRAL"
+    divergence_note: str = ""
     is_open_mtm: bool = False
     rollover_count: int = 0
     rollover_charges: float = 0.0
@@ -207,7 +213,10 @@ class _PendingOrder:
     rsi_div_tag: str = "NONE"
     rsi_div_daily: str = "NONE"
     rsi_div_hourly: str = "NONE"
+    rsi_div_weekly: str = "NONE"
     divergence_priority: int = 0
+    divergence_suggestion: str = "NEUTRAL"
+    divergence_note: str = ""
     pattern_invalidation_level: float | None = None
 
 
@@ -239,7 +248,10 @@ class _OpenPosition:
     rsi_div_tag: str = "NONE"
     rsi_div_daily: str = "NONE"
     rsi_div_hourly: str = "NONE"
+    rsi_div_weekly: str = "NONE"
     divergence_priority: int = 0
+    divergence_suggestion: str = "NEUTRAL"
+    divergence_note: str = ""
     rollover_count: int = 0
     rollover_charges: float = 0.0
     rollover_slippage: float = 0.0
@@ -962,7 +974,10 @@ class BacktestEngine:
                                 rsi_div_tag=pending.rsi_div_tag,
                                 rsi_div_daily=pending.rsi_div_daily,
                                 rsi_div_hourly=pending.rsi_div_hourly,
+                                rsi_div_weekly=pending.rsi_div_weekly,
                                 divergence_priority=pending.divergence_priority,
+                                divergence_suggestion=pending.divergence_suggestion,
+                                divergence_note=pending.divergence_note,
                             )
                             # Conservative intra-bar check on entry bar (BT-001)
                             entry_daily_slice = (
@@ -1092,7 +1107,10 @@ class BacktestEngine:
                         rsi_div_tag=sig.rsi_div_tag,
                         rsi_div_daily=sig.rsi_div_daily,
                         rsi_div_hourly=sig.rsi_div_hourly,
+                        rsi_div_weekly=sig.rsi_div_weekly,
                         divergence_priority=sig.divergence_priority,
+                        divergence_suggestion=sig.divergence_suggestion,
+                        divergence_note=sig.divergence_note,
                         pattern_invalidation_level=pat_inv_lvl,
                     )
 
@@ -1644,7 +1662,10 @@ class BacktestEngine:
             rsi_div_tag=pos.rsi_div_tag,
             rsi_div_daily=pos.rsi_div_daily,
             rsi_div_hourly=pos.rsi_div_hourly,
+            rsi_div_weekly=pos.rsi_div_weekly,
             divergence_priority=pos.divergence_priority,
+            divergence_suggestion=pos.divergence_suggestion,
+            divergence_note=pos.divergence_note,
         )
 
     @staticmethod
@@ -1851,15 +1872,23 @@ class BacktestEngine:
             if strategy_key == "mod_bb_pullback" and e_len > 0
             else np.empty(0, dtype=float)
         )
-        is_custom_cache = strategy_key == "master_mtf_custom"
         is_gfs_cache = strategy_key in GFS_STRATEGY_KEYS
-        is_daily_exec = (
-            is_gfs_cache or style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+        is_swing_scanner_cache = strategy_key in (
+            "adx_3atr_swing",
+            "mod_bb_pullback",
+            "range_retest",
+            "ema_score_leader",
         )
-        need_div = is_custom_cache or is_gfs_cache or params.block_opposing_divergence
+        is_daily_exec = (
+            is_gfs_cache
+            or is_swing_scanner_cache
+            or style in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+        )
+        # V2.3: Universal causal RSI(14) divergence precomputed for ALL 8 strategies (advisory only
+        # unless params.block_opposing_divergence is True).
         e_div_tags = (
             divergence_tags_by_bar(exec_closed, rsi_period=14)
-            if e_len > 0 and need_div and not is_daily_exec
+            if e_len > 0 and not is_daily_exec
             else []
         )
         gfs_arrays: GfsArrays | None = (
@@ -1887,12 +1916,25 @@ class BacktestEngine:
                 np.searchsorted(daily_close_ns, exec_ns, side="right") - 1,
                 dtype=np.int64,
             )
-            if need_div:
-                d_div_raw = [str(t) for t in divergence_tags_by_bar(daily_closed, rsi_period=14)]
-        elif is_daily_exec and need_div and e_len > 0:
-            # Daily-exec style without separate daily_df: map 1:1 from exec_closed
+            d_div_raw = [str(t) for t in divergence_tags_by_bar(daily_closed, rsi_period=14)]
+        elif is_daily_exec and e_len > 0:
             d_close_idx_arr = np.arange(e_len, dtype=np.int64)
             d_div_raw = [str(t) for t in divergence_tags_by_bar(exec_closed, rsi_period=14)]
+        w_div_raw: list[str] = []
+        w_close_idx_arr: NDArray[np.int64] = np.full(e_len, -1, dtype=np.int64)
+        if (
+            is_daily_exec
+            and weekly_closed is not None
+            and weekly_close_ns is not None
+            and not weekly_closed.empty
+            and len(weekly_close_ns) > 0
+            and len(exec_ns) == e_len
+        ):
+            w_close_idx_arr = np.asarray(
+                np.searchsorted(weekly_close_ns, exec_ns, side="right") - 1,
+                dtype=np.int64,
+            )
+            w_div_raw = [str(t) for t in divergence_tags_by_bar(weekly_closed, rsi_period=14)]
         eff_regime_mode = resolve_regime_gate_mode(params)
         eff_nifty_arrays: RegimeArrays | None
         if nifty_regime_arrays is not None:
@@ -1951,6 +1993,9 @@ class BacktestEngine:
             "e_div_tags": e_div_tags,
             "d_div_raw": d_div_raw,
             "d_close_idx": d_close_idx_arr,
+            "w_div_raw": w_div_raw,
+            "w_close_idx": w_close_idx_arr,
+            "is_daily_exec": is_daily_exec,
             "daily_closed_ref": (
                 daily_closed
                 if daily_closed is not None
@@ -2002,10 +2047,63 @@ class BacktestEngine:
             rsi_div_tag: str = "NONE",
             rsi_div_daily: str = "NONE",
             rsi_div_hourly: str = "NONE",
+            rsi_div_weekly: str = "NONE",
             divergence_priority: int = 0,
+            divergence_suggestion: str = "NEUTRAL",
+            divergence_note: str = "",
             pattern_high: float | None = None,
             pattern_low: float | None = None,
         ) -> StrategySignalResult:
+            if (
+                rsi_div_daily == "NONE"
+                and rsi_div_hourly == "NONE"
+                and rsi_div_weekly == "NONE"
+                and divergence_note == ""
+            ):
+                _d_idx_a = cache.get("d_close_idx")
+                _d_i = (
+                    int(_d_idx_a[bar_idx])
+                    if _d_idx_a is not None and bar_idx < len(_d_idx_a)
+                    else -1
+                )
+                _d_raw = cache.get("d_div_raw") or []
+                _d_tag = str(_d_raw[_d_i]) if 0 <= _d_i < len(_d_raw) else "NONE"
+                if bool(cache.get("is_daily_exec")):
+                    _w_idx_a = cache.get("w_close_idx")
+                    _w_i = (
+                        int(_w_idx_a[bar_idx])
+                        if _w_idx_a is not None and bar_idx < len(_w_idx_a)
+                        else -1
+                    )
+                    _w_raw = cache.get("w_div_raw") or []
+                    _w_tag = str(_w_raw[_w_i]) if 0 <= _w_i < len(_w_raw) else "NONE"
+                    _u = classify_universal_divergence(
+                        direction=direction,
+                        htf_div=_w_tag,
+                        ltf_div=_d_tag,
+                        htf_label="1W",
+                        ltf_label="1D",
+                    )
+                    rsi_div_weekly = _w_tag
+                    rsi_div_daily = _d_tag
+                    rsi_div_hourly = "NONE"
+                else:
+                    _e_raw = cache.get("e_div_tags") or []
+                    _h_tag = str(_e_raw[bar_idx]) if bar_idx < len(_e_raw) else "NONE"
+                    _u = classify_universal_divergence(
+                        direction=direction,
+                        htf_div=_d_tag,
+                        ltf_div=_h_tag,
+                        htf_label="1D",
+                        ltf_label="1H",
+                    )
+                    rsi_div_daily = _d_tag
+                    rsi_div_hourly = _h_tag
+                    rsi_div_weekly = "NONE"
+                rsi_div_tag = _u.primary_tag
+                divergence_priority = _u.divergence_priority
+                divergence_suggestion = _u.divergence_suggestion
+                divergence_note = _u.divergence_note
             return StrategySignalResult(
                 symbol=symbol,
                 segment=segment,
@@ -2036,7 +2134,10 @@ class BacktestEngine:
                 rsi_div_tag=rsi_div_tag,
                 rsi_div_daily=rsi_div_daily,
                 rsi_div_hourly=rsi_div_hourly,
+                rsi_div_weekly=rsi_div_weekly,
                 divergence_priority=divergence_priority,
+                divergence_suggestion=divergence_suggestion,
+                divergence_note=divergence_note,
                 pattern_high=pattern_high,
                 pattern_low=pattern_low,
             )
@@ -2221,6 +2322,14 @@ class BacktestEngine:
             )
             d_div_raw = cache.get("d_div_raw") or []
             daily_div_i = str(d_div_raw[d_idx_i]) if 0 <= d_idx_i < len(d_div_raw) else "NONE"
+            w_idx_arr = cache.get("w_close_idx")
+            w_idx_i = (
+                int(w_idx_arr[bar_idx])
+                if w_idx_arr is not None and bar_idx < len(w_idx_arr)
+                else -1
+            )
+            w_div_raw = cache.get("w_div_raw") or []
+            weekly_div_i = str(w_div_raw[w_idx_i]) if 0 <= w_idx_i < len(w_div_raw) else "NONE"
             gfs_block: str | None = None
             for d in eff_directions:
                 res = evaluate_gfs_bar(
@@ -2240,7 +2349,7 @@ class BacktestEngine:
                 if not res.matched:
                     gfs_block = gfs_block or res.block_key
                     continue
-                is_opp_div, div_prio = compute_divergence_alignment(
+                is_opp_div, _ = compute_divergence_alignment(
                     direction=d,
                     daily_div=daily_div_i,
                     hourly_div="NONE",
@@ -2251,6 +2360,13 @@ class BacktestEngine:
                 if res.entry_price is None or res.stop_loss is None or res.lot1_target is None:
                     gfs_block = gfs_block or "momentum_no_pullback"
                     continue
+                udiv_gfs = classify_universal_divergence(
+                    direction=d,
+                    htf_div=weekly_div_i,
+                    ltf_div=daily_div_i,
+                    htf_label="1W",
+                    ltf_label="1D",
+                )
                 return (
                     _make_sig(
                         d,
@@ -2262,10 +2378,13 @@ class BacktestEngine:
                         r5_grade="A" if res.pattern_tier in (1, 2) else "B",
                         confirm_status=res.confirm_status,
                         confirm_level=res.confirm_level,
-                        rsi_div_tag=daily_div_i,
+                        rsi_div_tag=udiv_gfs.primary_tag,
                         rsi_div_daily=daily_div_i,
                         rsi_div_hourly="NONE",
-                        divergence_priority=div_prio,
+                        rsi_div_weekly=weekly_div_i,
+                        divergence_priority=udiv_gfs.divergence_priority,
+                        divergence_suggestion=udiv_gfs.divergence_suggestion,
+                        divergence_note=udiv_gfs.divergence_note,
                         pattern_high=res.pattern_high,
                         pattern_low=res.pattern_low,
                     ),
@@ -2420,7 +2539,7 @@ class BacktestEngine:
             if not obv_ok:
                 first_block = first_block or "obv_divergence"
                 continue
-            is_opp_div, div_prio = (
+            is_opp_div, _ = (
                 compute_divergence_alignment(
                     direction=d,
                     daily_div=daily_div_i,
@@ -2432,6 +2551,16 @@ class BacktestEngine:
             if params.block_opposing_divergence and is_opp_div:
                 first_block = first_block or "opposing_divergence_blocked"
                 continue
+            if is_custom:
+                udiv_core = classify_universal_divergence(
+                    direction=d,
+                    htf_div=daily_div_i,
+                    ltf_div=hourly_div_i,
+                    htf_label="1D",
+                    ltf_label="1H",
+                )
+            else:
+                udiv_core = None
             if (
                 is_custom
                 and pa.confirm_status == "WAIT_CLOSE_CONFIRM"
@@ -2493,10 +2622,14 @@ class BacktestEngine:
                         r5_grade=r5_grade,
                         confirm_status=pa.confirm_status,
                         confirm_level=pa.confirm_level,
-                        rsi_div_tag=div_tag_i,
+                        rsi_div_tag=udiv_core.primary_tag if udiv_core else div_tag_i,
                         rsi_div_daily=daily_div_i,
                         rsi_div_hourly=hourly_div_i,
-                        divergence_priority=div_prio,
+                        divergence_priority=udiv_core.divergence_priority if udiv_core else 0,
+                        divergence_suggestion=(
+                            udiv_core.divergence_suggestion if udiv_core else "NEUTRAL"
+                        ),
+                        divergence_note=udiv_core.divergence_note if udiv_core else "",
                         pattern_high=pa.pattern_high,
                         pattern_low=pa.pattern_low,
                     ),

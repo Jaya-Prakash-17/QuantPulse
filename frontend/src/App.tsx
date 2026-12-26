@@ -27,6 +27,10 @@ const StrategiesCatalogPage = lazy(async () => {
   const mod = await import("./components/StrategiesCatalogPage");
   return { default: mod.StrategiesCatalogPage };
 });
+const SetupAdvisor = lazy(async () => {
+  const mod = await import("./components/SetupAdvisor");
+  return { default: mod.SetupAdvisor };
+});
 import type {
   CircuitState,
   ScreenerSignalRow,
@@ -253,6 +257,17 @@ export function App({ apiClient }: AppProps) {
           onInspectSymbol={handleInspectSymbol}
           onOptionsAlertChange={setOptionsRegimeAlert}
         />
+      )}
+
+      {activeScreen === "advisor" && (
+        <Suspense fallback={<div className="bento-card h-64 animate-pulse p-4" aria-busy="true" />}>
+          <SetupAdvisor
+            api={api}
+            exchange={exchange}
+            defaultSegment={segment}
+            defaultStyle={styleProfile}
+          />
+        </Suspense>
       )}
 
       {activeScreen === "charts" && (

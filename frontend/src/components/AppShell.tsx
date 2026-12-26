@@ -6,6 +6,7 @@ import {
   BookOpenCheck,
   Calculator,
   CandlestickChart,
+  Compass,
   Database,
   LayoutGrid,
   Search,
@@ -49,6 +50,7 @@ const NAV_ITEMS: ReadonlyArray<{
   icon: typeof LayoutGrid;
 }> = [
   { id: "screener", label: "Screener", icon: LayoutGrid },
+  { id: "advisor", label: "Setup Advisor", icon: Compass },
   { id: "charts", label: "Charts", icon: CandlestickChart },
   { id: "backtest", label: "Backtest", icon: BarChart3 },
   { id: "risk_journal", label: "Paper Book", icon: BookOpen },

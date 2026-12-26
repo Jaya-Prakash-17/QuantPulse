@@ -133,6 +133,140 @@ def _compute_pivot_masks(
     return low_mask, high_mask
 
 
+_BULL_DIV_TAGS: frozenset[str] = frozenset({"BULL_DIV", "HID_BULL"})
+_BEAR_DIV_TAGS: frozenset[str] = frozenset({"BEAR_DIV", "HID_BEAR"})
+
+UniversalDivergenceSuggestion = Literal[
+    "STRONG_CONFLUENCE_DUAL_TF",
+    "CONFLUENCE_SINGLE_TF",
+    "NEUTRAL",
+    "CAUTION_OPPOSING_SINGLE_TF",
+    "CAUTION_OPPOSING_DUAL_TF",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class UniversalDivergenceContext:
+    """Unified dual-TF RSI(14) divergence priority & advisory metadata (V2.3)."""
+
+    primary_tag: str
+    htf_div: str
+    ltf_div: str
+    htf_label: str
+    ltf_label: str
+    is_opposing: bool
+    divergence_priority: int
+    divergence_suggestion: UniversalDivergenceSuggestion
+    divergence_note: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "primary_tag": self.primary_tag,
+            "htf_div": self.htf_div,
+            "ltf_div": self.ltf_div,
+            "htf_label": self.htf_label,
+            "ltf_label": self.ltf_label,
+            "is_opposing": self.is_opposing,
+            "divergence_priority": self.divergence_priority,
+            "divergence_suggestion": self.divergence_suggestion,
+            "divergence_note": self.divergence_note,
+        }
+
+
+def _div_sentiment_label(tag: str) -> str:
+    if tag == "BULL_DIV":
+        return "Bullish"
+    if tag == "HID_BULL":
+        return "Hidden Bullish"
+    if tag == "BEAR_DIV":
+        return "Bearish"
+    if tag == "HID_BEAR":
+        return "Hidden Bearish"
+    return "None"
+
+
+def classify_universal_divergence(
+    *,
+    direction: str,
+    htf_div: str | None,
+    ltf_div: str | None,
+    htf_label: str = "1D",
+    ltf_label: str = "1H",
+) -> UniversalDivergenceContext:
+    """Classify dual-TF RSI(14) divergence into priority (+2..-2) & advisory note.
+
+    Strictly pure and advisory-only; callers decide whether to hard-block when
+    ``is_opposing`` is True (e.g., ``params.block_opposing_divergence``).
+    """
+    h_tag = str(htf_div or "NONE")
+    l_tag = str(ltf_div or "NONE")
+    is_long = direction.upper() == "LONG"
+    aligned = _BULL_DIV_TAGS if is_long else _BEAR_DIV_TAGS
+    opposing = _BEAR_DIV_TAGS if is_long else _BULL_DIV_TAGS
+
+    h_score = 1 if h_tag in aligned else (-1 if h_tag in opposing else 0)
+    l_score = 1 if l_tag in aligned else (-1 if l_tag in opposing else 0)
+    priority = h_score + l_score
+    is_opposing = (h_score < 0) or (l_score < 0)
+
+    # Prefer aligned > opposing, LTF > HTF for primary_tag
+    if l_score > 0:
+        primary_tag = l_tag
+    elif h_score > 0:
+        primary_tag = h_tag
+    elif l_score < 0:
+        primary_tag = l_tag
+    elif h_score < 0:
+        primary_tag = h_tag
+    else:
+        primary_tag = "NONE"
+
+    suggestion: UniversalDivergenceSuggestion
+    note: str
+    if priority == 2:
+        suggestion = "STRONG_CONFLUENCE_DUAL_TF"
+        lbl = _div_sentiment_label(primary_tag)
+        note = f"Aligned {lbl} RSI(14) Div on {htf_label} + {ltf_label} — Priority Boost (+2)"
+    elif priority == 1:
+        suggestion = "CONFLUENCE_SINGLE_TF"
+        tf_hit = ltf_label if l_score > 0 else htf_label
+        lbl = _div_sentiment_label(primary_tag)
+        note = f"Aligned {lbl} RSI(14) Div on {tf_hit} — Priority Boost (+1)"
+    elif priority == -2:
+        suggestion = "CAUTION_OPPOSING_DUAL_TF"
+        lbl = _div_sentiment_label(primary_tag)
+        note = (
+            f"Strong Caution: {lbl} RSI(14) Div on {htf_label} + {ltf_label} "
+            "— Avoid/Tighten (-2)"
+        )
+    elif priority == -1:
+        suggestion = "CAUTION_OPPOSING_SINGLE_TF"
+        tf_hit = ltf_label if l_score < 0 else htf_label
+        lbl = _div_sentiment_label(primary_tag)
+        note = f"Caution: {lbl} RSI(14) Div on {tf_hit} — Wait/Tighten SL (-1)"
+    elif h_score != 0 and l_score != 0:
+        suggestion = "NEUTRAL"
+        note = (
+            f"Mixed RSI(14) Div ({htf_label}: {_div_sentiment_label(h_tag)}, "
+            f"{ltf_label}: {_div_sentiment_label(l_tag)}) — Neutral (0)"
+        )
+    else:
+        suggestion = "NEUTRAL"
+        note = "No active RSI(14) divergence"
+
+    return UniversalDivergenceContext(
+        primary_tag=primary_tag,
+        htf_div=h_tag,
+        ltf_div=l_tag,
+        htf_label=htf_label,
+        ltf_label=ltf_label,
+        is_opposing=is_opposing,
+        divergence_priority=priority,
+        divergence_suggestion=suggestion,
+        divergence_note=note,
+    )
+
+
 def detect_rsi_divergences(
     df: pd.DataFrame,
     *,

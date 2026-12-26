@@ -158,6 +158,7 @@ _TRADE_HEADERS: list[str] = [
     "RSI Div (1D)",
     "RSI Div (1H)",
     "Div Priority",
+    "Div Suggestion",
 ]
 
 
@@ -198,6 +199,7 @@ def _trade_to_row(tr: dict[str, Any]) -> list[Any]:
         sanitize_spreadsheet_cell(str(tr.get("rsi_div_daily") or "NONE")),
         sanitize_spreadsheet_cell(str(tr.get("rsi_div_hourly") or "NONE")),
         int(tr.get("divergence_priority") or 0),
+        sanitize_spreadsheet_cell(str(tr.get("divergence_suggestion") or "NEUTRAL")),
     ]
 
 

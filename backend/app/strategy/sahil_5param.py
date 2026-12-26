@@ -383,7 +383,10 @@ class StrategySignalResult:
     pattern_low: float | None = None
     rsi_div_daily: str = "NONE"
     rsi_div_hourly: str = "NONE"
+    rsi_div_weekly: str = "NONE"
     divergence_priority: int = 0
+    divergence_suggestion: str = "NEUTRAL"
+    divergence_note: str = ""
     regime_status: str = "BYPASSED"
 
 

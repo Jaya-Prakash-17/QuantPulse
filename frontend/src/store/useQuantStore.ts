@@ -97,6 +97,14 @@ export interface QuickCalcDraft {
   entryTimeIst?: string | null;
 }
 
+export interface SetupAdvisorDraft {
+  symbol?: string;
+  segment?: Segment;
+  strategyKey?: string;
+  styleProfile?: StyleProfile;
+  direction?: "BOTH" | Direction;
+}
+
 interface QuantStoreState {
   // Navigation & Top Context
   activeScreen: NavScreenId;
@@ -105,6 +113,7 @@ interface QuantStoreState {
   fxDrawerOpen: boolean;
   quickCalcOpen: boolean;
   quickCalcDraft: QuickCalcDraft | null;
+  advisorDraft: SetupAdvisorDraft | null;
   savedBacktestPresets: BacktestSavedPreset[];
 
   // Shared Market & Screener Context
@@ -139,6 +148,7 @@ interface QuantStoreState {
   setFxDrawerOpen: (open: boolean) => void;
   openQuickCalc: (draft?: QuickCalcDraft | null) => void;
   closeQuickCalc: () => void;
+  openSetupAdvisor: (draft: SetupAdvisorDraft) => void;
   saveBacktestPreset: (preset: BacktestSavedPreset) => void;
   deleteBacktestPreset: (id: string) => void;
   setStrategyKey: (key: string) => void;
@@ -202,6 +212,7 @@ export const useQuantStore = create<QuantStoreState>()(
       fxDrawerOpen: false,
       quickCalcOpen: false,
       quickCalcDraft: null,
+      advisorDraft: null,
       savedBacktestPresets: loadPersistedPresets(),
 
       strategyKey: "sahil_5param",
@@ -253,6 +264,12 @@ export const useQuantStore = create<QuantStoreState>()(
       openQuickCalc: (draft = null) =>
         set({ quickCalcOpen: true, quickCalcDraft: draft ?? get().quickCalcDraft }),
       closeQuickCalc: () => set({ quickCalcOpen: false }),
+      openSetupAdvisor: (draft) =>
+        set({
+          previousScreen: get().activeScreen !== "advisor" ? get().activeScreen : get().previousScreen,
+          activeScreen: "advisor",
+          advisorDraft: draft,
+        }),
       saveBacktestPreset: (preset) =>
         set((state) => {
           const next = [...state.savedBacktestPresets.filter((p) => p.id !== preset.id), preset];

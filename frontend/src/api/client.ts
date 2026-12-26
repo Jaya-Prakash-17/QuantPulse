@@ -195,6 +195,16 @@ export class QuantPulseApiClient {
     return this.requestJson<ScreenerScanResponse>("POST", "/api/v1/screener/scan", payload);
   }
 
+  async evaluateSetup(
+    payload: import("../types/api").SetupEvaluatePayload,
+  ): Promise<import("../types/api").SetupEvaluateResponse> {
+    return this.requestJson<import("../types/api").SetupEvaluateResponse>(
+      "POST",
+      "/api/v1/screener/evaluate",
+      payload,
+    );
+  }
+
   async syncBhavcopyEod(payload?: {
     days_back?: number;
     segment?: "CM" | "FO" | "BOTH";

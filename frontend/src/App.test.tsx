@@ -1402,8 +1402,8 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect((screen.getByTestId("bt-regime-gate-mode") as HTMLSelectElement).value).toBe(
         "ema_20_50_200",
       );
-      expect((screen.getByTestId("bt-min-sl-pct") as HTMLInputElement).value).toBe("1.5");
-      expect((screen.getByTestId("bt-skip-midday-chop") as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByTestId("bt-min-sl-pct") as HTMLInputElement).value).toBe("3");
+      expect((screen.getByTestId("bt-skip-midday-chop") as HTMLInputElement).checked).toBe(true);
       expect((screen.getByTestId("bt-block-opposing-div") as HTMLInputElement).checked).toBe(
         true,
       );
@@ -1416,13 +1416,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     const sp = sent.sahil_params as Record<string, unknown>;
     expect(sp.sl_mode).toBe("daily_swing_low");
     expect(sp.swing_lookback).toBe(5);
-    expect(sp.min_sl_pct).toBe(1.5);
-    expect(sp.skip_midday_chop).toBe(false);
+    expect(sp.min_sl_pct).toBe(3);
+    expect(sp.skip_midday_chop).toBe(true);
     expect(sp.regime_gate_mode).toBe("ema_20_50_200");
     expect(sp.regime_gate_enabled).toBe(true);
     expect(sp.block_opposing_divergence).toBe(true);
     expect(sp.lot1_rr).toBe(2);
-    expect(sp.candle_tier_filter).toBe("TIER_1_2");
+    expect(sp.candle_tier_filter).toBe("TIER_1");
   });
 
   it("V2.2c: Quick Risk Calculator computes 0 ms live sizing, guardrails, and copies summary", async () => {
@@ -1626,5 +1626,103 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
 
     expect(lotFetchCount).toBe(1);
     expect(lotInput.value).toBe("750");
+  });
+
+  it("V2.3: Setup Advisor evaluates verdict, rule checks, divergence card & AUDIT22-04 disables intraday toggles on GFS", async () => {
+    const { fetchMock } = createMockFetch();
+    const v23Fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/screener/evaluate")) {
+        return new Response(
+          JSON.stringify({
+            symbol: "RELIANCE",
+            segment: "FNO",
+            strategy_key: "gfs_standard",
+            strategy_label: "GFS Standard (RSI 40)",
+            style_profile: "positional",
+            evaluated_at_bar_close_iso: "2026-12-22T10:00:00+00:00",
+            last_close_price: 1350.0,
+            lot_size: 250,
+            data_mode: "GFS_1M_1W_1D",
+            recommended_direction: "LONG",
+            evaluations: [
+              {
+                direction: "LONG",
+                verdict: "WAIT_FOR_CONFIRMATION",
+                verdict_label: "WAIT FOR CONFIRMATION",
+                verdict_summary: "Setup ready — place stop trigger > ₹1,355.00 (3-bar TTL).",
+                tf_score: 3,
+                action_plan: {
+                  entry_price: 1355.0,
+                  confirm_level: 1355.0,
+                  confirm_status: "HIGH_BREAK_STOP",
+                  stop_loss: 1300.0,
+                  sl_pct: 4.06,
+                  lot1_target: 1465.0,
+                  lot1_rr: 2.0,
+                  lot2_trail_rule: "5-Bar Daily Swing Low/High (Breakeven armed after Lot 1)",
+                  risk_per_share: 55.0,
+                  one_r_inr: 19230.77,
+                  recommended_qty: 250,
+                  recommended_lots: 1,
+                  position_notional_inr: 338750.0,
+                  sizing_note: "1 F&O lot(s) (250 qty)",
+                },
+                divergence: {
+                  primary_tag: "BULL_DIV",
+                  htf_div: "BULL_DIV",
+                  ltf_div: "HID_BULL",
+                  htf_label: "1W",
+                  ltf_label: "1D",
+                  is_opposing: false,
+                  divergence_priority: 2,
+                  divergence_suggestion: "STRONG_CONFLUENCE_DUAL_TF",
+                  divergence_note: "Aligned Bullish RSI(14) Div on 1W + 1D — Priority Boost (+2)",
+                },
+                regime_status: "REGIME_OK",
+                rule_checks: [
+                  {
+                    rule_id: "gfs_monthly",
+                    rule_name: "Grandfather (1M RSI > 60)",
+                    status: "PASS",
+                    observed_value: "1M RSI(14): 66.4",
+                    reason: "Structural HTF momentum aligned.",
+                  },
+                ],
+                next_trigger_watch: "Break > ₹1,355.00 within 3 closed bars (HIGH_BREAK_STOP).",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", v23Fetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    // AUDIT22-04: Intraday checkboxes disabled on GFS strategies in BacktestLab
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    const btSel = await screen.findByTestId("backtest-strategy-select");
+    fireEvent.click(screen.getByTestId("toggle-global-properties-btn"));
+    fireEvent.change(btSel, { target: { value: "gfs_standard" } });
+    await waitFor(() => {
+      expect((screen.getByTestId("bt-skip-last-15m") as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByTestId("bt-skip-midday-chop") as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByTestId("bt-morning-only") as HTMLInputElement).disabled).toBe(true);
+    });
+
+    // Setup Advisor evaluation screen
+    fireEvent.click(screen.getByLabelText("Setup Advisor"));
+    const evalBtn = await screen.findByTestId("advisor-evaluate-btn");
+    fireEvent.click(evalBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("advisor-verdict-badge").textContent).toBe("WAIT FOR CONFIRMATION");
+      expect(screen.getByTestId("advisor-divergence-card").textContent).toContain("+2");
+      expect(screen.getByTestId("advisor-rules-table").textContent).toContain(
+        "Grandfather (1M RSI > 60)",
+      );
+    });
   });
 });
