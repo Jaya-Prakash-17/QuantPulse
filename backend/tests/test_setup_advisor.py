@@ -212,3 +212,146 @@ def test_evaluate_endpoint_rejects_unknown_strategy() -> None:
             json={"symbol": "RELIANCE", "strategy_key": "unknown_strat"},
         )
         assert resp.status_code == 422
+
+
+def test_audit23_02_gfs_opposing_weekly_div_is_advisory_not_hard_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = _synth_daily(35)
+    monkeypatch.setattr(
+        sa,
+        "_load_advisor_frames",
+        lambda *_a, **_kw: (sample, sample, sample, sample, sample, sample, "GFS_1M_1W_1D"),
+    )
+    monkeypatch.setattr(sa, "load_nifty_daily_regime_df", lambda _ex: pd.DataFrame())
+    monkeypatch.setattr(
+        sa,
+        "resolve_contract_lot_size",
+        lambda symbol, segment: (250 if segment == "FNO" else 1, "TEST", None),
+    )
+
+    for gfs_key in ("gfs_standard", "gfs_advance"):
+        # Opposing 1W div + clean 1D div -> NOT hard-blocked; advisory caution note preserved
+        weekly_opp = _mock_row(
+            strategy_key=gfs_key,
+            style_profile="positional",
+            status="SIGNAL_FIRED",
+            confirm_status="HIGH_BREAK_STOP",
+            confirm_level=1002.0,
+            needs_confirm=True,
+            rsi_div_weekly="BEAR_DIV",
+            rsi_div_daily="NONE",
+            rsi_div_hourly="NONE",
+        )
+        monkeypatch.setattr(
+            sa,
+            "evaluate_scanner_strategy",
+            lambda _row=weekly_opp, **_kw: dict(_row),
+        )
+        out_w = sa.evaluate_setup_advisor(
+            symbol="INFY",
+            segment="FNO",
+            strategy_key=gfs_key,
+            style_profile=StyleProfile.POSITIONAL,
+            direction="LONG",
+        )
+        ev_w = out_w["evaluations"][0]
+        assert ev_w["verdict"] in ("WAIT_FOR_CONFIRMATION", "ENTER_CONFIRMED")
+        assert ev_w["divergence"]["divergence_priority"] == -1
+        assert "Caution" in ev_w["divergence"]["divergence_note"]
+        div_check = next(c for c in ev_w["rule_checks"] if c["rule_id"] == "rsi_divergence")
+        assert div_check["status"] == "WAIT"
+
+        # Opposing 1D div (even with empty rejection_reason) -> hard-blocked with explicit reason
+        daily_opp = _mock_row(
+            strategy_key=gfs_key,
+            style_profile="positional",
+            status="SIGNAL_FIRED",
+            rejection_reason=None,
+            rsi_div_weekly="NONE",
+            rsi_div_daily="BEAR_DIV",
+            rsi_div_hourly="NONE",
+        )
+        monkeypatch.setattr(
+            sa,
+            "evaluate_scanner_strategy",
+            lambda _row=daily_opp, **_kw: dict(_row),
+        )
+        out_d = sa.evaluate_setup_advisor(
+            symbol="INFY",
+            segment="FNO",
+            strategy_key=gfs_key,
+            style_profile=StyleProfile.POSITIONAL,
+            direction="LONG",
+        )
+        ev_d = out_d["evaluations"][0]
+        assert ev_d["verdict"] == "IGNORE_AVOID"
+        assert "Opposing RSI(14) divergence (BEAR_DIV)" in ev_d["verdict_summary"]
+
+
+def test_audit23_05_eod_fallback_uses_weekly_daily_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = _synth_daily(35)
+    monkeypatch.setattr(
+        sa,
+        "_load_advisor_frames",
+        lambda *_a, **_kw: (
+            sample,
+            sample,
+            sample,
+            sample,
+            sample,
+            sample,
+            "POSITIONAL_EOD_FALLBACK",
+        ),
+    )
+    monkeypatch.setattr(sa, "load_nifty_daily_regime_df", lambda _ex: pd.DataFrame())
+    monkeypatch.setattr(
+        sa,
+        "resolve_contract_lot_size",
+        lambda symbol, segment: (1, "TEST", None),
+    )
+    fb_row = _mock_row(
+        strategy_key="sahil_5param",
+        style_profile="swing_core",
+        rsi_div_weekly="BULL_DIV",
+        rsi_div_daily="HID_BULL",
+        rsi_div_hourly="BEAR_DIV",
+    )
+    monkeypatch.setattr(
+        sa,
+        "evaluate_scanner_strategy",
+        lambda **_kw: dict(fb_row),
+    )
+    out = sa.evaluate_setup_advisor(
+        symbol="INFY",
+        segment="CASH",
+        strategy_key="sahil_5param",
+        style_profile=StyleProfile.SWING_CORE,
+        direction="LONG",
+    )
+    div = out["evaluations"][0]["divergence"]
+    assert div["htf_label"] == "1W"
+    assert div["ltf_label"] == "1D"
+    assert div["htf_div"] == "BULL_DIV"
+    assert div["ltf_div"] == "HID_BULL"
+    assert div["divergence_priority"] == 2
+
+
+def test_audit23_06_advisor_master_custom_defaults_match_test_b_winner() -> None:
+    cfg = sa.resolve_default_advisor_params("master_mtf_custom")
+    assert cfg.min_sl_pct == 3.0
+    assert cfg.max_sl_pct == 8.0
+    assert cfg.candle_tier_filter == "TIER_1"
+    assert cfg.runner_trail_mode == "daily_swing_low"
+    assert cfg.skip_last_15m_entries is True
+    assert cfg.skip_midday_chop is True
+    assert cfg.regime_gate_enabled is True
+    assert cfg.regime_gate_mode == "ema_20_50_200"
+    assert cfg.block_opposing_divergence is True
+    assert cfg.use_ranked_patterns is True
+    # Base MASTER_CUSTOM_DEFAULT_PARAMS in sahil_5param.py remains untouched
+    from backend.app.strategy.sahil_5param import MASTER_CUSTOM_DEFAULT_PARAMS
+
+    assert MASTER_CUSTOM_DEFAULT_PARAMS.min_sl_pct == 1.5

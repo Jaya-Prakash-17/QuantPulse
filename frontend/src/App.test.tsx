@@ -16,6 +16,7 @@ function resetTestStore() {
     previousScreen: null,
     commandPaletteOpen: false,
     fxDrawerOpen: false,
+    advisorDraft: null,
     strategyKey: "sahil_5param",
     styleProfile: "swing_core",
     exchange: "NSE",
@@ -1724,5 +1725,96 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
         "Grandfather (1M RSI > 60)",
       );
     });
+  });
+
+  it("AUDIT23-03: clicking Analyze Setup on row A then row B evaluates row B without stale closure", async () => {
+    const evalSymbols: string[] = [];
+    const { fetchMock } = createMockFetch({ withSignals: true });
+    const rowNavFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/screener/evaluate") && init?.body) {
+        const body = JSON.parse(String(init.body)) as { symbol: string };
+        evalSymbols.push(body.symbol);
+        return new Response(
+          JSON.stringify({
+            symbol: body.symbol,
+            segment: "FNO",
+            strategy_key: "sahil_5param",
+            strategy_label: "MASTER 5-Param MTF",
+            style_profile: "swing_core",
+            evaluated_at_bar_close_iso: "2026-12-22T10:00:00+00:00",
+            last_close_price: 1000.0,
+            lot_size: 250,
+            data_mode: "MTF_1H_EXEC",
+            recommended_direction: "NONE",
+            evaluations: [
+              {
+                direction: "LONG",
+                verdict: "IGNORE_AVOID",
+                verdict_label: "IGNORE / AVOID",
+                verdict_summary: `No setup for ${body.symbol}`,
+                tf_score: 1,
+                action_plan: {
+                  entry_price: null,
+                  confirm_level: null,
+                  confirm_status: "NONE",
+                  stop_loss: null,
+                  sl_pct: null,
+                  lot1_target: null,
+                  lot1_rr: 1.5,
+                  lot2_trail_rule: "ATR(5)",
+                  risk_per_share: null,
+                  one_r_inr: 1923.08,
+                  recommended_qty: 0,
+                  recommended_lots: 0,
+                  position_notional_inr: null,
+                  sizing_note: "N/A",
+                },
+                divergence: {
+                  primary_tag: "NONE",
+                  htf_div: "NONE",
+                  ltf_div: "NONE",
+                  htf_label: "1D",
+                  ltf_label: "1H",
+                  is_opposing: false,
+                  divergence_priority: 0,
+                  divergence_suggestion: "NEUTRAL",
+                  divergence_note: "No active RSI(14) divergence",
+                },
+                regime_status: "BYPASSED",
+                rule_checks: [],
+                next_trigger_watch: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", rowNavFetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    // Row A: CUMMINSIND
+    fireEvent.click(await screen.findByTestId("analyze-setup-btn-CUMMINSIND"));
+    await waitFor(() => expect(evalSymbols).toContain("CUMMINSIND"));
+    await waitFor(() =>
+      expect(
+        (screen.getByTestId("advisor-symbol-input") as HTMLInputElement).value,
+      ).toBe("CUMMINSIND"),
+    );
+
+    // Return to Screener and click Row B: SBIN (wait for mount refetch skeleton to clear)
+    fireEvent.click(screen.getByLabelText("Screener"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("screener-skeleton")).toBeNull();
+      expect(screen.getByTestId("analyze-setup-btn-SBIN")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("analyze-setup-btn-SBIN"));
+    await waitFor(() => expect(evalSymbols[evalSymbols.length - 1]).toBe("SBIN"));
+    expect(
+      (screen.getByTestId("advisor-symbol-input") as HTMLInputElement).value,
+    ).toBe("SBIN");
   });
 });

@@ -231,3 +231,129 @@ def test_sahil_5param_universal_div_annotation_preserves_zero_trade_change() -> 
             "CAUTION_OPPOSING_DUAL_TF",
         )
         assert tr.divergence_note != ""
+
+
+def test_audit23_01_sahil_5param_annotates_active_divergence_preserving_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.backtest import engine as eng_mod
+    from backend.tests.test_lookahead_invariance import _generate_synthetic_mtf_dataset
+
+    exec_1h, daily_1d, _ = _generate_synthetic_mtf_dataset()
+
+    def _run_with_tag(tag: str) -> list[Any]:
+        monkeypatch.setattr(
+            eng_mod,
+            "divergence_tags_by_bar",
+            lambda df, **_kw: [tag] * len(df),
+        )
+        rep = BacktestEngine().run(
+            symbol="SYNTH",
+            segment="CASH",
+            exchange="NSE",
+            strategy_key="sahil_5param",
+            style=StyleProfile.SWING_CORE,
+            trend_df=daily_1d,
+            momentum_df=exec_1h,
+            exec_df=exec_1h,
+            initial_capital=1_000_000.0,
+            lot_size=1,
+            directions=("LONG",),
+            run_mc=False,
+            start_date=date(2024, 1, 1),
+            sahil_params=SahilParams(),
+            daily_df=daily_1d,
+        )
+        return rep.list_of_trades
+
+    neutral_trades = _run_with_tag("NONE")
+    bull_trades = _run_with_tag("BULL_DIV")
+    bear_trades = _run_with_tag("BEAR_DIV")
+
+    assert len(neutral_trades) >= 2
+    assert len(bull_trades) == len(neutral_trades)
+    assert len(bear_trades) == len(neutral_trades)
+
+    for t0, tb, tr in zip(neutral_trades, bull_trades, bear_trades, strict=True):
+        # Trade entries, exits, and P&L stay bit-for-bit identical (V2.1 parity)
+        assert tb.entry_time_utc == t0.entry_time_utc
+        assert tb.exit_time_utc == t0.exit_time_utc
+        assert tb.entry_price == t0.entry_price
+        assert tb.initial_sl == t0.initial_sl
+        assert tb.net_pnl == t0.net_pnl
+        assert tr.entry_time_utc == t0.entry_time_utc
+        assert tr.exit_time_utc == t0.exit_time_utc
+        assert tr.net_pnl == t0.net_pnl
+
+        # Annotations accurately reflect active divergence on sahil_5param
+        assert tb.divergence_priority == 2
+        assert tb.divergence_suggestion == "STRONG_CONFLUENCE_DUAL_TF"
+        assert tb.rsi_div_daily == "BULL_DIV"
+        assert tb.rsi_div_hourly == "BULL_DIV"
+        assert tb.rsi_div_weekly == "NONE"
+
+        assert tr.divergence_priority == -2
+        assert tr.divergence_suggestion == "CAUTION_OPPOSING_DUAL_TF"
+        assert tr.rsi_div_daily == "BEAR_DIV"
+        assert tr.rsi_div_hourly == "BEAR_DIV"
+        assert tr.rsi_div_weekly == "NONE"
+
+
+def test_audit23_01_daily_exec_custom_uses_weekly_and_daily_div(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.backtest import engine as eng_mod
+    from backend.tests.test_lookahead_invariance import _generate_synthetic_mtf_dataset
+
+    exec_1h, daily_1d, _ = _generate_synthetic_mtf_dataset()
+    # Reuse synthetic daily frame resampled cleanly to 1W (UTC)
+    wk_df = (
+        daily_1d.set_index(pd.to_datetime(daily_1d["bar_open_time"], utc=True))
+        .resample("W-FRI")
+        .agg(
+            {
+                "bar_open_time": "first",
+                "bar_close_time": "last",
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+                "oi": "last",
+                "is_closed": "all",
+                "source": "first",
+            }
+        )
+        .dropna()
+        .reset_index(drop=True)
+    )
+    assert not exec_1h.empty
+    monkeypatch.setattr(
+        eng_mod,
+        "divergence_tags_by_bar",
+        lambda df, **_kw: ["BULL_DIV"] * len(df),
+    )
+    rep = BacktestEngine().run(
+        symbol="SYNTH",
+        segment="CASH",
+        exchange="NSE",
+        strategy_key="sahil_5param",
+        style=StyleProfile.POSITIONAL,
+        trend_df=wk_df,
+        momentum_df=daily_1d,
+        exec_df=daily_1d,
+        initial_capital=1_000_000.0,
+        lot_size=1,
+        directions=("LONG",),
+        run_mc=False,
+        start_date=date(2024, 1, 1),
+        sahil_params=SahilParams(),
+        daily_df=daily_1d,
+        weekly_df=wk_df,
+    )
+    for tr in rep.list_of_trades:
+        assert tr.rsi_div_hourly == "NONE"
+        assert tr.rsi_div_daily == "BULL_DIV"
+        assert tr.rsi_div_weekly in ("BULL_DIV", "NONE")
+        assert tr.divergence_priority >= 1
+        assert tr.divergence_suggestion != "NEUTRAL"

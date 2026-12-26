@@ -117,22 +117,6 @@ export function SetupAdvisor({
   const [error, setError] = useState<string | null>(null);
   const [watchlistMsg, setWatchlistMsg] = useState<string | null>(null);
 
-  // Sync draft passed from ScreenerDashboard 1-click "Analyze Setup"
-  useEffect(() => {
-    if (!advisorDraft) return;
-    if (advisorDraft.symbol) setSymbol(advisorDraft.symbol.toUpperCase());
-    if (advisorDraft.segment) setSegment(advisorDraft.segment);
-    if (advisorDraft.strategyKey) setStrategyKey(advisorDraft.strategyKey);
-    if (
-      advisorDraft.styleProfile &&
-      advisorDraft.styleProfile !== "day_trading" &&
-      advisorDraft.styleProfile !== "scalping"
-    ) {
-      setStyleProfile(advisorDraft.styleProfile);
-    }
-    if (advisorDraft.direction) setDirection(advisorDraft.direction);
-  }, [advisorDraft]);
-
   useEffect(() => {
     let cancelled = false;
     api
@@ -154,9 +138,19 @@ export function SetupAdvisor({
     };
   }, [api, exchange, segment]);
 
-  async function runEvaluation() {
-    const cleanSym = symbol.trim().toUpperCase();
+  async function runEvaluation(overrides?: {
+    symbol?: string;
+    segment?: Segment;
+    strategyKey?: string;
+    styleProfile?: StyleProfile;
+    direction?: "BOTH" | Direction;
+  }) {
+    const cleanSym = (overrides?.symbol ?? symbol).trim().toUpperCase();
     if (!cleanSym) return;
+    const nextSeg = overrides?.segment ?? segment;
+    const nextStrat = overrides?.strategyKey ?? strategyKey;
+    const nextStyle = overrides?.styleProfile ?? styleProfile;
+    const nextDir = overrides?.direction ?? direction;
     setLoading(true);
     setError(null);
     setWatchlistMsg(null);
@@ -165,10 +159,10 @@ export function SetupAdvisor({
       const res = await api.evaluateSetup({
         symbol: cleanSym,
         exchange,
-        segment,
-        strategy_key: strategyKey,
-        style_profile: styleProfile,
-        direction,
+        segment: nextSeg,
+        strategy_key: nextStrat,
+        style_profile: nextStyle,
+        direction: nextDir,
         capital: cap,
         risk_capital_mode: riskMode,
       });
@@ -185,13 +179,38 @@ export function SetupAdvisor({
     }
   }
 
-  // Auto-evaluate once when navigated from a Screener row
+  // Sync draft passed from ScreenerDashboard 1-click "Analyze Setup" and evaluate immediately
+  // using fresh draft values (no stale closure on rapid row-to-row navigation).
   useEffect(() => {
-    if (advisorDraft?.symbol) {
-      void runEvaluation();
+    if (!advisorDraft) return;
+    const nextSymbol = advisorDraft.symbol?.trim().toUpperCase();
+    const nextSegment = advisorDraft.segment;
+    const nextStrategyKey = advisorDraft.strategyKey;
+    const nextStyleProfile =
+      advisorDraft.styleProfile &&
+      advisorDraft.styleProfile !== "day_trading" &&
+      advisorDraft.styleProfile !== "scalping"
+        ? advisorDraft.styleProfile
+        : undefined;
+    const nextDirection = advisorDraft.direction;
+
+    if (nextSymbol) setSymbol(nextSymbol);
+    if (nextSegment) setSegment(nextSegment);
+    if (nextStrategyKey) setStrategyKey(nextStrategyKey);
+    if (nextStyleProfile) setStyleProfile(nextStyleProfile);
+    if (nextDirection) setDirection(nextDirection);
+
+    if (nextSymbol) {
+      void runEvaluation({
+        symbol: nextSymbol,
+        segment: nextSegment,
+        strategyKey: nextStrategyKey,
+        styleProfile: nextStyleProfile,
+        direction: nextDirection,
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [advisorDraft?.symbol, advisorDraft?.strategyKey, advisorDraft?.segment]);
+  }, [advisorDraft]);
 
   const activeEval: AdvisorDirectionEvaluation | null = useMemo(() => {
     if (!result || result.evaluations.length === 0) return null;

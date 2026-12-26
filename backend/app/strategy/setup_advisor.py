@@ -13,6 +13,7 @@ to deliver an instant, strategy-grounded 4-state verdict:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Literal
 
 import pandas as pd
@@ -33,6 +34,7 @@ from backend.app.strategy.sahil_5param import (
     STYLE_MATRIX,
     SahilParams,
     StyleProfile,
+    compute_divergence_alignment,
     resolve_regime_gate_mode,
 )
 from backend.app.strategy.swing_scanners import (
@@ -88,6 +90,21 @@ _HARD_FAIL_REASONS: frozenset[str] = frozenset(
 )
 
 
+ADVISOR_MASTER_CUSTOM_DEFAULT_PARAMS = replace(
+    MASTER_CUSTOM_DEFAULT_PARAMS,
+    min_sl_pct=3.0,
+    max_sl_pct=8.0,
+    candle_tier_filter="TIER_1",
+    runner_trail_mode="daily_swing_low",
+    skip_last_15m_entries=True,
+    skip_midday_chop=True,
+    regime_gate_enabled=True,
+    regime_gate_mode="ema_20_50_200",
+    block_opposing_divergence=True,
+    use_ranked_patterns=True,
+)
+
+
 def resolve_default_advisor_params(
     strategy_key: str,
     override: SahilParams | None = None,
@@ -98,7 +115,7 @@ def resolve_default_advisor_params(
     if strategy_key in GFS_STRATEGY_KEYS:
         return GFS_DEFAULT_PARAMS
     if strategy_key == "master_mtf_custom":
-        return MASTER_CUSTOM_DEFAULT_PARAMS
+        return ADVISOR_MASTER_CUSTOM_DEFAULT_PARAMS
     return SahilParams()
 
 
@@ -234,6 +251,7 @@ def _build_rule_checks(
     cfg: SahilParams,
     sl_pct: float | None,
     udiv_dict: dict[str, Any],
+    is_opposing_for_block: bool | None = None,
 ) -> list[dict[str, str]]:
     """Return ordered, strategy-specific PASS / WAIT / FAIL / INFO audit items."""
     checks: list[dict[str, str]] = []
@@ -435,7 +453,12 @@ def _build_rule_checks(
 
     # Universal RSI(14) Divergence Priority Check
     prio = int(udiv_dict["divergence_priority"])
-    div_blocked = bool(cfg.block_opposing_divergence and udiv_dict["is_opposing"])
+    opp_flag = (
+        bool(udiv_dict["is_opposing"])
+        if is_opposing_for_block is None
+        else is_opposing_for_block
+    )
+    div_blocked = bool(cfg.block_opposing_divergence and opp_flag)
     div_status = (
         "FAIL"
         if div_blocked
@@ -463,6 +486,7 @@ def _decide_verdict(
     cfg: SahilParams,
     sl_pct: float | None,
     is_opposing_div: bool,
+    udiv_primary_tag: str = "NONE",
 ) -> tuple[Verdict, str, str | None]:
     """Classify one direction's evaluation into the 4 canonical advisor verdicts."""
     status = str(row.get("status") or "REJECTED")
@@ -493,7 +517,15 @@ def _decide_verdict(
         or reason.startswith("OBV_")
         or status == "EXCLUDED"
     ):
-        msg = reason or ("Regime gate blocked" if regime_failed else "Setup disqualified")
+        msg = reason or (
+            "Regime gate blocked"
+            if regime_failed
+            else (
+                f"Opposing RSI(14) divergence ({udiv_primary_tag})"
+                if div_hard_blocked
+                else "Setup disqualified"
+            )
+        )
         return "IGNORE_AVOID", f"Avoid {direction}: {msg}.", None
 
     if status == "SIGNAL_FIRED":
@@ -708,11 +740,16 @@ def evaluate_setup_advisor(
             or strategy_key
             in ("adx_3atr_swing", "mod_bb_pullback", "range_retest", "ema_score_leader")
             or style_profile in (StyleProfile.POSITIONAL, StyleProfile.TREND_INVEST)
+            or data_mode == "POSITIONAL_EOD_FALLBACK"
         )
         htf_lbl = "1W" if is_daily else "1D"
         ltf_lbl = "1D" if is_daily else "1H"
-        htf_tag = str(row.get("rsi_div_weekly") if is_daily else row.get("rsi_div_daily") or "NONE")
-        ltf_tag = str(row.get("rsi_div_daily") if is_daily else row.get("rsi_div_hourly") or "NONE")
+        htf_tag = str(
+            (row.get("rsi_div_weekly") if is_daily else row.get("rsi_div_daily")) or "NONE"
+        )
+        ltf_tag = str(
+            (row.get("rsi_div_daily") if is_daily else row.get("rsi_div_hourly")) or "NONE"
+        )
         udiv = classify_universal_divergence(
             direction=d,
             htf_div=htf_tag,
@@ -721,13 +758,23 @@ def evaluate_setup_advisor(
             ltf_label=ltf_lbl,
         )
         udiv_dict = udiv.to_dict()
+        # GFS hard-blocks solely on opposing Daily (1D) divergence; 1W remains advisory
+        if strategy_key in GFS_STRATEGY_KEYS:
+            is_opp_for_block, _ = compute_divergence_alignment(
+                direction=d,
+                daily_div=ltf_tag,
+                hourly_div="NONE",
+            )
+        else:
+            is_opp_for_block = udiv.is_opposing
 
         verdict, summary, next_watch = _decide_verdict(
             strategy_key=strategy_key,
             row=row,
             cfg=cfg,
             sl_pct=sl_pct,
-            is_opposing_div=udiv.is_opposing,
+            is_opposing_div=is_opp_for_block,
+            udiv_primary_tag=udiv.primary_tag,
         )
         rule_checks = _build_rule_checks(
             strategy_key=strategy_key,
@@ -736,6 +783,7 @@ def evaluate_setup_advisor(
             cfg=cfg,
             sl_pct=sl_pct,
             udiv_dict=udiv_dict,
+            is_opposing_for_block=is_opp_for_block,
         )
         evaluations.append(
             {

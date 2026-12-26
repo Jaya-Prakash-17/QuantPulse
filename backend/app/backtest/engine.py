@@ -2500,7 +2500,6 @@ class BacktestEngine:
                 else "NONE"
             )
             daily_closed_ref = cache.get("daily_closed_ref")
-            div_tag_i = hourly_div_i if hourly_div_i != "NONE" else daily_div_i
 
             exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
             pa = evaluate_price_action(
@@ -2551,7 +2550,29 @@ class BacktestEngine:
             if params.block_opposing_divergence and is_opp_div:
                 first_block = first_block or "opposing_divergence_blocked"
                 continue
-            if is_custom:
+            is_daily_exec = bool(cache.get("is_daily_exec"))
+            if is_daily_exec:
+                w_idx_arr = cache.get("w_close_idx")
+                w_idx_i = (
+                    int(w_idx_arr[bar_idx])
+                    if w_idx_arr is not None and bar_idx < len(w_idx_arr)
+                    else -1
+                )
+                w_div_raw = cache.get("w_div_raw") or []
+                weekly_div_i = (
+                    str(w_div_raw[w_idx_i]) if 0 <= w_idx_i < len(w_div_raw) else "NONE"
+                )
+                udiv_core = classify_universal_divergence(
+                    direction=d,
+                    htf_div=weekly_div_i,
+                    ltf_div=daily_div_i,
+                    htf_label="1W",
+                    ltf_label="1D",
+                )
+                sig_div_weekly = weekly_div_i
+                sig_div_daily = daily_div_i
+                sig_div_hourly = "NONE"
+            else:
                 udiv_core = classify_universal_divergence(
                     direction=d,
                     htf_div=daily_div_i,
@@ -2559,8 +2580,9 @@ class BacktestEngine:
                     htf_label="1D",
                     ltf_label="1H",
                 )
-            else:
-                udiv_core = None
+                sig_div_weekly = "NONE"
+                sig_div_daily = daily_div_i
+                sig_div_hourly = hourly_div_i
             if (
                 is_custom
                 and pa.confirm_status == "WAIT_CLOSE_CONFIRM"
@@ -2622,14 +2644,13 @@ class BacktestEngine:
                         r5_grade=r5_grade,
                         confirm_status=pa.confirm_status,
                         confirm_level=pa.confirm_level,
-                        rsi_div_tag=udiv_core.primary_tag if udiv_core else div_tag_i,
-                        rsi_div_daily=daily_div_i,
-                        rsi_div_hourly=hourly_div_i,
-                        divergence_priority=udiv_core.divergence_priority if udiv_core else 0,
-                        divergence_suggestion=(
-                            udiv_core.divergence_suggestion if udiv_core else "NEUTRAL"
-                        ),
-                        divergence_note=udiv_core.divergence_note if udiv_core else "",
+                        rsi_div_tag=udiv_core.primary_tag,
+                        rsi_div_weekly=sig_div_weekly,
+                        rsi_div_daily=sig_div_daily,
+                        rsi_div_hourly=sig_div_hourly,
+                        divergence_priority=udiv_core.divergence_priority,
+                        divergence_suggestion=udiv_core.divergence_suggestion,
+                        divergence_note=udiv_core.divergence_note,
                         pattern_high=pa.pattern_high,
                         pattern_low=pa.pattern_low,
                     ),
@@ -2660,7 +2681,13 @@ class BacktestEngine:
                     pa.tag,
                     r2_tag=r2_tag,
                     r5_grade=r5_grade,
-                    rsi_div_tag=div_tag_i,
+                    rsi_div_tag=udiv_core.primary_tag,
+                    rsi_div_weekly=sig_div_weekly,
+                    rsi_div_daily=sig_div_daily,
+                    rsi_div_hourly=sig_div_hourly,
+                    divergence_priority=udiv_core.divergence_priority,
+                    divergence_suggestion=udiv_core.divergence_suggestion,
+                    divergence_note=udiv_core.divergence_note,
                 ),
                 None,
             )

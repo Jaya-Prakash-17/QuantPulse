@@ -1438,18 +1438,6 @@ export function ScreenerDashboard({
                 className="h-10 animate-pulse rounded-md border border-[#1E2430] bg-[#0B0F17]"
               />
             ))}
-            <button
-              type="button"
-              data-testid="filter-aligned-div-only"
-              onClick={() => setAlignedDivOnly((prev) => !prev)}
-              className={`rounded border px-2 py-0.5 font-semibold transition ${
-                alignedDivOnly
-                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
-                  : "border-[#2A3142] bg-[#0B0F17] text-slate-400 hover:text-emerald-200"
-              }`}
-            >
-              Aligned RSI Div Only
-            </button>
           </div>
         ) : isEmptyWatchlist || filteredSignals.length === 0 ? (
           <div
