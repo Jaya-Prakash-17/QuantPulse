@@ -1135,6 +1135,7 @@ def _eval_gfs_scanner(
     row["monthly_rsi14"] = ev.monthly_rsi14
     row["weekly_rsi14"] = ev.weekly_rsi14
     row["daily_rsi14"] = ev.daily_rsi14
+    row["daily_ema20"] = ev.daily_ema20
     row["rsi_div_weekly"] = w_div_tag
     row["divergence_suggestion"] = udiv.divergence_suggestion
     row["divergence_note"] = udiv.divergence_note

@@ -355,3 +355,48 @@ def test_audit23_06_advisor_master_custom_defaults_match_test_b_winner() -> None
     from backend.app.strategy.sahil_5param import MASTER_CUSTOM_DEFAULT_PARAMS
 
     assert MASTER_CUSTOM_DEFAULT_PARAMS.min_sl_pct == 1.5
+
+
+def test_gfs_son_rule_row_shows_only_1d_and_formats_two_decimals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = _synth_daily(35)
+    monkeypatch.setattr(
+        sa,
+        "_load_advisor_frames",
+        lambda *_a, **_kw: (sample, sample, sample, sample, sample, sample, "GFS_1M_1W_1D"),
+    )
+    monkeypatch.setattr(sa, "load_nifty_daily_regime_df", lambda _ex: pd.DataFrame())
+    monkeypatch.setattr(
+        sa,
+        "resolve_contract_lot_size",
+        lambda symbol, segment: (250 if segment == "FNO" else 1, "TEST", None),
+    )
+    adv_row = _mock_row(
+        strategy_key="gfs_advance",
+        style_profile="positional",
+        status="WATCHING",
+        rejection_reason="GFS_ADV_WAIT_RSI60_CROSS",
+        monthly_rsi14=76.2,
+        weekly_rsi14=64.9,
+        daily_rsi14=51.51,
+        daily_ema20=3968.68,
+        entry_price=None,
+        stop_loss=None,
+        lot1_target=None,
+    )
+    monkeypatch.setattr(sa, "evaluate_scanner_strategy", lambda **_kw: dict(adv_row))
+    out = sa.evaluate_setup_advisor(
+        symbol="MCX",
+        segment="FNO",
+        strategy_key="gfs_advance",
+        style_profile=StyleProfile.POSITIONAL,
+        direction="LONG",
+    )
+    checks = {c["rule_id"]: c for c in out["evaluations"][0]["rule_checks"]}
+    assert checks["gfs_monthly"]["observed_value"] == "1M RSI(14): 76.20"
+    assert checks["gfs_weekly"]["observed_value"] == "1W RSI(14): 64.90"
+    assert checks["gfs_daily"]["rule_name"].startswith("Son (1D ")
+    assert checks["gfs_daily"]["observed_value"] == "1D RSI(14): 51.51 | 1D EMA(20): ₹3,968.68"
+    assert "1M" not in checks["gfs_daily"]["observed_value"]
+    assert "1W" not in checks["gfs_daily"]["observed_value"]

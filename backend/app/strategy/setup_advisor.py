@@ -264,6 +264,10 @@ def _build_rule_checks(
         m_rsi = row.get("monthly_rsi14")
         w_rsi = row.get("weekly_rsi14")
         d_rsi = row.get("daily_rsi14")
+        d_ema20 = row.get("daily_ema20")
+        m_txt = f"{float(m_rsi):.2f}" if isinstance(m_rsi, int | float) else "—"
+        w_txt = f"{float(w_rsi):.2f}" if isinstance(w_rsi, int | float) else "—"
+        d_txt = f"{float(d_rsi):.2f}" if isinstance(d_rsi, int | float) else "—"
         thresh = "> 60" if direction == "LONG" else "< 40"
         m_pass = (
             isinstance(m_rsi, int | float)
@@ -278,7 +282,7 @@ def _build_rule_checks(
                 "rule_id": "gfs_monthly",
                 "rule_name": f"Grandfather (1M RSI {thresh})",
                 "status": "PASS" if m_pass else "FAIL",
-                "observed_value": f"1M RSI(14): {m_rsi if m_rsi is not None else '—'}",
+                "observed_value": f"1M RSI(14): {m_txt}",
                 "reason": (
                     "Structural HTF momentum aligned."
                     if m_pass
@@ -291,7 +295,7 @@ def _build_rule_checks(
                 "rule_id": "gfs_weekly",
                 "rule_name": f"Father (1W RSI {thresh})",
                 "status": "PASS" if w_pass else "FAIL",
-                "observed_value": f"1W RSI(14): {w_rsi if w_rsi is not None else '—'}",
+                "observed_value": f"1W RSI(14): {w_txt}",
                 "reason": (
                     "Intermediate momentum aligned."
                     if w_pass
@@ -301,11 +305,17 @@ def _build_rule_checks(
         )
         if strategy_key == "gfs_standard":
             zone_lbl = "RSI 40 Pullback" if direction == "LONG" else "RSI 60 Throwback"
+            son_observed = f"1D RSI(14): {d_txt}"
         else:
             zone_lbl = (
                 "RSI 60 Breakout (<=75)"
                 if direction == "LONG"
                 else "RSI 40 Breakdown (>=25)"
+            )
+            son_observed = (
+                f"1D RSI(14): {d_txt} | 1D EMA(20): ₹{float(d_ema20):,.2f}"
+                if isinstance(d_ema20, int | float)
+                else f"1D RSI(14): {d_txt}"
             )
         son_ok = row.get("status") == "SIGNAL_FIRED" or reason in (
             "OBV_REJECT_BEARISH_DIV",
@@ -330,11 +340,7 @@ def _build_rule_checks(
                     if (m_pass and w_pass and son_ok)
                     else ("WAIT" if son_wait else "FAIL")
                 ),
-                "observed_value": (
-                    f"1M RSI: {m_rsi if m_rsi is not None else '—'} | "
-                    f"1W RSI: {w_rsi if w_rsi is not None else '—'} | "
-                    f"1D RSI: {d_rsi if d_rsi is not None else '—'}"
-                ),
+                "observed_value": son_observed,
                 "reason": (
                     str(row.get("r2_trigger_tag") or "Triggered")
                     if son_ok and m_pass and w_pass
