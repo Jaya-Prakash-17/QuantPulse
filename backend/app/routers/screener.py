@@ -50,6 +50,14 @@ from backend.app.strategy.regime_gate import (
     load_nifty_daily_regime_df,
     precompute_regime_arrays,
 )
+from backend.app.strategy.registry import (
+    ALL_STRATEGIES_KEY,
+    ALL_STRATEGIES_PRIMARY_KEYS,
+    ALL_STRATEGIES_SECONDARY_KEYS,
+    AUDIT_TIER_RANK,
+    STRATEGY_AUDIT_BENCHMARKS_2020_2026,
+    build_audit_default_params,
+)
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     STYLE_MATRIX,
@@ -128,6 +136,7 @@ class ScreenerScanRequest(BaseModel):
     style_profile: StyleProfile = StyleProfile.SWING_CORE
     directions: list[Literal["LONG", "SHORT"]] = Field(default=["LONG", "SHORT"])
     persist: bool = False
+    include_secondary_scanners: bool = False
     # Optional V2.2a / V2.2a.1 / V2.2a.2 MASTER MTF (Custom) overrides
     sl_mode: Literal["atr", "swing_low", "daily_swing_low"] | None = None
     candle_tier_filter: Literal["OFF", "TIER_1", "TIER_1_2", "ALL"] | None = None
@@ -349,6 +358,165 @@ def _scan_symbol_sync(
     return results
 
 
+_SUITABILITY_RANK: dict[str, int] = {
+    "BUY_NOW": 0,
+    "WAIT_BREAKOUT": 1,
+    "WATCHLIST": 2,
+}
+_SCANNER_LABEL_MAP: dict[str, str] = {m.key: m.label for m in SCANNER_CATALOG}
+
+
+def _enrich_all_strategies_row(
+    row: dict[str, Any],
+    *,
+    strategy_key: str,
+    preset_name: str,
+) -> dict[str, Any]:
+    """Attach normalized ALL-Strategies opportunity columns without mutating math."""
+    bench = STRATEGY_AUDIT_BENCHMARKS_2020_2026.get(strategy_key) or {}
+    tier = str(bench.get("tier") or "TIER_B")
+    status = str(row.get("status") or "REJECTED")
+    confirm_status = str(row.get("confirm_status") or "NONE")
+    needs_break = (
+        confirm_status in ("HIGH_BREAK_STOP", "LOW_BREAK_STOP", "WAIT_CLOSE_CONFIRM")
+        or bool(row.get("needs_confirm"))
+    )
+    if status == "SIGNAL_FIRED" and not needs_break:
+        verdict = "BUY_NOW"
+    elif status in ("SIGNAL_FIRED", "PULLBACK_READY"):
+        verdict = "WAIT_BREAKOUT"
+    else:
+        verdict = "WATCHLIST"
+
+    ep_raw = row.get("entry_price")
+    sl_raw = row.get("stop_loss")
+    tp1_raw = row.get("lot1_target")
+    entry_px = float(ep_raw) if isinstance(ep_raw, int | float) else None
+    sl_px = float(sl_raw) if isinstance(sl_raw, int | float) else None
+    tp1_px = float(tp1_raw) if isinstance(tp1_raw, int | float) else None
+    sl_pct: float | None = None
+    tp2_px: float | None = None
+    rr_ratio: float | None = None
+    if entry_px is not None and sl_px is not None and entry_px > 0 and sl_px != entry_px:
+        risk = abs(entry_px - sl_px)
+        sl_pct = round((risk / entry_px) * 100.0, 2)
+        is_long = str(row.get("direction") or "LONG").upper() == "LONG"
+        tp2_px = round(entry_px + 3.0 * risk if is_long else entry_px - 3.0 * risk, 2)
+        if tp1_px is not None:
+            rr_ratio = round(abs(tp1_px - entry_px) / risk, 2)
+
+    div_prio = int(row.get("divergence_priority") or 0)
+    pattern = str(row.get("pattern_badge") or row.get("price_action_tag") or "NONE")
+    reason_sum = str(
+        row.get("rejection_reason")
+        or row.get("r2_trigger_tag")
+        or row.get("divergence_note")
+        or ("Confirmed entry" if verdict == "BUY_NOW" else "Setup active")
+    )
+    row["strategy_label"] = _SCANNER_LABEL_MAP.get(strategy_key, strategy_key)
+    row["preset_name"] = preset_name
+    row["audit_tier"] = tier
+    row["suitability_verdict"] = verdict
+    row["sl_pct"] = sl_pct
+    row["tp1_price"] = tp1_px
+    row["tp2_price"] = tp2_px
+    row["rr_ratio"] = rr_ratio
+    row["div_priority"] = div_prio
+    row["candle_pattern"] = pattern
+    row["reason_summary"] = reason_sum
+    return row
+
+
+def _scan_symbol_all_strategies_sync(
+    *,
+    exchange: str,
+    segment: str,
+    symbol: str,
+    strategy_keys: tuple[str, ...],
+    directions: list[str],
+    split_suspect_symbols: set[str] | None = None,
+    nifty_regime_arrays: RegimeArrays | None = None,
+) -> list[dict[str, Any]]:
+    """Single-pass Parquet read per symbol evaluated across all enabled strategies."""
+    # Read each timeframe ONCE per symbol and reuse across every strategy (RAM/I/O safe)
+    tf_frames: dict[str, pd.DataFrame] = {}
+    for interval in ("1M", "1W", "1D", "1H"):
+        tf_frames[interval] = read_candles(exchange, segment, interval, symbol)
+
+    daily_df = tf_frames["1D"]
+    weekly_df = tf_frames["1W"]
+    monthly_df = tf_frames["1M"]
+    hourly_df = tf_frames["1H"]
+    if daily_df.empty and hourly_df.empty:
+        return []
+
+    ca_warning = summarize_recent_corporate_action_warning(
+        daily_df if not daily_df.empty else hourly_df
+    )
+    is_split_suspect = split_suspect_symbols is not None and symbol in split_suspect_symbols
+    if is_split_suspect:
+        return []
+
+    monthly_opt = monthly_df if not monthly_df.empty else None
+    weekly_opt = weekly_df if not weekly_df.empty else None
+    daily_opt = daily_df if not daily_df.empty else None
+
+    results: list[dict[str, Any]] = []
+    for strat_key in strategy_keys:
+        cfg, style, preset_name = build_audit_default_params(strat_key)
+        tf = STYLE_MATRIX[style]
+        exec_src = tf_frames.get(tf.exec_tf, pd.DataFrame())
+        eod_fallback = False
+        if exec_src.empty and tf.exec_tf != "1D" and not daily_df.empty:
+            exec_src = daily_df
+            eod_fallback = True
+        if exec_src.empty:
+            continue
+        if eod_fallback:
+            mom_src = exec_src
+            trend_src = weekly_df if not weekly_df.empty else exec_src
+        else:
+            mom_src = tf_frames.get(tf.momentum_tf, pd.DataFrame())
+            trend_src = tf_frames.get(tf.trend_tf, pd.DataFrame())
+        if mom_src.empty:
+            mom_src = exec_src
+        if trend_src.empty:
+            trend_src = mom_src
+
+        for direction in directions:
+            row = evaluate_scanner_strategy(
+                strategy_key=strat_key,
+                symbol=symbol,
+                segment=segment,
+                style=style,
+                direction=direction,
+                trend_df=trend_src,
+                momentum_df=mom_src,
+                exec_df=exec_src,
+                monthly_df=monthly_opt,
+                weekly_df=weekly_opt,
+                daily_df=daily_opt,
+                ca_warning=ca_warning,
+                sahil_params=cfg,
+                nifty_regime_arrays=nifty_regime_arrays,
+            )
+            if str(row.get("status") or "") not in (
+                "SIGNAL_FIRED",
+                "PULLBACK_READY",
+                "WATCHING",
+            ):
+                continue
+            row["data_mode"] = "EOD_FALLBACK" if eod_fallback else "NATIVE_TF"
+            results.append(
+                _enrich_all_strategies_row(
+                    row,
+                    strategy_key=strat_key,
+                    preset_name=preset_name,
+                )
+            )
+    return results
+
+
 @router.get("/screener/strategies")
 async def list_scanner_strategies() -> list[dict[str, Any]]:
     """Return available Swing/Positional scanner strategies from SCANNER_CATALOG."""
@@ -555,13 +723,86 @@ async def evaluate_setup_endpoint(payload: SetupEvaluateRequest) -> dict[str, An
 @router.post("/screener/scan")
 async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
     """Run ranked multi-strategy Swing/Positional scan across requested symbols."""
-    if payload.strategy_key not in VALID_SCANNER_KEYS:
-        valid = sorted(VALID_SCANNER_KEYS)
+    is_all_mode = payload.strategy_key == ALL_STRATEGIES_KEY
+    if not is_all_mode and payload.strategy_key not in VALID_SCANNER_KEYS:
+        valid = [ALL_STRATEGIES_KEY, *sorted(VALID_SCANNER_KEYS)]
         raise HTTPException(
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}. Valid: {valid}",
         )
     clean_syms = [s.strip().upper() for s in payload.symbols if s.strip()]
+    if is_all_mode:
+        split_suspects, lot_map, nifty_daily_df = await asyncio.gather(
+            asyncio.to_thread(get_split_suspect_symbols),
+            asyncio.to_thread(
+                get_fno_lot_map,
+                symbols=clean_syms if clean_syms else None,
+            )
+            if payload.segment == "FNO"
+            else asyncio.sleep(0, result={}),
+            asyncio.to_thread(load_nifty_daily_regime_df, payload.exchange),
+        )
+        nifty_regime_arrays = precompute_regime_arrays(nifty_daily_df)
+        nifty_regime_status = get_latest_nifty_regime_status(nifty_daily_df)
+        active_keys = (
+            ALL_STRATEGIES_PRIMARY_KEYS + ALL_STRATEGIES_SECONDARY_KEYS
+            if payload.include_secondary_scanners
+            else ALL_STRATEGIES_PRIMARY_KEYS
+        )
+        all_rows_multi: list[dict[str, Any]] = []
+        for sym in clean_syms:
+            rows = await asyncio.to_thread(
+                _scan_symbol_all_strategies_sync,
+                exchange=payload.exchange,
+                segment=payload.segment,
+                symbol=sym,
+                strategy_keys=active_keys,
+                directions=list(payload.directions),
+                split_suspect_symbols=split_suspects,
+                nifty_regime_arrays=nifty_regime_arrays,
+            )
+            lot_meta = lot_map.get(sym) if payload.segment == "FNO" else None
+            for r in rows:
+                if payload.segment == "FNO":
+                    r["lot_size"] = int(lot_meta["lot_size"]) if lot_meta else 1
+                    r["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
+                    r["lot_effective_month"] = lot_meta["effective_month"] if lot_meta else None
+                    r["lot_size_source"] = lot_meta["source"] if lot_meta else "DEFAULT_FALLBACK"
+                else:
+                    r["lot_size"] = 1
+                    r["next_lot_size"] = None
+                    r["lot_effective_month"] = None
+                    r["lot_size_source"] = "CASH_EQUITY"
+            all_rows_multi.extend(rows)
+
+        # Compute multi-strategy confluence count per (symbol, direction)
+        confluence: dict[tuple[str, str], set[str]] = {}
+        for r in all_rows_multi:
+            ck = (str(r["symbol"]), str(r["direction"]))
+            confluence.setdefault(ck, set()).add(str(r["strategy_key"]))
+        for r in all_rows_multi:
+            ck = (str(r["symbol"]), str(r["direction"]))
+            r["multi_strategy_confluence_count"] = len(confluence.get(ck, set()))
+
+        all_rows_multi.sort(
+            key=lambda r: (
+                _SUITABILITY_RANK.get(str(r.get("suitability_verdict") or ""), 9),
+                AUDIT_TIER_RANK.get(str(r.get("audit_tier") or ""), 9),
+                -int(r.get("div_priority") or 0),
+                -float(r["rr_ratio"]) if isinstance(r.get("rr_ratio"), int | float) else 0.0,
+                str(r.get("symbol") or ""),
+                str(r.get("strategy_key") or ""),
+            )
+        )
+        return {
+            "count": len(all_rows_multi),
+            "strategy_key": ALL_STRATEGIES_KEY,
+            "mode": ALL_STRATEGIES_KEY,
+            "active_strategies": list(active_keys),
+            "persisted_count": 0,
+            "nifty_regime": nifty_regime_status,
+            "signals": all_rows_multi,
+        }
     custom_params: SahilParams | None = None
     if payload.strategy_key in ("master_mtf_custom", *GFS_STRATEGY_KEYS):
         base_c = (

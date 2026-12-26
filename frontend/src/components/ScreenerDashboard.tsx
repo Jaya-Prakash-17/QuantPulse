@@ -66,6 +66,7 @@ interface ScreenerDashboardProps {
 }
 
 const STRATEGY_LABELS: Record<string, string> = {
+  ALL_STRATEGIES: "ALL-Strategies (Default Presets)",
   sahil_5param: "MASTER 5-Param MTF",
   master_mtf_custom: "MASTER MTF (Custom)",
   gfs_standard: "GFS Standard (RSI 40)",
@@ -364,7 +365,9 @@ export function ScreenerDashboard({
   const [customRegimeGateMode, setCustomRegimeGateMode] = useState<"off" | "ema_50_200" | "ema_20_50_200">("ema_20_50_200");
   const [customSkipMiddayChop, setCustomSkipMiddayChop] = useState<boolean>(false);
   const [customBlockOpposingDiv, setCustomBlockOpposingDiv] = useState<boolean>(true);
+  const [includeSecondaryScanners, setIncludeSecondaryScanners] = useState<boolean>(false);
   const [niftyRegime, setNiftyRegime] = useState<NiftyRegimeStatus | null>(null);
+  const isAllStrategies = strategyKey === "ALL_STRATEGIES";
 
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
   const [miniLoading, setMiniLoading] = useState<boolean>(false);
@@ -584,7 +587,10 @@ export function ScreenerDashboard({
         strategy_key: strategyKey,
         style_profile: styleProfile,
         directions: ["LONG", "SHORT"],
-        persist: true,
+        persist: strategyKey !== "ALL_STRATEGIES",
+        ...(strategyKey === "ALL_STRATEGIES"
+          ? { include_secondary_scanners: includeSecondaryScanners }
+          : {}),
         ...(strategyKey === "master_mtf_custom"
           ? {
               sl_mode: customSlMode,
@@ -633,6 +639,7 @@ export function ScreenerDashboard({
     customSwingLb,
     customTierFilter,
     exchange,
+    includeSecondaryScanners,
     onOptionsAlertChange,
     screenerSearch,
     segment,
@@ -1086,6 +1093,7 @@ export function ScreenerDashboard({
               onChange={(e) => setStrategyKey(e.target.value)}
               className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
             >
+              <option value="ALL_STRATEGIES">ALL-Strategies (Default Presets)</option>
               <option value="sahil_5param">MASTER 5-Param MTF</option>
               <option value="master_mtf_custom">MASTER MTF (Custom)</option>
               <option value="gfs_standard">GFS Standard (RSI 40)</option>
@@ -1192,6 +1200,28 @@ export function ScreenerDashboard({
             </span>
           </div>
         </div>
+
+        {isAllStrategies && (
+          <div
+            data-testid="all-strategies-banner"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/20 px-3 py-1.5 text-[11px] text-emerald-100"
+          >
+            <span>
+              Scanning entire universe against each strategy&apos;s{" "}
+              <strong>2020–2026 audit-winning default preset</strong> (single-pass Parquet read).
+            </span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200">
+              <input
+                type="checkbox"
+                data-testid="all-strategies-include-secondary"
+                checked={includeSecondaryScanners}
+                onChange={(e) => setIncludeSecondaryScanners(e.target.checked)}
+                className="accent-cyan-400"
+              />
+              Include Secondary Scanners
+            </label>
+          </div>
+        )}
 
         {strategyKey === "master_mtf_custom" && (
           <div
@@ -1469,6 +1499,167 @@ export function ScreenerDashboard({
                 Create Custom Watchlist
               </button>
             </div>
+          </div>
+        ) : isAllStrategies ? (
+          <div
+            ref={tableScrollRef}
+            onScroll={(e) => setScreenerScrollTop(e.currentTarget.scrollTop)}
+            data-testid="all-strategies-table"
+            className="mt-3 max-h-[620px] overflow-auto rounded-lg border border-[#1E2430]"
+          >
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-[#0B0F17]">
+                <tr className="border-b border-[#1E2430] text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  <th className="px-2.5 py-2 whitespace-nowrap">Symbol</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">Strategy (Preset)</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">Style</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">Verdict</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">Entry (₹)</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">SL (₹ / %)</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">TP1 (₹)</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">TP2 (₹)</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">R:R</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">Div / Pattern</th>
+                  <th className="px-2.5 py-2 whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1E2430]/80">
+                {filteredSignals.map((item) => {
+                  const rowKey = `${item.symbol}-${item.strategy_key ?? "ALL"}-${item.direction}`;
+                  const isSelected =
+                    selectedRow?.symbol === item.symbol &&
+                    selectedRow?.direction === item.direction &&
+                    selectedRow?.strategy_key === item.strategy_key;
+                  const verdict = item.suitability_verdict ?? (item.status === "SIGNAL_FIRED" ? "BUY_NOW" : "WATCHLIST");
+                  const verdictCls =
+                    verdict === "BUY_NOW"
+                      ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
+                      : verdict === "WAIT_BREAKOUT"
+                        ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
+                        : "border-cyan-500/40 bg-cyan-500/15 text-cyan-200";
+                  const confCount = item.multi_strategy_confluence_count ?? 1;
+                  const tp1 = item.tp1_price ?? item.lot1_target;
+                  const tp2 = item.tp2_price ?? null;
+                  return (
+                    <tr
+                      key={rowKey}
+                      data-testid={`all-strat-row-${item.symbol}-${item.strategy_key ?? ""}`}
+                      onClick={() => {
+                        setScreenerSelectedSymbol(item.symbol);
+                        if (item.strategy_key) {
+                          setStrategyKey(item.strategy_key);
+                        }
+                        onInspectSymbol(item.symbol, item);
+                      }}
+                      className={`cursor-pointer transition ${
+                        isSelected
+                          ? "bg-[#161F30] ring-1 ring-inset ring-[#06B6D4]/40"
+                          : "hover:bg-[#0B0F17]/80"
+                      }`}
+                    >
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-white">{item.symbol}</span>
+                          <span
+                            className={`rounded px-1 py-0.5 text-[9px] font-bold ${
+                              item.direction === "LONG"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-rose-500/15 text-rose-300"
+                            }`}
+                          >
+                            {item.direction}
+                          </span>
+                          {confCount >= 2 && (
+                            <span
+                              title={`Matches ${confCount} strategies in the same direction`}
+                              className="rounded border border-purple-400/50 bg-purple-500/20 px-1 py-0.5 text-[9px] font-bold text-purple-200"
+                            >
+                              {confCount}×
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <div className="font-medium text-slate-100">
+                          {item.strategy_label ?? STRATEGY_LABELS[item.strategy_key ?? ""] ?? item.strategy_key}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {item.preset_name ?? "Audit Default"}
+                          {item.audit_tier && (
+                            <span className="ml-1 text-cyan-300">[{item.audit_tier.replace("_", " ")}]</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 tabular-mono text-[11px] text-slate-300 whitespace-nowrap">
+                        {item.style_profile}
+                      </td>
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${verdictCls}`}>
+                          {verdict}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-2 tabular-mono text-slate-100 whitespace-nowrap">
+                        {item.entry_price !== null ? `₹${formatNum(item.entry_price)}` : "—"}
+                      </td>
+                      <td className="px-2.5 py-2 tabular-mono text-rose-300 whitespace-nowrap">
+                        {item.stop_loss !== null ? `₹${formatNum(item.stop_loss)}` : "—"}
+                        {item.sl_pct != null && (
+                          <span className="ml-1 text-[10px] text-slate-400">
+                            ({item.sl_pct.toFixed(1)}%)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 tabular-mono text-emerald-300 whitespace-nowrap">
+                        {tp1 !== null && tp1 !== undefined ? `₹${formatNum(tp1)}` : "—"}
+                      </td>
+                      <td className="px-2.5 py-2 tabular-mono text-cyan-300 whitespace-nowrap">
+                        {tp2 !== null ? `₹${formatNum(tp2)}` : "—"}
+                      </td>
+                      <td className="px-2.5 py-2 tabular-mono text-slate-200 whitespace-nowrap">
+                        {item.rr_ratio != null ? `${item.rr_ratio.toFixed(2)}R` : "—"}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {renderDivPriorityBadge(item)}
+                          <span className="max-w-[160px] truncate text-[10px] text-slate-300" title={item.candle_pattern ?? item.price_action_tag}>
+                            {item.candle_pattern ?? item.price_action_tag}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (item.strategy_key) {
+                                setStrategyKey(item.strategy_key);
+                              }
+                              onInspectSymbol(item.symbol, item);
+                            }}
+                            className="rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-0.5 text-[10px] font-semibold text-cyan-300 hover:border-cyan-400"
+                          >
+                            Inspect
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setScreenerSelectedSymbol(item.symbol);
+                              setTicketDirectionOverride(item.direction);
+                              ticketDrawerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                            }}
+                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            Stage Paper
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div

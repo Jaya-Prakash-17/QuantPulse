@@ -157,6 +157,92 @@ export function StrategiesCatalogPage({ api }: StrategiesCatalogPageProps) {
                       ))}
                     </div>
 
+                    {st.audit_benchmark_2020_2026 && (() => {
+                      const b = st.audit_benchmark_2020_2026;
+                      const tierCls =
+                        b.tier === "TIER_S"
+                          ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                          : b.tier === "TIER_A"
+                            ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-200"
+                            : b.tier === "TIER_F"
+                              ? "border-rose-500/60 bg-rose-500/20 text-rose-200"
+                              : "border-amber-500/50 bg-amber-500/15 text-amber-200";
+                      const cardCls = b.is_warning
+                        ? b.tier === "TIER_F"
+                          ? "border-rose-500/45 bg-rose-950/20"
+                          : "border-amber-500/40 bg-amber-950/15"
+                        : "border-emerald-500/35 bg-[#081214]";
+                      return (
+                        <div
+                          data-testid={`audit-card-${st.key}`}
+                          className={`rounded-lg border p-3 text-[11px] space-y-2 ${cardCls}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-100">
+                              2020–2026 Verified Performance (NSE F&amp;O · LONG · ₹1 Cr · Apr 2026 Costs)
+                            </span>
+                            <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${tierCls}`}>
+                              {b.tier_label}
+                            </span>
+                          </div>
+
+                          {b.warning_banner && (
+                            <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[10px] font-semibold text-amber-200">
+                              ⚠ {b.warning_banner}
+                            </div>
+                          )}
+
+                          <div className="tabular-mono grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                            <div className="rounded border border-[#1e2430] bg-[#0b0f17] px-2 py-1">
+                              <div className="font-sans text-[9px] uppercase text-slate-400">Trades / WR</div>
+                              <div className="font-bold text-white">
+                                {b.trades_count} ({b.record_wl}) · {b.win_rate_pct.toFixed(1)}%
+                              </div>
+                            </div>
+                            <div className="rounded border border-[#1e2430] bg-[#0b0f17] px-2 py-1">
+                              <div className="font-sans text-[9px] uppercase text-slate-400">Net PF / Ex-Top-1</div>
+                              <div className={`font-bold ${b.net_pf >= 1.5 ? "text-emerald-300" : b.net_pf < 1.0 ? "text-rose-300" : "text-cyan-300"}`}>
+                                {b.net_pf.toFixed(2)} / {b.ex_top1_pf.toFixed(2)}
+                              </div>
+                            </div>
+                            <div className="rounded border border-[#1e2430] bg-[#0b0f17] px-2 py-1">
+                              <div className="font-sans text-[9px] uppercase text-slate-400">Net P&amp;L / Max DD</div>
+                              <div className="font-bold text-slate-100">
+                                {b.net_pnl_lakhs >= 0 ? "+" : ""}₹{b.net_pnl_lakhs.toFixed(2)}L / {b.max_dd_pct.toFixed(1)}%
+                              </div>
+                            </div>
+                            <div className="rounded border border-[#1e2430] bg-[#0b0f17] px-2 py-1">
+                              <div className="font-sans text-[9px] uppercase text-slate-400">Yrs+ / Runs Z</div>
+                              <div className="font-bold text-slate-100">
+                                {b.profitable_years} · Z={b.runs_test_z.toFixed(2)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1 text-slate-300">
+                            <div>
+                              <strong className="text-slate-100">Best Params:</strong>{" "}
+                              {b.best_params_summary}
+                            </div>
+                            <div>
+                              <strong className="text-slate-100">Deployment Window:</strong>{" "}
+                              {b.deployment_window} ·{" "}
+                              <strong className="text-slate-100">Instrument:</strong>{" "}
+                              {b.instrument_guidance}
+                            </div>
+                            <div>
+                              <strong className="text-slate-100">Must-Follow Rules:</strong>
+                              <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-slate-300">
+                                {b.must_follow_rules.map((rule) => (
+                                  <li key={rule}>{rule}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 text-[11px]">
                       <div className="rounded border border-[#1e2430] bg-[#0b0f17] p-2.5 space-y-1">
                         <div className="font-semibold text-emerald-300">Entry Checklist</div>

@@ -177,6 +177,7 @@ export class QuantPulseApiClient {
     style_profile: StyleProfile;
     directions?: Direction[];
     persist?: boolean;
+    include_secondary_scanners?: boolean;
     sl_mode?: "atr" | "swing_low" | "daily_swing_low";
     candle_tier_filter?: "OFF" | "TIER_1" | "TIER_1_2" | "ALL";
     candle_confirm_mode?: "high_break_stop" | "close_above_high";

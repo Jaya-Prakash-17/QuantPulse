@@ -135,10 +135,10 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   sl_mode: "daily_swing_low",
   swing_lookback: 5,
   sl_buffer_atr: 0.25,
-  min_sl_pct: 3.0,
+  min_sl_pct: 4.0,
   max_sl_pct: 8.0,
   lot1_rr: 2.0,
-  candle_tier_filter: "TIER_1",
+  candle_tier_filter: "TIER_1_2",
   candle_confirm_mode: "high_break_stop",
   runner_trail_mode: "daily_swing_low",
   skip_last_15m_entries: true,
@@ -150,12 +150,25 @@ const DEFAULT_MASTER_CUSTOM_PARAMS: SahilParamsPayload = {
   block_opposing_divergence: true,
 };
 
+const DEFAULT_SAHIL_AUDIT_PARAMS: SahilParamsPayload = {
+  ...DEFAULT_SAHIL_PARAMS,
+  adx_min: 25,
+  adx_max: 75,
+  di_dom_min: 25,
+  di_opp_max: 20,
+  require_r5_candle: true,
+  lot1_rr: 1.5,
+  sl_mode: "atr",
+  regime_gate_enabled: true,
+  regime_gate_mode: "ema_50_200",
+};
+
 const DEFAULT_GFS_PARAMS: SahilParamsPayload = {
   ...DEFAULT_SAHIL_PARAMS,
   sl_mode: "daily_swing_low",
   swing_lookback: 5,
   sl_buffer_atr: 0.25,
-  min_sl_pct: 3.0,
+  min_sl_pct: 4.0,
   max_sl_pct: 8.0,
   lot1_rr: 2.0,
   candle_tier_filter: "OFF",
@@ -167,58 +180,67 @@ const DEFAULT_GFS_PARAMS: SahilParamsPayload = {
   use_ranked_patterns: true,
   regime_gate_enabled: true,
   regime_gate_mode: "ema_50_200",
+  block_opposing_divergence: false,
+};
+
+const DEFAULT_SCANNER_REGIME_PARAMS: SahilParamsPayload = {
+  ...DEFAULT_SAHIL_PARAMS,
+  regime_gate_enabled: true,
+  regime_gate_mode: "ema_20_50_200",
   block_opposing_divergence: true,
 };
 
+const REGIME_WARNING_SCANNERS = new Set(["adx_3atr_swing", "mod_bb_pullback", "range_retest"]);
+
 const BUILTIN_PRESETS: ReadonlyArray<BacktestSavedPreset> = [
   {
-    id: "builtin-test-b-winner",
-    name: "Default (Test B Winner)",
+    id: "builtin-master-sl4-t12-exp",
+    name: "MASTER SL4 T12 Exp (PF 2.25)",
     strategyKey: "master_mtf_custom",
+    styleProfile: "positional",
+    directions: ["LONG"],
+    riskCapitalMode: "DEDICATED_RISK",
+    sahilParams: DEFAULT_MASTER_CUSTOM_PARAMS,
+  },
+  {
+    id: "builtin-sahil-adx25-r5",
+    name: "MASTER V2.1 ADX25 R5 (PF 2.13)",
+    strategyKey: "sahil_5param",
+    styleProfile: "positional",
+    directions: ["LONG"],
+    riskCapitalMode: "DEDICATED_RISK",
+    sahilParams: DEFAULT_SAHIL_AUDIT_PARAMS,
+  },
+  {
+    id: "builtin-test-b-winner",
+    name: "MASTER TestB SL3 T1 (PF 1.88, -5.1% DD)",
+    strategyKey: "master_mtf_custom",
+    styleProfile: "positional",
     directions: ["LONG"],
     riskCapitalMode: "DEDICATED_RISK",
     sahilParams: {
       ...DEFAULT_MASTER_CUSTOM_PARAMS,
-      regime_gate_enabled: true,
-      regime_gate_mode: "ema_20_50_200",
-      adx_min: 25,
-      adx_max: 75,
-      sl_mode: "daily_swing_low",
-      swing_lookback: 5,
       min_sl_pct: 3.0,
-      max_sl_pct: 8.0,
-      runner_trail_mode: "daily_swing_low",
       candle_tier_filter: "TIER_1",
-      skip_last_15m_entries: true,
-      skip_midday_chop: true,
-      morning_only_entries: false,
-      block_opposing_divergence: true,
-      use_ranked_patterns: true,
     },
   },
   {
-    id: "builtin-gfs-standard",
-    name: "GFS Standard (1M-1W-1D LONG)",
-    strategyKey: "gfs_standard",
-    directions: ["LONG"],
-    riskCapitalMode: "DEDICATED_RISK",
-    sahilParams: DEFAULT_GFS_PARAMS,
-  },
-  {
     id: "builtin-gfs-advance",
-    name: "GFS Advance (1M-1W-1D LONG)",
+    name: "GFS Advance SL4 (Q2/Q4)",
     strategyKey: "gfs_advance",
+    styleProfile: "positional",
     directions: ["LONG"],
     riskCapitalMode: "DEDICATED_RISK",
     sahilParams: DEFAULT_GFS_PARAMS,
   },
   {
-    id: "builtin-v21-strict",
-    name: "V2.1 Strict Master",
-    strategyKey: "sahil_5param",
-    directions: ["LONG", "SHORT"],
-    riskCapitalMode: "CONSERVATIVE",
-    sahilParams: DEFAULT_SAHIL_PARAMS,
+    id: "builtin-gfs-standard",
+    name: "GFS Standard SL4 (Q3)",
+    strategyKey: "gfs_standard",
+    styleProfile: "positional",
+    directions: ["LONG"],
+    riskCapitalMode: "DEDICATED_RISK",
+    sahilParams: DEFAULT_GFS_PARAMS,
   },
 ];
 
@@ -245,8 +267,13 @@ export function BacktestLab({
   initialSymbol,
 }: BacktestLabProps) {
   const styleMeta = getStyleMeta(styleProfile);
-  const { savedBacktestPresets, saveBacktestPreset, deleteBacktestPreset, openQuickCalc } =
-    useQuantStore();
+  const {
+    savedBacktestPresets,
+    saveBacktestPreset,
+    deleteBacktestPreset,
+    openQuickCalc,
+    setStyleProfile,
+  } = useQuantStore();
   const [mode, setMode] = useState<"single" | "batch">("single");
   const [batchView, setBatchView] = useState<"leaderboard" | "trades">("leaderboard");
   const [activeTab, setActiveTab] = useState<BacktestTab>("overview");
@@ -588,6 +615,9 @@ export function BacktestLab({
 
   function applyPreset(preset: BacktestSavedPreset) {
     setStrategyKey(preset.strategyKey);
+    if (preset.styleProfile) {
+      setStyleProfile(preset.styleProfile);
+    }
     setDirections(preset.directions.length > 0 ? [...preset.directions] : ["LONG"]);
     setRiskCapitalMode(preset.riskCapitalMode);
     setSahilParams({ ...preset.sahilParams });
@@ -1423,11 +1453,17 @@ export function BacktestLab({
               const next = e.target.value;
               setStrategyKey(next);
               if (next === "master_mtf_custom") {
+                setStyleProfile("positional");
                 setSahilParams(DEFAULT_MASTER_CUSTOM_PARAMS);
               } else if (next === "gfs_standard" || next === "gfs_advance") {
+                setStyleProfile("positional");
                 setSahilParams(DEFAULT_GFS_PARAMS);
               } else if (next === "sahil_5param") {
-                setSahilParams(DEFAULT_SAHIL_PARAMS);
+                setStyleProfile("positional");
+                setSahilParams(DEFAULT_SAHIL_AUDIT_PARAMS);
+              } else if (REGIME_WARNING_SCANNERS.has(next)) {
+                setStyleProfile("positional");
+                setSahilParams(DEFAULT_SCANNER_REGIME_PARAMS);
               }
             }}
             className="rounded-md border border-[#2A3142] bg-[#0B0F17] px-2 py-1.5 text-xs text-slate-200"
@@ -1679,7 +1715,8 @@ export function BacktestLab({
             className={`rounded border px-2 py-0.5 font-medium transition ${
               strategyKey === preset.strategyKey &&
               preset.directions.join(",") === directions.join(",") &&
-              preset.riskCapitalMode === riskCapitalMode
+              preset.riskCapitalMode === riskCapitalMode &&
+              preset.sahilParams.min_sl_pct === sahilParams.min_sl_pct
                 ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
                 : "border-[#2A3142] bg-[#111827] text-slate-300 hover:border-cyan-500/40 hover:text-white"
             }`}
@@ -1687,6 +1724,14 @@ export function BacktestLab({
             {preset.name}
           </button>
         ))}
+        {REGIME_WARNING_SCANNERS.has(strategyKey) && (
+          <span
+            data-testid="scanner-regime-warning-badge"
+            className="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+          >
+            ⚠ Regime-Gate Required — Un-gated 2024–2026 Drawdown Warning
+          </span>
+        )}
         {savedBacktestPresets.map((preset) => (
           <span
             key={preset.id}

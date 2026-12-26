@@ -280,6 +280,19 @@ export interface ScreenerSignalRow {
   corporate_action_warning?: CorporateActionWarning | null;
   options_regime_alert?: OptionsRegimeAlertPayload | null;
   rank_audit?: RankAuditItem[];
+  // V2.4 ALL-Strategies unified opportunity row fields
+  strategy_label?: string;
+  preset_name?: string;
+  audit_tier?: "TIER_S" | "TIER_A" | "TIER_B" | "TIER_C" | "TIER_F" | string;
+  suitability_verdict?: "BUY_NOW" | "WAIT_BREAKOUT" | "WATCHLIST" | string;
+  sl_pct?: number | null;
+  tp1_price?: number | null;
+  tp2_price?: number | null;
+  rr_ratio?: number | null;
+  div_priority?: number;
+  candle_pattern?: string;
+  reason_summary?: string;
+  multi_strategy_confluence_count?: number;
 }
 
 export interface NiftyRegimeStatus {
@@ -296,6 +309,8 @@ export interface NiftyRegimeStatus {
 export interface ScreenerScanResponse {
   count: number;
   strategy_key?: string;
+  mode?: string;
+  active_strategies?: string[];
   persisted_count?: number;
   nifty_regime?: NiftyRegimeStatus;
   signals: ScreenerSignalRow[];
@@ -408,6 +423,31 @@ export interface CatalogStrategyMode {
   v1_scope: string;
 }
 
+export interface StrategyAuditBenchmark {
+  tier: "TIER_S" | "TIER_A" | "TIER_B" | "TIER_C" | "TIER_F" | string;
+  tier_label: string;
+  preset_name: string;
+  best_style: string;
+  best_params_summary: string;
+  recommended_params: Record<string, unknown>;
+  trades_count: number;
+  record_wl: string;
+  win_rate_pct: number;
+  net_pf: number;
+  mean_r: number;
+  net_pnl_lakhs: number;
+  max_dd_pct: number;
+  runs_test_z: number;
+  runs_verdict: string;
+  profitable_years: string;
+  ex_top1_pf: number;
+  deployment_window: string;
+  instrument_guidance: string;
+  must_follow_rules: string[];
+  is_warning: boolean;
+  warning_banner: string | null;
+}
+
 export interface CatalogStrategyItem {
   id: string;
   key: string;
@@ -422,6 +462,7 @@ export interface CatalogStrategyItem {
   target_rules: string[];
   required_indicators: string[];
   default_params: Record<string, number>;
+  audit_benchmark_2020_2026?: StrategyAuditBenchmark | null;
 }
 
 export interface CatalogIndicatorItem {
@@ -865,6 +906,7 @@ export interface BacktestSavedPreset {
   id: string;
   name: string;
   strategyKey: string;
+  styleProfile?: StyleProfile;
   directions: Direction[];
   riskCapitalMode: RiskCapitalMode;
   sahilParams: SahilParamsPayload;

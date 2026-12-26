@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.55] - 2026-12-26
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.4** (off `f661331`) — `audit_benchmark_2020_2026` added to all 8 strategies in `GET /api/{,v1/}catalog/strategies`, `STRATEGY_AUDIT_BENCHMARKS_2020_2026` + `build_audit_default_params()` in `backend/app/strategy/registry.py`, single-pass `strategy_key="ALL_STRATEGIES"` mode in `POST /api/v1/screener/scan` (`include_secondary_scanners`, normalized `tp1_price`/`tp2_price`/`sl_pct`/`rr_ratio`/`suitability_verdict`/`multi_strategy_confluence_count`), Backtest Lab 5 audit-verified default presets + regime-gate warning badge (`MASTER` branding preserved), and Strategies Catalog 2020–2026 verified playbook cards. Verified `350/350` pytest, `23/23` Vitest, `tsc --noEmit` `0`, `mypy` `76` files clean, `ruff` clean, `vite build` `508ms`, `live_db_count_after_suite: 2`.
+
 ## [2.0.54] - 2026-12-26
 ### Added & Fixed
 - **[Antigravity]** `docs/MEMORY_CONTEXT.md` & `docs/SESSION_STATE.md`: Logged **QuantPulse V2.3** (off `896b9ed`) — `AUDIT22-01`–`04`, `classify_universal_divergence()` (`+2..-2` priority & suggestion across all 8 strategies, `Div Suggestion` exports, Screener `"Aligned RSI Div Only"` filter, bit-for-bit V2.1 parity), and Interactive Setup Advisor (`backend/app/strategy/setup_advisor.py`, `POST /api/v1/screener/evaluate`, `SetupAdvisor.tsx` tab + Screener 1-click `"Analyze Setup"` + Quick Calc / Paper Ticket / Watchlist). Verified `340/340` pytest, `21/21` Vitest, `tsc --noEmit` `0`, `mypy` `76` files clean, `ruff` clean, `vite build` `432ms`, `live_db_count_after_suite: 2`.

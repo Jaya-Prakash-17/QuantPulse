@@ -1403,7 +1403,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect((screen.getByTestId("bt-regime-gate-mode") as HTMLSelectElement).value).toBe(
         "ema_20_50_200",
       );
-      expect((screen.getByTestId("bt-min-sl-pct") as HTMLInputElement).value).toBe("3");
+      expect((screen.getByTestId("bt-min-sl-pct") as HTMLInputElement).value).toBe("4");
       expect((screen.getByTestId("bt-skip-midday-chop") as HTMLInputElement).checked).toBe(true);
       expect((screen.getByTestId("bt-block-opposing-div") as HTMLInputElement).checked).toBe(
         true,
@@ -1417,13 +1417,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     const sp = sent.sahil_params as Record<string, unknown>;
     expect(sp.sl_mode).toBe("daily_swing_low");
     expect(sp.swing_lookback).toBe(5);
-    expect(sp.min_sl_pct).toBe(3);
+    expect(sp.min_sl_pct).toBe(4);
     expect(sp.skip_midday_chop).toBe(true);
     expect(sp.regime_gate_mode).toBe("ema_20_50_200");
     expect(sp.regime_gate_enabled).toBe(true);
     expect(sp.block_opposing_divergence).toBe(true);
     expect(sp.lot1_rr).toBe(2);
-    expect(sp.candle_tier_filter).toBe("TIER_1");
+    expect(sp.candle_tier_filter).toBe("TIER_1_2");
   });
 
   it("V2.2c: Quick Risk Calculator computes 0 ms live sizing, guardrails, and copies summary", async () => {
@@ -1816,5 +1816,220 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     expect(
       (screen.getByTestId("advisor-symbol-input") as HTMLInputElement).value,
     ).toBe("SBIN");
+  });
+
+  it("V2.4: Backtest presets, Strategies audit cards, and Screener ALL-Strategies unified table", async () => {
+    const { fetchMock } = createMockFetch({ withSignals: true });
+    let lastScanPayload: Record<string, unknown> | null = null;
+    const v24Fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/catalog/strategies")) {
+        return new Response(
+          JSON.stringify({
+            count: 2,
+            strategies: [
+              {
+                id: "master_mtf_custom",
+                key: "master_mtf_custom",
+                name: "MASTER MTF (Custom)",
+                description: "Audit #1 Core",
+                default_style: "positional",
+                eod_compatible: true,
+                supported_modes: [],
+                entry_rules: ["Rule 1"],
+                stop_loss_rules: ["SL 4%"],
+                target_rules: ["2.0R"],
+                required_indicators: ["adx_dmi"],
+                default_params: {},
+                audit_benchmark_2020_2026: {
+                  tier: "TIER_S",
+                  tier_label: "Tier S #1 Core",
+                  preset_name: "SL4 T12 Expansion",
+                  best_style: "positional",
+                  best_params_summary: "min_sl_pct=4%, Tier 1+2, Expansion 20>50>200",
+                  recommended_params: {},
+                  trades_count: 138,
+                  record_wl: "76W/62L",
+                  win_rate_pct: 55.1,
+                  net_pf: 2.25,
+                  mean_r: 0.315,
+                  net_pnl_lakhs: 83.88,
+                  max_dd_pct: -7.2,
+                  runs_test_z: -1.6,
+                  runs_verdict: "Independent",
+                  profitable_years: "6/7",
+                  ex_top1_pf: 2.17,
+                  deployment_window: "All Year",
+                  instrument_guidance: "Futures / Cash / ATM Calls",
+                  must_follow_rules: ["Deploy all year as primary core."],
+                  is_warning: false,
+                  warning_banner: null,
+                },
+              },
+              {
+                id: "ema_score_leader",
+                key: "ema_score_leader",
+                name: "3-TF EMA Score",
+                description: "Retired scanner",
+                default_style: "positional",
+                eod_compatible: true,
+                supported_modes: [],
+                entry_rules: ["Rule 1"],
+                stop_loss_rules: ["2xATR"],
+                target_rules: ["3xATR"],
+                required_indicators: ["ema_20"],
+                default_params: {},
+                audit_benchmark_2020_2026: {
+                  tier: "TIER_F",
+                  tier_label: "Tier F — Retire / Avoid",
+                  preset_name: "Retired",
+                  best_style: "positional",
+                  best_params_summary: "Negative expectancy",
+                  recommended_params: {},
+                  trades_count: 1139,
+                  record_wl: "463W/676L",
+                  win_rate_pct: 40.7,
+                  net_pf: 0.89,
+                  mean_r: -0.039,
+                  net_pnl_lakhs: -84.79,
+                  max_dd_pct: -84.8,
+                  runs_test_z: -15.79,
+                  runs_verdict: "Heavily Clustered",
+                  profitable_years: "0/7",
+                  ex_top1_pf: 0.87,
+                  deployment_window: "DO NOT DEPLOY",
+                  instrument_guidance: "Avoid",
+                  must_follow_rules: ["Do NOT deploy live capital."],
+                  is_warning: true,
+                  warning_banner: "Tier F — Retire / Avoid",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/screener/scan") && init?.body) {
+        lastScanPayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            count: 2,
+            strategy_key: "ALL_STRATEGIES",
+            mode: "ALL_STRATEGIES",
+            signals: [
+              {
+                symbol: "INFY",
+                segment: "FNO",
+                strategy_key: "master_mtf_custom",
+                strategy_label: "MASTER MTF (Custom)",
+                preset_name: "SL4 T12 Expansion",
+                audit_tier: "TIER_S",
+                style_profile: "positional",
+                direction: "LONG",
+                bar_state: "CONFIRMED",
+                status: "SIGNAL_FIRED",
+                suitability_verdict: "BUY_NOW",
+                tf_score: 3,
+                adx_14: 32,
+                rsi_5: 28,
+                atr_value: 14,
+                obv_status: "PASS",
+                price_action_tag: "MORNING_STAR",
+                entry_price: 1500,
+                stop_loss: 1440,
+                sl_pct: 4.0,
+                lot1_target: 1620,
+                tp1_price: 1620,
+                tp2_price: 1680,
+                rr_ratio: 2.0,
+                div_priority: 2,
+                candle_pattern: "T1 · MORNING STAR",
+                multi_strategy_confluence_count: 2,
+                bar_close_time_utc: "2026-12-22T10:00:00+00:00",
+              },
+              {
+                symbol: "INFY",
+                segment: "FNO",
+                strategy_key: "sahil_5param",
+                strategy_label: "MASTER 5-Param MTF",
+                preset_name: "V2.1 ADX 25–75 + R5 Gate",
+                audit_tier: "TIER_S",
+                style_profile: "positional",
+                direction: "LONG",
+                bar_state: "CONFIRMED",
+                status: "SIGNAL_FIRED",
+                suitability_verdict: "WAIT_BREAKOUT",
+                tf_score: 3,
+                adx_14: 30,
+                rsi_5: 27,
+                atr_value: 14,
+                obv_status: "PASS",
+                price_action_tag: "HAMMER",
+                entry_price: 1502,
+                stop_loss: 1442,
+                sl_pct: 3.99,
+                lot1_target: 1592,
+                tp1_price: 1592,
+                tp2_price: 1682,
+                rr_ratio: 1.5,
+                div_priority: 1,
+                candle_pattern: "T1 · HAMMER",
+                multi_strategy_confluence_count: 2,
+                bar_close_time_utc: "2026-12-22T10:00:00+00:00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return fetchMock(input, init);
+    });
+
+    const api = new QuantPulseApiClient("", v24Fetch as unknown as typeof fetch);
+    render(<App apiClient={api} />);
+
+    // 1. Screener ALL-Strategies dropdown (top option) & unified table
+    const stratSel = (await screen.findByTestId("scanner-strategy-select")) as HTMLSelectElement;
+    expect(stratSel.options[0].value).toBe("ALL_STRATEGIES");
+    fireEvent.change(stratSel, { target: { value: "ALL_STRATEGIES" } });
+    await waitFor(() => expect(screen.getByTestId("all-strategies-banner")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("run-scan-btn"));
+    await waitFor(() => expect(screen.getByTestId("all-strategies-table")).toBeTruthy());
+    expect(lastScanPayload?.["strategy_key"]).toBe("ALL_STRATEGIES");
+    const tableEl = screen.getByTestId("all-strategies-table");
+    expect(tableEl.textContent).toContain("TP1 (₹)");
+    expect(tableEl.textContent).toContain("TP2 (₹)");
+    expect(tableEl.textContent).toContain("BUY_NOW");
+    expect(tableEl.textContent).toContain("2×");
+    expect(tableEl.textContent).toContain("SL4 T12 Expansion");
+
+    // 2. Strategies Catalog audit cards
+    fireEvent.click(screen.getByLabelText("Strategies"));
+    await waitFor(() => expect(screen.getByTestId("audit-card-master_mtf_custom")).toBeTruthy());
+    expect(screen.getByTestId("audit-card-master_mtf_custom").textContent).toContain("Tier S #1 Core");
+    expect(screen.getByTestId("audit-card-ema_score_leader").textContent).toContain("Tier F");
+
+    // 3. Backtest Lab winning preset chips & regime warning badge
+    fireEvent.click(screen.getByLabelText("Backtest"));
+    await waitFor(() => expect(screen.getByTestId("preset-btn-builtin-master-sl4-t12-exp")).toBeTruthy());
+    expect(screen.getByTestId("preset-btn-builtin-sahil-adx25-r5")).toBeTruthy();
+    expect(screen.getByTestId("preset-btn-builtin-test-b-winner")).toBeTruthy();
+    expect(screen.getByTestId("preset-btn-builtin-gfs-advance")).toBeTruthy();
+    expect(screen.getByTestId("preset-btn-builtin-gfs-standard")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("preset-btn-builtin-sahil-adx25-r5"));
+    expect((screen.getByTestId("backtest-strategy-select") as HTMLSelectElement).value).toBe(
+      "sahil_5param",
+    );
+    expect(useQuantStore.getState().styleProfile).toBe("positional");
+
+    fireEvent.change(screen.getByTestId("backtest-strategy-select"), {
+      target: { value: "adx_3atr_swing" },
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("scanner-regime-warning-badge").textContent).toContain(
+        "Regime-Gate Required",
+      ),
+    );
   });
 });
