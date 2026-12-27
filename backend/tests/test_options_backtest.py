@@ -1,0 +1,358 @@
+"""Unit & regression tests for QuantPulse V2.9 Positional Options Backtest Engine."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app.backtest.engine import BacktestReport, SimulatedBacktestTrade
+from backend.app.backtest.exporter import export_single_backtest
+from backend.app.backtest.metrics import compute_split_performance
+from backend.app.backtest.monte_carlo import run_monte_carlo
+from backend.app.backtest.options_backtest import (
+    OptionsBacktestConfig,
+    assert_positional_1d_allowed,
+    run_options_backtest,
+)
+from backend.app.main import create_app
+from backend.app.storage import options_store as os_mod
+from backend.app.strategy import options_suggester as sug
+from backend.app.strategy.sahil_5param import StyleProfile
+
+
+def _make_underlying_report(
+    trades: list[SimulatedBacktestTrade],
+    *,
+    symbol: str = "RELIANCE",
+    initial_capital: float = 1_000_000.0,
+) -> BacktestReport:
+    return BacktestReport(
+        overview={
+            "symbol": symbol,
+            "segment": "FNO",
+            "style_profile": "positional",
+            "exec_tf": "1D",
+            "initial_capital": initial_capital,
+            "final_equity": initial_capital,
+            "net_profit": 0.0,
+            "net_profit_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "total_trades": len(trades),
+            "win_rate_pct": 0.0,
+            "profit_factor": None,
+            "skewness": None,
+            "coeff_of_variation": None,
+            "cv_status": "Insufficient Data",
+            "expense_ratio_gross_pct": None,
+            "equity_curve": [],
+            "data_mode": "MTF",
+            "sizing_mode": "STRICT_FNO_LOT",
+        },
+        performance_summary=compute_split_performance([]),
+        list_of_trades=trades,
+        properties={
+            "strategy_key": "master_mtf_custom",
+            "start_date": "2026-01-01",
+            "end_date": "2026-12-24",
+            "lot_size": 500,
+        },
+        monte_carlo=run_monte_carlo([], initial_capital=initial_capital, one_r_rupees=10_000.0),
+        warnings=[],
+        data_hash="abc123",
+        engine_version="2.0.0",
+        cost_schedule_version="2026-04-01",
+        random_seed=42,
+    )
+
+
+def _make_trade(
+    tid: int,
+    *,
+    direction: str = "LONG",
+    entry_iso: str = "2026-12-01",
+    exit_iso: str = "2026-12-10",
+    entry_px: float = 1300.0,
+    exit_px: float = 1360.0,
+    exit_reason: str = "BREAKEVEN_TRAIL_SL",
+) -> SimulatedBacktestTrade:
+    return SimulatedBacktestTrade(
+        trade_id=tid,
+        symbol="RELIANCE",
+        segment="FNO",
+        direction=direction,
+        signal_time_utc=f"{entry_iso}T03:45:00+00:00",
+        entry_time_utc=f"{entry_iso}T03:45:00+00:00",
+        exit_time_utc=f"{exit_iso}T10:00:00+00:00",
+        entry_price=entry_px,
+        initial_sl=entry_px - 40.0 if direction == "LONG" else entry_px + 40.0,
+        lot1_target=entry_px + 80.0 if direction == "LONG" else entry_px - 80.0,
+        total_qty=500,
+        lot1_qty=250,
+        lot2_qty=250,
+        lot1_exit_price=None,
+        lot2_exit_price=exit_px,
+        exit_reason=exit_reason,
+        breakeven_trailed=False,
+        gross_pnl=30_000.0,
+        total_charges=500.0,
+        slippage_rupees=0.0,
+        net_pnl=29_500.0,
+        planned_r_rupees=20_000.0,
+        realized_r=1.475,
+    )
+
+
+def _make_synthetic_daily_and_options(
+    *,
+    include_exit_strike: bool = True,
+    entry_oi: int = 50_000,
+    entry_vol_contracts: int = 200,
+    entry_lot_size: int = 500,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    spot_rows = []
+    opt_rows = []
+    exp1 = date(2026, 12, 29)
+    exp2 = date(2027, 1, 26)
+    base = date(2026, 11, 2)
+    for i in range(60):
+        d = base + timedelta(days=i)
+        if d.weekday() >= 5 or d > date(2026, 12, 28):
+            continue
+        spot = 1300.0 if d <= date(2026, 12, 5) else 1360.0
+        spot_rows.append(
+            {
+                "bar_open_time": pd.Timestamp(f"{d.isoformat()}T03:45:00Z"),
+                "bar_close_time": pd.Timestamp(f"{d.isoformat()}T10:00:00Z"),
+                "close": spot,
+                "is_closed": True,
+            }
+        )
+        # Entry IV spikes high on 2026-12-01 (e.g. 0.45 vs prior 0.22) for causal IVP test
+        iv_v = 0.22 + (0.002 * (i % 5))
+        if d == date(2026, 12, 1):
+            iv_v = 0.50
+        for exp in (exp1, exp2):
+            dte = (exp - d).days
+            if dte <= 0:
+                continue
+            for k in (1280.0, 1300.0, 1320.0):
+                if not include_exit_strike and d == date(2026, 12, 10) and k == 1300.0:
+                    continue
+                for opt_t in ("CE", "PE"):
+                    prem = round(
+                        max(0.5, sug.bs_price_and_greeks(spot, k, dte / 365.0, iv_v, opt_t).price),
+                        2,
+                    )
+                    opt_rows.append(
+                        {
+                            "snapshot_date": d.isoformat(),
+                            "symbol": "RELIANCE",
+                            "instrument_type": "STO",
+                            "expiry_date": exp.isoformat(),
+                            "strike_price": k,
+                            "option_type": opt_t,
+                            "open": prem,
+                            "high": prem,
+                            "low": prem,
+                            "close": prem,
+                            "settle_price": prem,
+                            "oi": entry_oi,
+                            "volume": entry_vol_contracts * entry_lot_size,
+                            "volume_contracts": entry_vol_contracts,
+                            "lot_size": entry_lot_size,
+                        }
+                    )
+    return pd.DataFrame(spot_rows), pd.DataFrame(opt_rows)
+
+
+def test_guardrail1_rejects_intraday_styles_and_http_422() -> None:
+    assert_positional_1d_allowed(StyleProfile.POSITIONAL, "master_mtf_custom")
+    assert_positional_1d_allowed(StyleProfile.TREND_INVEST, "sahil_5param")
+    # GFS always executes on 1D regardless of style
+    assert_positional_1d_allowed(StyleProfile.SWING_CORE, "gfs_standard")
+
+    with pytest.raises(ValueError, match="1D positional"):
+        assert_positional_1d_allowed(StyleProfile.SWING_CORE, "master_mtf_custom")
+    with pytest.raises(ValueError, match="1D positional"):
+        assert_positional_1d_allowed(StyleProfile.DAY_TRADING, "sahil_5param")
+
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        sess = client.get("/api/v1/system/session").json()
+        resp = client.post(
+            "/api/v1/backtest/run",
+            headers={"X-QuantPulse-Token": sess["csrf_token"]},
+            json={
+                "symbol": "RELIANCE",
+                "exchange": "NSE",
+                "segment": "FNO",
+                "strategy_key": "master_mtf_custom",
+                "style_profile": "swing_core",
+                "instrument_mode": "OPTIONS_BUY",
+            },
+        )
+        assert resp.status_code == 422
+        assert "1D positional" in resp.text
+
+
+def test_real_bhavcopy_fill_accounting_identity_and_strike_selection() -> None:
+    daily_df, opt_df = _make_synthetic_daily_and_options()
+    tr_long = _make_trade(1, direction="LONG", entry_iso="2026-12-01", exit_iso="2026-12-10")
+    tr_short = _make_trade(
+        2, direction="SHORT", entry_iso="2026-12-02", exit_iso="2026-12-10", exit_px=1260.0
+    )
+    rep_in = _make_underlying_report([tr_long, tr_short], initial_capital=5_000_000.0)
+
+    out = run_options_backtest(
+        rep_in,
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            forced_exit_dte=2,
+            option_slippage_pct=1.0,
+            max_capital_per_trade_pct=10.0,
+        ),
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert out.overview["total_trades"] == 2
+    assert out.overview["options_audit"]["real_bhavcopy_exit_count"] == 2
+    assert out.overview["options_audit"]["bs_drift_fallback_count"] == 0
+
+    t1, t2 = out.list_of_trades
+    assert t1.option_type == "CE"  # type: ignore[attr-defined]
+    assert t2.option_type == "PE"  # type: ignore[attr-defined]
+    assert t1.strike_price == 1300.0  # type: ignore[attr-defined]
+    assert t1.exit_pricing_source == "BHAVCOPY_REAL"  # type: ignore[attr-defined]
+    for t in out.list_of_trades:
+        assert round(t.gross_pnl - t.total_charges, 2) == t.net_pnl
+        assert t.lot_size == 500  # type: ignore[attr-defined]
+
+
+def test_drift_fallback_expiry_cutoff_and_dte_roll() -> None:
+    daily_df, opt_df = _make_synthetic_daily_and_options(include_exit_strike=False)
+    # 1) Exit strike missing -> BS_DRIFT_FALLBACK
+    tr_drift = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-10")
+    # 2) Entry on 2026-12-22 (only 7 DTE to Dec 29) -> rolls to Jan 26 expiry
+    # 3) Exit past Dec 27 cutoff for exp1 -> EXPIRY_CUTOFF
+    tr_cut = _make_trade(2, entry_iso="2026-12-02", exit_iso="2026-12-28")
+    tr_roll = _make_trade(3, entry_iso="2026-12-22", exit_iso="2026-12-24")
+
+    rep = run_options_backtest(
+        _make_underlying_report([tr_drift, tr_cut, tr_roll], initial_capital=5_000_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            forced_exit_dte=2,
+            max_capital_per_trade_pct=10.0,
+        ),
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    audit = rep.overview["options_audit"]
+    assert audit["bs_drift_fallback_count"] >= 1
+    assert audit["expiry_cutoff_count"] == 1
+
+    by_id = {t.trade_id: t for t in rep.list_of_trades}
+    assert by_id[1].exit_pricing_source == "BS_DRIFT_FALLBACK"  # type: ignore[attr-defined]
+    assert by_id[2].exit_reason == "EXPIRY_CUTOFF"
+    assert by_id[3].expiry_date == "2027-01-26"  # type: ignore[attr-defined]
+
+
+def test_liquidity_ivp_and_capital_skip_guards() -> None:
+    daily_df, opt_df = _make_synthetic_daily_and_options(entry_oi=100, entry_vol_contracts=10)
+    tr = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-10")
+
+    r_illiq = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=5_000_000.0),
+        config=OptionsBacktestConfig(min_entry_oi=500, min_entry_volume_contracts=25),
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert r_illiq.overview["options_audit"]["skipped_illiquid_count"] == 1
+
+    daily_ok, opt_ok = _make_synthetic_daily_and_options()
+    # Dec 01 has IV spiked to 50% vs ~22% prior -> causal IVP should be 100% -> skipped at <= 70
+    r_ivp = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=5_000_000.0),
+        config=OptionsBacktestConfig(max_entry_ivp=70.0, max_capital_per_trade_pct=10.0),
+        options_df=opt_ok,
+        daily_df=daily_ok,
+        run_mc=False,
+    )
+    assert r_ivp.overview["options_audit"]["skipped_ivp_count"] == 1
+
+    # Tiny capital -> < 1 lot -> skipped_capital_count
+    r_cap = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=50_000.0),
+        config=OptionsBacktestConfig(max_capital_per_trade_pct=5.0),
+        options_df=opt_ok,
+        daily_df=daily_ok,
+        run_mc=False,
+    )
+    assert r_cap.overview["options_audit"]["skipped_capital_count"] == 1
+
+
+def test_causal_ivp_as_of_date_ignores_future_iv_spikes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opt_root = tmp_path / "options"
+    monkeypatch.setattr(os_mod, "_options_dir", lambda: opt_root)
+    os_mod.clear_options_cache()
+    sug._IVP_CACHE.clear()
+
+    daily_df, opt_df = _make_synthetic_daily_and_options()
+    # Append extreme future IV spike AFTER 2026-12-01 (should NOT leak into as_of_date=2026-12-01)
+    future_spike = opt_df[opt_df["snapshot_date"] == "2026-12-01"].copy()
+    future_spike["snapshot_date"] = "2026-12-18"
+    future_spike["close"] = 350.0
+    future_spike["settle_price"] = 350.0
+    os_mod.append_options_history("RELIANCE", pd.concat([opt_df, future_spike], ignore_index=True))
+
+    ctx_causal = sug.compute_historical_iv_context(
+        "RELIANCE", 35.0, daily_df=daily_df, as_of_date="2026-11-30"
+    )
+    ctx_full = sug.compute_historical_iv_context("RELIANCE", 35.0, daily_df=daily_df)
+    assert ctx_causal is not None and ctx_full is not None
+    assert ctx_causal["sample_days"] < ctx_full["sample_days"]
+    assert ctx_causal["iv_max_pct"] < ctx_full["iv_max_pct"]
+
+
+def test_exporter_includes_option_columns_only_when_present(tmp_path) -> None:
+    daily_df, opt_df = _make_synthetic_daily_and_options()
+    tr = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-10")
+    opt_rep = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=5_000_000.0),
+        config=OptionsBacktestConfig(max_capital_per_trade_pct=10.0),
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    from dataclasses import asdict
+
+    payload = {
+        "overview": opt_rep.overview,
+        "performance_summary": {k: asdict(v) for k, v in opt_rep.performance_summary.items()},
+        "list_of_trades": [asdict(t) for t in opt_rep.list_of_trades],
+        "properties": opt_rep.properties,
+        "monte_carlo": asdict(opt_rep.monte_carlo),
+        "data_hash": opt_rep.data_hash,
+        "engine_version": opt_rep.engine_version,
+        "cost_schedule_version": opt_rep.cost_schedule_version,
+    }
+    csv_path = export_single_backtest(payload, fmt="csv", output_path=tmp_path / "opt.csv")
+    header = csv_path.read_text(encoding="utf-8-sig").splitlines()[0]
+    assert "Contract" in header
+    assert "Exit Pricing Source" in header
+
+    # Underlying-only export omits option columns unchanged
+    und_payload = {**payload, "list_of_trades": [asdict(tr)]}
+    csv_und = export_single_backtest(und_payload, fmt="csv", output_path=tmp_path / "und.csv")
+    header_und = csv_und.read_text(encoding="utf-8-sig").splitlines()[0]
+    assert "Contract" not in header_und

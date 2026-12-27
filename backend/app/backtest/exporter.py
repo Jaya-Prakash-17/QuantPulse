@@ -203,6 +203,43 @@ def _trade_to_row(tr: dict[str, Any]) -> list[Any]:
     ]
 
 
+_OPTION_HEADERS: list[str] = [
+    "Contract",
+    "Expiry",
+    "Strike",
+    "Option Type",
+    "Option Lots",
+    "Lot Size",
+    "Entry Prem",
+    "Exit Prem",
+    "Entry IV %",
+    "Entry IVP",
+    "Entry DTE",
+    "Exit Pricing Source",
+]
+
+
+def _has_option_trades(trades: list[dict[str, Any]]) -> bool:
+    return any(bool(tr.get("contract_name")) for tr in trades)
+
+
+def _option_row_values(tr: dict[str, Any]) -> list[Any]:
+    return [
+        sanitize_spreadsheet_cell(str(tr.get("contract_name") or "")),
+        sanitize_spreadsheet_cell(str(tr.get("expiry_date") or "")),
+        tr.get("strike_price"),
+        sanitize_spreadsheet_cell(str(tr.get("option_type") or "")),
+        tr.get("option_lots"),
+        tr.get("lot_size"),
+        tr.get("entry_premium"),
+        tr.get("exit_premium"),
+        tr.get("entry_iv_pct"),
+        tr.get("entry_ivp"),
+        tr.get("entry_dte"),
+        sanitize_spreadsheet_cell(str(tr.get("exit_pricing_source") or "")),
+    ]
+
+
 _CURRENCY_HEADER_NAMES: frozenset[str] = frozenset(
     {
         "Entry Price",
@@ -216,6 +253,8 @@ _CURRENCY_HEADER_NAMES: frozenset[str] = frozenset(
         "Total Charges",
         "Net P&L",
         "Actual Risk (INR)",
+        "Entry Prem",
+        "Exit Prem",
     }
 )
 _BATCH_TRADE_HEADERS: list[str] = ["Batch #", *_TRADE_HEADERS]
@@ -256,10 +295,15 @@ def export_single_backtest(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     trades = list(report.get("list_of_trades") or [])
-    trade_rows = [_trade_to_row(tr) for tr in trades]
+    include_opts = _has_option_trades(trades)
+    headers = [*_TRADE_HEADERS, *_OPTION_HEADERS] if include_opts else _TRADE_HEADERS
+    trade_rows = [
+        [*_trade_to_row(tr), *_option_row_values(tr)] if include_opts else _trade_to_row(tr)
+        for tr in trades
+    ]
 
     if fmt == "csv":
-        return _atomic_write_csv(_TRADE_HEADERS, trade_rows, target)
+        return _atomic_write_csv(headers, trade_rows, target)
 
     wb = Workbook()
     # Sheet 1: Summary & 12-Metric Audit
@@ -297,7 +341,7 @@ def export_single_backtest(
 
     # Sheet 2: List of Trades
     ws_tr = wb.create_sheet("List of Trades")
-    _populate_trades_sheet(ws_tr, trade_rows)
+    _populate_trades_sheet(ws_tr, trade_rows, headers=headers)
 
     # Sheet 3: Monte Carlo & Parameters
     ws_mc = wb.create_sheet("Monte Carlo & Parameters")
@@ -386,7 +430,16 @@ def export_batch_backtest(
     results = list(batch_report.get("results") or [])
     rows = [_batch_row_values(r) for r in results]
     combined_trades = list(batch_report.get("all_trades") or [])
-    trade_rows = [[idx, *_trade_to_row(tr)] for idx, tr in enumerate(combined_trades, start=1)]
+    include_opts = _has_option_trades(combined_trades)
+    b_trade_headers = (
+        [*_BATCH_TRADE_HEADERS, *_OPTION_HEADERS] if include_opts else _BATCH_TRADE_HEADERS
+    )
+    trade_rows = [
+        [idx, *_trade_to_row(tr), *_option_row_values(tr)]
+        if include_opts
+        else [idx, *_trade_to_row(tr)]
+        for idx, tr in enumerate(combined_trades, start=1)
+    ]
     open_mtm_trades = list(batch_report.get("open_mtm_trades") or [])
     open_mtm_rows = [
         [idx, *_trade_to_row(tr)] for idx, tr in enumerate(open_mtm_trades, start=1)
@@ -399,7 +452,7 @@ def export_batch_backtest(
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         if trade_rows:
-            return _atomic_write_csv(_BATCH_TRADE_HEADERS, trade_rows, target)
+            return _atomic_write_csv(b_trade_headers, trade_rows, target)
         return _atomic_write_csv(_BATCH_HEADERS, rows, target)
 
     target = output_path or (
@@ -445,7 +498,7 @@ def export_batch_backtest(
     _autofit_columns(ws_sym)
 
     ws_all = wb.create_sheet("All Trades Combined")
-    _populate_trades_sheet(ws_all, trade_rows, headers=_BATCH_TRADE_HEADERS)
+    _populate_trades_sheet(ws_all, trade_rows, headers=b_trade_headers)
 
     if open_mtm_rows:
         ws_mtm = wb.create_sheet("Open Positions (MTM)")

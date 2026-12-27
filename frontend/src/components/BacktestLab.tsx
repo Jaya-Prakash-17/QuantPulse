@@ -35,6 +35,9 @@ import type {
   Direction,
   Exchange,
   FnoLotSizeResponse,
+  InstrumentMode,
+  OptionsBacktestAudit,
+  OptionsBacktestConfigPayload,
   RiskCapitalMode,
   SahilParamsPayload,
   Segment,
@@ -298,7 +301,90 @@ export function BacktestLab({
   const [rolloverFlatStr, setRolloverFlatStr] = useState<string>("0");
   const [immediateBreakevenOnLot1, setImmediateBreakevenOnLot1] = useState<boolean>(true);
   const [riskCapitalMode, setRiskCapitalMode] = useState<RiskCapitalMode>("CONSERVATIVE");
+  const [instrumentMode, setInstrumentMode] = useState<InstrumentMode>("UNDERLYING");
+  const [optStrikeTier, setOptStrikeTier] = useState<"ITM_1" | "ATM" | "OTM_1">("ATM");
+  const [optMinDteStr, setOptMinDteStr] = useState<string>("10");
+  const [optCutoffDteStr, setOptCutoffDteStr] = useState<string>("2");
+  const [optSlippagePctStr, setOptSlippagePctStr] = useState<string>("1.0");
+  const [optMinOiStr, setOptMinOiStr] = useState<string>("500");
+  const [optMinVolStr, setOptMinVolStr] = useState<string>("25");
+  const [optMaxIvpStr, setOptMaxIvpStr] = useState<string>("");
+  const [optMaxCapPctStr, setOptMaxCapPctStr] = useState<string>("5.0");
   const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
+
+  function handleInstrumentModeChange(next: InstrumentMode) {
+    setInstrumentMode(next);
+    if (
+      next === "OPTIONS_BUY" &&
+      (styleProfile === "swing_core" ||
+        styleProfile === "day_trading" ||
+        styleProfile === "scalping")
+    ) {
+      setStyleProfile("positional");
+    }
+  }
+
+  function buildOptionsConfig(): OptionsBacktestConfigPayload {
+    const rawIvp = optMaxIvpStr.trim();
+    const parsedIvp = rawIvp === "" ? null : safeNumber(rawIvp, 70, 0, 100);
+    return {
+      strike_tier: optStrikeTier,
+      min_entry_dte: safeInt(optMinDteStr, 10, 1, 90),
+      forced_exit_dte: safeInt(optCutoffDteStr, 2, 0, 30),
+      option_slippage_pct: safeNumber(optSlippagePctStr, 1.0, 0, 10),
+      min_entry_oi: safeInt(optMinOiStr, 500, 0, 10_000_000),
+      min_entry_volume_contracts: safeInt(optMinVolStr, 25, 0, 10_000_000),
+      max_entry_ivp: parsedIvp,
+      max_capital_per_trade_pct: safeNumber(optMaxCapPctStr, 5.0, 0.5, 95),
+    };
+  }
+
+  function renderOptionsAuditBanner(audit: OptionsBacktestAudit | undefined) {
+    if (!audit) return null;
+    const totalSkipped =
+      audit.skipped_no_data_count +
+      audit.skipped_illiquid_count +
+      audit.skipped_ivp_count +
+      audit.skipped_capital_count;
+    return (
+      <div
+        data-testid="options-audit-banner"
+        className="tabular-mono flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/35 bg-cyan-950/20 px-3 py-1.5 text-[11px] text-cyan-100"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+            OPTIONS REALISM AUDIT
+          </span>
+          <span>
+            Real Bhavcopy Exits:{" "}
+            <strong className="text-emerald-300">
+              {formatNum(audit.real_bhavcopy_exit_pct, 1)}%
+            </strong>{" "}
+            ({audit.real_bhavcopy_exit_count}/{audit.trades_executed})
+          </span>
+          <span>
+            BS Drift Fallbacks:{" "}
+            <strong className="text-amber-300">{audit.bs_drift_fallback_count}</strong>
+          </span>
+          <span>
+            Expiry Cutoffs:{" "}
+            <strong className="text-amber-200">{audit.expiry_cutoff_count}</strong>
+          </span>
+          <span>
+            Avg Entry IVP:{" "}
+            <strong className="text-white">
+              {audit.avg_entry_ivp !== null ? `${formatNum(audit.avg_entry_ivp, 1)}%` : "—"}
+            </strong>
+          </span>
+        </div>
+        <span className="text-[10px] text-slate-300">
+          Skipped ({totalSkipped}): NoData {audit.skipped_no_data_count} • Illiq{" "}
+          {audit.skipped_illiquid_count} • IVP {audit.skipped_ivp_count} • Cap{" "}
+          {audit.skipped_capital_count}
+        </span>
+      </div>
+    );
+  }
 
   function toggleDirection(dir: Direction) {
     setDirections((prev) => {
@@ -591,6 +677,8 @@ export function BacktestLab({
             })(),
           immediate_breakeven_on_lot1: immediateBreakevenOnLot1,
           risk_capital_mode: riskCapitalMode,
+          instrument_mode: instrumentMode,
+          options_config: instrumentMode === "OPTIONS_BUY" ? buildOptionsConfig() : null,
           cost_overrides: {
             stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
             brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
@@ -692,6 +780,8 @@ export function BacktestLab({
       })(),
       immediate_breakeven_on_lot1: immediateBreakevenOnLot1,
       risk_capital_mode: riskCapitalMode,
+      instrument_mode: instrumentMode,
+      options_config: instrumentMode === "OPTIONS_BUY" ? buildOptionsConfig() : null,
       cost_overrides: {
         stt_sell_pct: Number.isFinite(parsedSttRatio) ? parsedSttRatio : null,
         brokerage_flat: Number.isFinite(parsedBrokerage) ? parsedBrokerage : null,
@@ -1447,6 +1537,39 @@ export function BacktestLab({
             </button>
           </div>
 
+          <div
+            role="group"
+            aria-label="Instrument Mode"
+            className="inline-flex rounded-md border border-[#2A3142] bg-[#0B0F17] p-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              data-testid="bt-inst-underlying"
+              disabled={isRunning || isBatchRunning}
+              onClick={() => handleInstrumentModeChange("UNDERLYING")}
+              className={`rounded px-2 py-1 font-semibold disabled:opacity-50 ${
+                instrumentMode === "UNDERLYING"
+                  ? "bg-slate-700 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Futures / Cash
+            </button>
+            <button
+              type="button"
+              data-testid="bt-inst-options"
+              disabled={isRunning || isBatchRunning}
+              onClick={() => handleInstrumentModeChange("OPTIONS_BUY")}
+              className={`rounded px-2 py-1 font-semibold disabled:opacity-50 ${
+                instrumentMode === "OPTIONS_BUY"
+                  ? "bg-emerald-500 text-slate-950"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Options Buying (CE/PE)
+            </button>
+          </div>
+
           <select
             aria-label="Backtest Strategy"
             data-testid="backtest-strategy-select"
@@ -1691,6 +1814,123 @@ export function BacktestLab({
         </div>
       )}
 
+      {instrumentMode === "OPTIONS_BUY" && (
+        <div
+          data-testid="bt-options-guardrails-bar"
+          className="bento-card flex flex-wrap items-center gap-2 border-emerald-500/30 px-3.5 py-2 text-[11px]"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-300">
+            Options Guardrails (1D Positional)
+          </span>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Strike
+            <select
+              aria-label="Option Strike Tier"
+              data-testid="opt-strike-tier"
+              value={optStrikeTier}
+              onChange={(e) => setOptStrikeTier(e.target.value as "ITM_1" | "ATM" | "OTM_1")}
+              className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            >
+              <option value="ITM_1">ITM-1</option>
+              <option value="ATM">ATM</option>
+              <option value="OTM_1">OTM-1</option>
+            </select>
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Min DTE
+            <input
+              type="number"
+              aria-label="Min Entry DTE"
+              data-testid="opt-min-dte"
+              min={1}
+              max={90}
+              value={optMinDteStr}
+              onChange={(e) => setOptMinDteStr(e.target.value)}
+              className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Cutoff DTE
+            <input
+              type="number"
+              aria-label="Forced Exit DTE"
+              data-testid="opt-cutoff-dte"
+              min={0}
+              max={30}
+              value={optCutoffDteStr}
+              onChange={(e) => setOptCutoffDteStr(e.target.value)}
+              className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Slip %/side
+            <input
+              type="number"
+              aria-label="Option Slippage Pct"
+              data-testid="opt-slippage-pct"
+              step={0.1}
+              min={0}
+              max={10}
+              value={optSlippagePctStr}
+              onChange={(e) => setOptSlippagePctStr(e.target.value)}
+              className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Min OI
+            <input
+              type="number"
+              aria-label="Min Entry OI"
+              data-testid="opt-min-oi"
+              min={0}
+              value={optMinOiStr}
+              onChange={(e) => setOptMinOiStr(e.target.value)}
+              className="tabular-mono w-16 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Min Vol
+            <input
+              type="number"
+              aria-label="Min Entry Vol Contracts"
+              data-testid="opt-min-vol"
+              min={0}
+              value={optMinVolStr}
+              onChange={(e) => setOptMinVolStr(e.target.value)}
+              className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Max IVP %
+            <input
+              type="number"
+              aria-label="Max Entry IVP"
+              data-testid="opt-max-ivp"
+              placeholder="Off"
+              min={0}
+              max={100}
+              value={optMaxIvpStr}
+              onChange={(e) => setOptMaxIvpStr(e.target.value)}
+              className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white placeholder:text-slate-500"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Max Cap %
+            <input
+              type="number"
+              aria-label="Max Capital Per Trade Pct"
+              data-testid="opt-max-cap-pct"
+              step={0.5}
+              min={0.5}
+              max={95}
+              value={optMaxCapPctStr}
+              onChange={(e) => setOptMaxCapPctStr(e.target.value)}
+              className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            />
+          </label>
+        </div>
+      )}
+
       {showGlobalProps && (
         <div
           data-testid="global-properties-panel"
@@ -1883,6 +2123,7 @@ export function BacktestLab({
               </div>
             )}
           </div>
+          {renderOptionsAuditBanner(batchReport?.options_audit)}
           <div className="relative" aria-busy={isBatchRunning}>
             <div
               className={
@@ -2099,7 +2340,30 @@ export function BacktestLab({
                               {formatIstDateTime(tr.entry_time_utc)}
                             </td>
                             <td className="px-2 py-1.5 text-[11px] text-slate-200">
-                              {formatNum(tr.entry_price)} → {formatNum(tr.lot2_exit_price)}
+                              {tr.contract_name ? (
+                                <div>
+                                  <div className="font-semibold text-cyan-200">
+                                    {tr.contract_name}
+                                  </div>
+                                  <div className="text-[10px]">
+                                    ₹{formatNum(tr.entry_premium ?? tr.entry_price)} → ₹
+                                    {formatNum(tr.exit_premium ?? tr.lot2_exit_price)} •{" "}
+                                    <span
+                                      className={
+                                        tr.exit_pricing_source === "BHAVCOPY_REAL"
+                                          ? "text-emerald-300"
+                                          : "text-amber-200"
+                                      }
+                                    >
+                                      {tr.exit_pricing_source ?? "BHAVCOPY_REAL"}
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  {formatNum(tr.entry_price)} → {formatNum(tr.lot2_exit_price)}
+                                </div>
+                              )}
                               <div className="text-[9px] text-slate-400">{tr.exit_reason}</div>
                             </td>
                             <td className="px-2 py-1.5 text-[10px] text-slate-300">
@@ -2350,6 +2614,9 @@ export function BacktestLab({
               {activeTab === "overview" && (
                 report ? (
                   <div className="space-y-3">
+                    {renderOptionsAuditBanner(
+                      report.options_audit ?? report.overview.options_audit,
+                    )}
                     {report.open_position_mtm && (
                       <div
                         data-testid="open-position-mtm-banner"
@@ -2524,7 +2791,36 @@ export function BacktestLab({
                                 {formatHoldingDuration(tr.entry_time_utc, tr.exit_time_utc)}
                               </td>
                               <td className="tabular-mono py-2 pr-2 text-slate-200">
-                                {tr.lot1_exit_price !== null ? (
+                                {tr.contract_name ? (
+                                  <div className="space-y-0.5">
+                                    <div className="font-semibold text-cyan-200">
+                                      {tr.contract_name}{" "}
+                                      <span className="text-[10px] text-slate-400">
+                                        ({tr.option_lots ?? 0} lot × {tr.lot_size ?? 1})
+                                      </span>
+                                    </div>
+                                    <div>
+                                      ₹{formatNum(tr.entry_premium ?? tr.entry_price)} → ₹
+                                      {formatNum(tr.exit_premium ?? tr.lot2_exit_price)}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1 text-[9px]">
+                                      <span
+                                        className={`rounded border px-1 py-0.5 font-semibold ${
+                                          tr.exit_pricing_source === "BHAVCOPY_REAL"
+                                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                            : "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                                        }`}
+                                      >
+                                        {tr.exit_pricing_source ?? "BHAVCOPY_REAL"}
+                                      </span>
+                                      {tr.entry_ivp !== undefined && tr.entry_ivp !== null && (
+                                        <span className="rounded bg-slate-800 px-1 py-0.5 text-slate-300">
+                                          IVP {formatNum(tr.entry_ivp, 0)}%
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : tr.lot1_exit_price !== null ? (
                                   <div>
                                     {formatNum(tr.entry_price)} → L1:{formatNum(tr.lot1_exit_price)} / L2:{formatNum(tr.lot2_exit_price)}
                                   </div>

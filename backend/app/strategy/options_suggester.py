@@ -650,74 +650,34 @@ def _try_tier2_eod_bhavcopy(
     return target_exp, snap_dt.isoformat(), eff_lot, picked
 
 
-def _load_historical_atm_ivs(
-    symbol: str,
+def compute_daily_atm_iv_series(
+    hist_df: pd.DataFrame,
+    spot_by_day: dict[str, float],
     *,
-    lookback_days: int = 252,
-    exchange: str = "NSE",
-    segment: str = "FNO",
-    daily_df: pd.DataFrame | None = None,
-) -> list[float]:
-    """Compute/cache historical nearest-expiry (>5 DTE) ATM CE implied vols."""
-    try:
-        h_path = options_history_path(symbol, exchange=exchange, segment=segment)
-    except ValueError:
-        return []
-    if not h_path.is_file():
-        return []
-    try:
-        st = h_path.stat()
-        cache_key = (
-            str(h_path.resolve()),
-            int(st.st_mtime_ns),
-            int(st.st_size),
-            int(lookback_days),
-        )
-    except OSError:
-        return []
-
-    with _IVP_CACHE_LOCK:
-        cached = _IVP_CACHE.get(cache_key)
-        if cached is not None:
-            _IVP_CACHE.move_to_end(cache_key)
-            return list(cached)
-
-    hist_df = read_options_history(
-        symbol, tail_days=lookback_days, exchange=exchange, segment=segment
-    )
-    if hist_df.empty:
+    min_dte_days: int = 5,
+) -> list[tuple[str, float]]:
+    """Compute sorted ``(snapshot_date_iso, atm_ce_iv_pct)`` series from options history."""
+    if hist_df.empty or not spot_by_day:
         return []
     ce_df = hist_df[hist_df["option_type"] == "CE"]
     if ce_df.empty:
         return []
 
-    spot_df = daily_df if daily_df is not None else read_candles(exchange, segment, "1D", symbol)
-    spot_by_day: dict[str, float] = {}
-    if spot_df is not None and not spot_df.empty and "bar_open_time" in spot_df.columns:
-        closed_s = (
-            spot_df[spot_df["is_closed"].astype(bool)]
-            if "is_closed" in spot_df.columns
-            else spot_df
-        )
-        dates_s = pd.to_datetime(closed_s["bar_open_time"], utc=True).dt.strftime("%Y-%m-%d")
-        for d_iso, cl_v in zip(dates_s.tolist(), closed_s["close"].tolist(), strict=True):
-            if cl_v is not None and math.isfinite(float(cl_v)) and float(cl_v) > 0:
-                spot_by_day[str(d_iso)] = float(cl_v)
-
-    ivs: list[float] = []
+    out: list[tuple[str, float]] = []
     for snap_str, day_grp in ce_df.groupby("snapshot_date", sort=True):
+        iso_key = str(snap_str)[:10]
         try:
-            snap_dt = date.fromisoformat(str(snap_str)[:10])
+            snap_dt = date.fromisoformat(iso_key)
         except ValueError:
             continue
-        spot = spot_by_day.get(snap_dt.isoformat())
+        spot = spot_by_day.get(iso_key)
         if spot is None or spot <= 0:
             continue
         exps: list[date] = []
         for e_s in day_grp["expiry_date"].unique().tolist():
             try:
                 e_dt = date.fromisoformat(str(e_s)[:10])
-                if (e_dt - snap_dt).days > 5:
+                if (e_dt - snap_dt).days > min_dte_days:
                     exps.append(e_dt)
             except ValueError:
                 continue
@@ -736,33 +696,92 @@ def _load_historical_atm_ivs(
             continue
         iv = solve_implied_volatility(prem, spot, atm_k, dte / 365.0, "CE")
         if math.isfinite(iv):
-            ivs.append(iv * 100.0)
-
-    with _IVP_CACHE_LOCK:
-        _IVP_CACHE[cache_key] = list(ivs)
-        _IVP_CACHE.move_to_end(cache_key)
-        while len(_IVP_CACHE) > 64:
-            _IVP_CACHE.popitem(last=False)
-    return ivs
+            out.append((iso_key, iv * 100.0))
+    return out
 
 
-def compute_historical_iv_context(
+def _spot_close_map_from_daily(daily_df: pd.DataFrame | None) -> dict[str, float]:
+    spot_by_day: dict[str, float] = {}
+    if daily_df is None or daily_df.empty or "bar_open_time" not in daily_df.columns:
+        return spot_by_day
+    closed_s = (
+        daily_df[daily_df["is_closed"].astype(bool)]
+        if "is_closed" in daily_df.columns
+        else daily_df
+    )
+    dates_s = pd.to_datetime(closed_s["bar_open_time"], utc=True).dt.strftime("%Y-%m-%d")
+    for d_iso, cl_v in zip(dates_s.tolist(), closed_s["close"].tolist(), strict=True):
+        if cl_v is not None and math.isfinite(float(cl_v)) and float(cl_v) > 0:
+            spot_by_day[str(d_iso)] = float(cl_v)
+    return spot_by_day
+
+
+def _load_historical_atm_ivs(
     symbol: str,
-    current_iv_pct: float,
     *,
     lookback_days: int = 252,
     exchange: str = "NSE",
     segment: str = "FNO",
     daily_df: pd.DataFrame | None = None,
-) -> dict[str, Any] | None:
-    """Compute real Historical IV Percentile, IV Rank & regime (>= 15 days required)."""
-    hist_ivs = _load_historical_atm_ivs(
+    as_of_date: str | None = None,
+) -> list[float]:
+    """Compute/cache historical nearest-expiry (>5 DTE) ATM CE implied vols."""
+    try:
+        h_path = options_history_path(symbol, exchange=exchange, segment=segment)
+    except ValueError:
+        return []
+    if not h_path.is_file():
+        return []
+    eff_as_of = str(as_of_date)[:10] if as_of_date else None
+    try:
+        st = h_path.stat()
+        cache_key = (
+            str(h_path.resolve()),
+            int(st.st_mtime_ns),
+            int(st.st_size),
+            int(lookback_days),
+        )
+    except OSError:
+        return []
+
+    if eff_as_of is None:
+        with _IVP_CACHE_LOCK:
+            cached = _IVP_CACHE.get(cache_key)
+            if cached is not None:
+                _IVP_CACHE.move_to_end(cache_key)
+                return list(cached)
+
+    hist_df = read_options_history(
         symbol,
-        lookback_days=lookback_days,
+        end_date=eff_as_of,
+        tail_days=lookback_days,
         exchange=exchange,
         segment=segment,
-        daily_df=daily_df,
     )
+    if hist_df.empty:
+        return []
+
+    spot_df = daily_df if daily_df is not None else read_candles(exchange, segment, "1D", symbol)
+    spot_by_day = _spot_close_map_from_daily(spot_df)
+    if eff_as_of is not None:
+        spot_by_day = {k: v for k, v in spot_by_day.items() if k <= eff_as_of}
+
+    ivs = [iv_pct for _, iv_pct in compute_daily_atm_iv_series(hist_df, spot_by_day)]
+
+    if eff_as_of is None:
+        with _IVP_CACHE_LOCK:
+            _IVP_CACHE[cache_key] = list(ivs)
+            _IVP_CACHE.move_to_end(cache_key)
+            while len(_IVP_CACHE) > 64:
+                _IVP_CACHE.popitem(last=False)
+    return ivs
+
+
+def compute_historical_iv_context_from_series(
+    hist_ivs: list[float] | np.ndarray[Any, np.dtype[np.float64]],
+    current_iv_pct: float,
+) -> dict[str, Any] | None:
+    """Compute IVP, IVR, and regime from a pre-filtered causal IV sample (>= 15 days)."""
     if len(hist_ivs) < 15:
         return None
     arr = np.asarray(hist_ivs, dtype=np.float64)
@@ -788,6 +807,32 @@ def compute_historical_iv_context(
         "iv_max_pct": round(iv_max, 2),
         "iv_median_pct": round(iv_med, 2),
     }
+
+
+def compute_historical_iv_context(
+    symbol: str,
+    current_iv_pct: float,
+    *,
+    lookback_days: int = 252,
+    exchange: str = "NSE",
+    segment: str = "FNO",
+    daily_df: pd.DataFrame | None = None,
+    as_of_date: str | None = None,
+) -> dict[str, Any] | None:
+    """Compute real Historical IV Percentile, IV Rank & regime (>= 15 days required).
+
+    When ``as_of_date`` (ISO ``YYYY-MM-DD``) is provided, strictly filters
+    ``snapshot_date <= as_of_date`` for zero look-ahead bias (V2.9).
+    """
+    hist_ivs = _load_historical_atm_ivs(
+        symbol,
+        lookback_days=lookback_days,
+        exchange=exchange,
+        segment=segment,
+        daily_df=daily_df,
+        as_of_date=as_of_date,
+    )
+    return compute_historical_iv_context_from_series(hist_ivs, current_iv_pct)
 
 
 def _build_tier3_hv_bs(

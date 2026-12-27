@@ -30,6 +30,12 @@ from sqlalchemy import select
 from backend.app.backtest.cost_engine import CostOverrides, IndianCostEngine
 from backend.app.backtest.engine import BacktestEngine, BacktestReport
 from backend.app.backtest.exporter import export_batch_backtest, export_single_backtest
+from backend.app.backtest.options_backtest import (
+    OptionsBacktestConfig,
+    aggregate_options_audits,
+    assert_positional_1d_allowed,
+    run_options_backtest,
+)
 from backend.app.core.worker_pool import (
     get_shared_pool,
     get_shared_pool_max_workers,
@@ -146,6 +152,23 @@ class CostOverrideSchema(BaseModel):
     include_dp_charges: bool | None = None
 
 
+class OptionsBacktestSchema(BaseModel):
+    strike_tier: Literal["ITM_1", "ATM", "OTM_1"] = "ATM"
+    min_entry_dte: int = Field(default=10, ge=1, le=90)
+    forced_exit_dte: int = Field(default=2, ge=0, le=30)
+    option_slippage_pct: float = Field(default=1.0, ge=0.0, le=10.0)
+    min_entry_oi: int = Field(default=500, ge=0, le=10_000_000)
+    min_entry_volume_contracts: int = Field(default=25, ge=0, le=10_000_000)
+    max_entry_ivp: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_capital_per_trade_pct: float = Field(default=5.0, gt=0.0, le=95.0)
+
+
+def _resolve_options_config(schema: OptionsBacktestSchema | None) -> OptionsBacktestConfig:
+    if schema is None:
+        return OptionsBacktestConfig()
+    return OptionsBacktestConfig(**schema.model_dump())
+
+
 class BacktestRunRequest(BaseModel):
     symbol: str = Field(pattern=r"^[A-Za-z0-9._&-]{1,50}$")
     exchange: Literal["NSE", "BSE"] = "NSE"
@@ -172,6 +195,8 @@ class BacktestRunRequest(BaseModel):
     skip_rollover_within_days: int = Field(default=3, ge=0, le=15)
     immediate_breakeven_on_lot1: bool = True
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
+    instrument_mode: Literal["UNDERLYING", "OPTIONS_BUY"] = "UNDERLYING"
+    options_config: OptionsBacktestSchema | None = None
 
 
 class BatchBacktestRequest(BaseModel):
@@ -195,6 +220,8 @@ class BatchBacktestRequest(BaseModel):
     skip_rollover_within_days: int = Field(default=3, ge=0, le=15)
     immediate_breakeven_on_lot1: bool = True
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE
+    instrument_mode: Literal["UNDERLYING", "OPTIONS_BUY"] = "UNDERLYING"
+    options_config: OptionsBacktestSchema | None = None
 
 
 def _load_mtf_frames(
@@ -306,7 +333,7 @@ def _load_mtf_frames(
 
 
 def _serialize_report(report: BacktestReport) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "overview": report.overview,
         "performance_summary": {
             k: asdict(v) for k, v in report.performance_summary.items()
@@ -323,6 +350,9 @@ def _serialize_report(report: BacktestReport) -> dict[str, Any]:
         "cost_schedule_version": report.cost_schedule_version,
         "random_seed": report.random_seed,
     }
+    if "options_audit" in report.properties:
+        out["options_audit"] = report.properties["options_audit"]
+    return out
 
 
 def _run_backtest_subprocess(
@@ -360,10 +390,12 @@ def _run_backtest_subprocess(
     immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
     nifty_daily_df: pd.DataFrame | None = None,
+    instrument_mode: Literal["UNDERLYING", "OPTIONS_BUY"] = "UNDERLYING",
+    options_config: OptionsBacktestConfig | None = None,
 ) -> BacktestReport:
     """Execute BacktestEngine + Monte Carlo inside an isolated worker process (ARCH-002)."""
     engine = BacktestEngine()
-    return engine.run(
+    rep = engine.run(
         symbol=symbol,
         segment=segment,
         exchange=exchange,
@@ -380,6 +412,7 @@ def _run_backtest_subprocess(
         mc_runs=mc_runs,
         mc_mode=mc_mode,
         cost_overrides=overrides,
+        run_mc=(instrument_mode != "OPTIONS_BUY"),
         start_date=start_date,
         end_date=end_date,
         cash_fallback_on_oversized=cash_fallback_on_oversized,
@@ -398,6 +431,23 @@ def _run_backtest_subprocess(
         risk_capital_mode=risk_capital_mode,
         nifty_daily_df=nifty_daily_df,
     )
+    if instrument_mode == "OPTIONS_BUY":
+        return run_options_backtest(
+            rep,
+            config=options_config,
+            style_profile=style,
+            strategy_key=strategy_key,
+            exchange=exchange,
+            default_lot_size=lot_size,
+            initial_capital=initial_capital,
+            risk_capital_mode=risk_capital_mode,
+            run_mc=True,
+            mc_runs=mc_runs,
+            mc_mode=mc_mode,
+            random_seed=random_seed,
+            daily_df=daily_df,
+        )
+    return rep
 
 
 @router.post("/run")
@@ -412,6 +462,11 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
                 f"Valid: {sorted(VALID_SCANNER_KEYS)}"
             ),
         )
+    if payload.instrument_mode == "OPTIONS_BUY":
+        try:
+            assert_positional_1d_allowed(payload.style_profile, payload.strategy_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         (
             trend_df,
@@ -495,6 +550,10 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
             immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
             risk_capital_mode=payload.risk_capital_mode,
             nifty_daily_df=nifty_daily_df,
+            instrument_mode=payload.instrument_mode,
+            options_config=_resolve_options_config(payload.options_config)
+            if payload.instrument_mode == "OPTIONS_BUY"
+            else None,
         )
         report = await run_in_shared_pool(loop, fn)
     except ValueError as exc:
@@ -566,11 +625,13 @@ def _merge_batch_partials(
     style: StyleProfile,
     exchange: str,
     start_date: date | None,
+    instrument_mode: Literal["UNDERLYING", "OPTIONS_BUY"] = "UNDERLYING",
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     all_trades: list[dict[str, Any]] = []
     open_mtm_trades: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    opt_audits: list[dict[str, Any]] = []
     diag_totals = _empty_diag_totals()
     cost_schedule_applied: str | None = None
 
@@ -579,6 +640,8 @@ def _merge_batch_partials(
         all_trades.extend(part["all_trades"])
         open_mtm_trades.extend(part["open_mtm_trades"])
         errors.extend(part["errors"])
+        if part.get("options_audits"):
+            opt_audits.extend(part["options_audits"])
         for dk, dv in part["diagnostics"].items():
             diag_totals[dk] = diag_totals.get(dk, 0) + int(dv)
         rep_sched = part.get("cost_schedule_applied")
@@ -619,9 +682,10 @@ def _merge_batch_partials(
 
     all_trades.sort(key=_trade_sort_key)
     open_mtm_trades.sort(key=_trade_sort_key)
-    return {
+    merged_out: dict[str, Any] = {
         "strategy_key": strategy_key,
         "style_profile": style.value,
+        "instrument_mode": instrument_mode,
         "symbols_tested": len(rows),
         "symbols_failed": len(errors),
         "total_trades": sum(int(r["total_trades"]) for r in rows),
@@ -632,6 +696,9 @@ def _merge_batch_partials(
         "open_mtm_trades": open_mtm_trades,
         "errors": errors[:20],
     }
+    if instrument_mode == "OPTIONS_BUY":
+        merged_out["options_audit"] = aggregate_options_audits(opt_audits)
+    return merged_out
 
 
 def _run_batch_chunk_sync(
@@ -657,6 +724,8 @@ def _run_batch_chunk_sync(
     immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
     nifty_regime_arrays: RegimeArrays | None = None,
+    instrument_mode: Literal["UNDERLYING", "OPTIONS_BUY"] = "UNDERLYING",
+    options_config: OptionsBacktestConfig | None = None,
 ) -> dict[str, Any]:
     """Top-level picklable worker executing a chunk of symbols in a batch backtest."""
     engine = BacktestEngine()
@@ -664,6 +733,7 @@ def _run_batch_chunk_sync(
     all_trades: list[dict[str, Any]] = []
     open_mtm_trades: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    options_audits: list[dict[str, Any]] = []
     cost_schedule_applied: str | None = None
     diag_totals = _empty_diag_totals()
 
@@ -750,6 +820,21 @@ def _run_batch_chunk_sync(
                 risk_capital_mode=risk_capital_mode,
                 nifty_regime_arrays=eff_regime_arrays,
             )
+            if instrument_mode == "OPTIONS_BUY":
+                rep = run_options_backtest(
+                    rep,
+                    config=options_config,
+                    style_profile=style,
+                    strategy_key=strategy_key,
+                    exchange=exchange,
+                    default_lot_size=lot,
+                    initial_capital=initial_capital,
+                    risk_capital_mode=risk_capital_mode,
+                    run_mc=False,
+                    daily_df=d_df,
+                )
+                if isinstance(rep.properties.get("options_audit"), dict):
+                    options_audits.append(rep.properties["options_audit"])
             ov = rep.overview
             rep_sched = str(rep.properties.get("cost_schedule_applied") or "")
             if rep_sched and (
@@ -834,6 +919,7 @@ def _run_batch_chunk_sync(
         "all_trades": all_trades,
         "open_mtm_trades": open_mtm_trades,
         "errors": errors,
+        "options_audits": options_audits,
         "diagnostics": diag_totals,
         "cost_schedule_applied": cost_schedule_applied,
         "completed_count": len(symbols),
@@ -870,6 +956,8 @@ def _run_batch_backtest_sync(
     skip_rollover_within_days: int = 3,
     immediate_breakeven_on_lot1: bool = True,
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
+    instrument_mode: Literal["UNDERLYING", "OPTIONS_BUY"] = "UNDERLYING",
+    options_config: OptionsBacktestConfig | None = None,
 ) -> dict[str, Any]:
     nifty_regime_arrays = (
         precompute_regime_arrays(load_nifty_daily_regime_df(exchange))
@@ -898,6 +986,8 @@ def _run_batch_backtest_sync(
         immediate_breakeven_on_lot1=immediate_breakeven_on_lot1,
         risk_capital_mode=risk_capital_mode,
         nifty_regime_arrays=nifty_regime_arrays,
+        instrument_mode=instrument_mode,
+        options_config=options_config,
     )
     return _merge_batch_partials(
         partials=[partial],
@@ -905,6 +995,7 @@ def _run_batch_backtest_sync(
         style=style,
         exchange=exchange,
         start_date=start_date,
+        instrument_mode=instrument_mode,
     )
 
 
@@ -965,6 +1056,10 @@ async def _execute_batch_parallel(
                     immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
                     risk_capital_mode=payload.risk_capital_mode,
                     nifty_regime_arrays=nifty_regime_arrays,
+                    instrument_mode=payload.instrument_mode,
+                    options_config=_resolve_options_config(payload.options_config)
+                    if payload.instrument_mode == "OPTIONS_BUY"
+                    else None,
                 ),
             )
         )
@@ -1004,6 +1099,7 @@ async def _execute_batch_parallel(
         style=payload.style_profile,
         exchange=payload.exchange,
         start_date=payload.start_date,
+        instrument_mode=payload.instrument_mode,
     )
 
 
@@ -1015,6 +1111,11 @@ async def run_batch_backtest_endpoint(payload: BatchBacktestRequest) -> dict[str
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}.",
         )
+    if payload.instrument_mode == "OPTIONS_BUY":
+        try:
+            assert_positional_1d_allowed(payload.style_profile, payload.strategy_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     targets = (
         sorted({s.strip().upper() for s in payload.symbols if s.strip()})
         if payload.symbols
@@ -1038,6 +1139,11 @@ async def start_batch_backtest_job(payload: BatchBacktestRequest) -> dict[str, A
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}.",
         )
+    if payload.instrument_mode == "OPTIONS_BUY":
+        try:
+            assert_positional_1d_allowed(payload.style_profile, payload.strategy_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     targets = (
         sorted({s.strip().upper() for s in payload.symbols if s.strip()})
         if payload.symbols

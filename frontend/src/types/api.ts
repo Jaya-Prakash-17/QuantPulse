@@ -794,6 +794,48 @@ export interface SimulatedBacktestTrade {
   divergence_priority?: number;
   divergence_suggestion?: string;
   divergence_note?: string;
+  // V2.9 Options Buying fields (present when instrument_mode === "OPTIONS_BUY")
+  contract_name?: string;
+  expiry_date?: string;
+  strike_price?: number;
+  option_type?: "CE" | "PE" | string;
+  option_lots?: number;
+  lot_size?: number;
+  entry_premium?: number;
+  exit_premium?: number;
+  entry_iv_pct?: number;
+  entry_ivp?: number | null;
+  entry_dte?: number;
+  exit_pricing_source?: "BHAVCOPY_REAL" | "BS_DRIFT_FALLBACK" | string;
+}
+
+export type InstrumentMode = "UNDERLYING" | "OPTIONS_BUY";
+
+export interface OptionsBacktestConfigPayload {
+  strike_tier: "ITM_1" | "ATM" | "OTM_1";
+  min_entry_dte: number;
+  forced_exit_dte: number;
+  option_slippage_pct: number;
+  min_entry_oi: number;
+  min_entry_volume_contracts: number;
+  max_entry_ivp: number | null;
+  max_capital_per_trade_pct: number;
+}
+
+export interface OptionsBacktestAudit {
+  total_signals_replayed: number;
+  trades_executed: number;
+  real_bhavcopy_exit_count: number;
+  real_bhavcopy_exit_pct: number;
+  bs_drift_fallback_count: number;
+  expiry_cutoff_count: number;
+  skipped_no_data_count: number;
+  skipped_illiquid_count: number;
+  skipped_ivp_count: number;
+  skipped_capital_count: number;
+  avg_entry_ivp: number | null;
+  avg_entry_dte: number | null;
+  avg_option_lots: number | null;
 }
 
 export interface SahilParamsPayload {
@@ -847,6 +889,8 @@ export interface BatchBacktestPayload {
   skip_rollover_within_days?: number;
   immediate_breakeven_on_lot1?: boolean;
   risk_capital_mode?: RiskCapitalMode;
+  instrument_mode?: InstrumentMode;
+  options_config?: OptionsBacktestConfigPayload | null;
   cost_overrides?: {
     stt_sell_pct?: number | null;
     stt_buy_pct?: number | null;
@@ -898,6 +942,8 @@ export interface BatchBacktestResponse {
   symbols_failed: number;
   total_trades: number;
   cost_schedule_applied?: string;
+  instrument_mode?: InstrumentMode;
+  options_audit?: OptionsBacktestAudit;
   diagnostics?: BatchBacktestDiagnostics;
   results: BatchBacktestRow[];
   all_trades?: SimulatedBacktestTrade[];
@@ -980,6 +1026,8 @@ export interface BacktestRunPayload {
   skip_rollover_within_days?: number;
   immediate_breakeven_on_lot1?: boolean;
   risk_capital_mode?: RiskCapitalMode;
+  instrument_mode?: InstrumentMode;
+  options_config?: OptionsBacktestConfigPayload | null;
   cost_overrides?: {
     stt_sell_pct?: number | null;
     stt_buy_pct?: number | null;
@@ -1033,6 +1081,8 @@ export interface BacktestReportResponse {
     equity_curve: Array<number | { time?: string; equity: number; drawdown_pct?: number }>;
     data_mode?: string;
     sizing_mode?: string;
+    instrument_mode?: InstrumentMode;
+    options_audit?: OptionsBacktestAudit;
     open_position_mtm?: SimulatedBacktestTrade | null;
     diagnostic?: BacktestDiagnostic;
   };
@@ -1046,6 +1096,7 @@ export interface BacktestReportResponse {
   engine_version: string;
   cost_schedule_version: string;
   random_seed: number;
+  options_audit?: OptionsBacktestAudit;
 }
 
 export interface BacktestRunHistoryItem {
