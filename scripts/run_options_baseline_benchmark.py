@@ -97,26 +97,44 @@ class ScenarioSpec:
 
 
 SCENARIOS: tuple[ScenarioSpec, ...] = (
-    # Group A — master_mtf_custom (Test-B Baseline, POSITIONAL 1D, LONG CE)
-    ScenarioSpec("M01_MASTER_ATM_SL40_DTE20_IVP70", "master_mtf_custom", "ATM", 40.0, 20, 15, 70.0),
+    # Group A — master_mtf_custom (Test-B Baseline, POSITIONAL 1D, LONG CE, TP1=+100%+BE)
     ScenarioSpec(
-        "M02_MASTER_ITM1_SL40_DTE20_IVP70", "master_mtf_custom", "ITM_1", 40.0, 20, 15, 70.0
+        "M01_MASTER_ATM_TP100_SL40_DTE20_IVP70", "master_mtf_custom", "ATM", 40.0, 20, 15, 70.0
     ),
     ScenarioSpec(
-        "M03_MASTER_ITM1_SL35_DTE20_IVP50", "master_mtf_custom", "ITM_1", 35.0, 20, 15, 50.0
+        "M02_MASTER_ITM1_TP100_SL40_DTE20_IVP70", "master_mtf_custom", "ITM_1", 40.0, 20, 15, 70.0
     ),
-    ScenarioSpec("M04_MASTER_ATM_SL35_DTE15_IVP50", "master_mtf_custom", "ATM", 35.0, 15, 12, 50.0),
-    # Group B — Faster 1D Swing Strategies (LONG CE)
-    ScenarioSpec("G01_GFS_STD_ATM_SL40_DTE15_IVP70", "gfs_standard", "ATM", 40.0, 15, 12, 70.0),
-    ScenarioSpec("G02_GFS_STD_ITM1_SL40_DTE15_IVP70", "gfs_standard", "ITM_1", 40.0, 15, 12, 70.0),
-    ScenarioSpec("G03_GFS_STD_ITM1_SL35_DTE20_IVP50", "gfs_standard", "ITM_1", 35.0, 20, 15, 50.0),
-    ScenarioSpec("A01_ADX3ATR_ATM_SL40_DTE15_IVP70", "adx_3atr_swing", "ATM", 40.0, 15, 12, 70.0),
     ScenarioSpec(
-        "A02_ADX3ATR_ITM1_SL40_DTE20_IVP70", "adx_3atr_swing", "ITM_1", 40.0, 20, 15, 70.0
+        "M03_MASTER_ITM1_TP100_SL35_DTE20_IVP50", "master_mtf_custom", "ITM_1", 35.0, 20, 15, 50.0
     ),
-    ScenarioSpec("B01_MODBB_ATM_SL40_DTE15_IVP70", "mod_bb_pullback", "ATM", 40.0, 15, 12, 70.0),
-    ScenarioSpec("B02_MODBB_ITM1_SL40_DTE20_IVP70", "mod_bb_pullback", "ITM_1", 40.0, 20, 15, 70.0),
-    ScenarioSpec("B03_MODBB_ITM1_SL35_DTE20_IVP50", "mod_bb_pullback", "ITM_1", 35.0, 20, 15, 50.0),
+    ScenarioSpec(
+        "M04_MASTER_ATM_TP100_SL35_DTE15_IVP50", "master_mtf_custom", "ATM", 35.0, 15, 12, 50.0
+    ),
+    # Group B — Faster 1D Swing Strategies (LONG CE, TP1=+100%+BE)
+    ScenarioSpec(
+        "G01_GFS_STD_ATM_TP100_SL40_DTE15_IVP70", "gfs_standard", "ATM", 40.0, 15, 12, 70.0
+    ),
+    ScenarioSpec(
+        "G02_GFS_STD_ITM1_TP100_SL40_DTE15_IVP70", "gfs_standard", "ITM_1", 40.0, 15, 12, 70.0
+    ),
+    ScenarioSpec(
+        "G03_GFS_STD_ITM1_TP100_SL35_DTE20_IVP50", "gfs_standard", "ITM_1", 35.0, 20, 15, 50.0
+    ),
+    ScenarioSpec(
+        "A01_ADX3ATR_ATM_TP100_SL40_DTE15_IVP70", "adx_3atr_swing", "ATM", 40.0, 15, 12, 70.0
+    ),
+    ScenarioSpec(
+        "A02_ADX3ATR_ITM1_TP100_SL40_DTE20_IVP70", "adx_3atr_swing", "ITM_1", 40.0, 20, 15, 70.0
+    ),
+    ScenarioSpec(
+        "B01_MODBB_ATM_TP100_SL40_DTE15_IVP70", "mod_bb_pullback", "ATM", 40.0, 15, 12, 70.0
+    ),
+    ScenarioSpec(
+        "B02_MODBB_ITM1_TP100_SL40_DTE20_IVP70", "mod_bb_pullback", "ITM_1", 40.0, 20, 15, 70.0
+    ),
+    ScenarioSpec(
+        "B03_MODBB_ITM1_TP100_SL35_DTE20_IVP50", "mod_bb_pullback", "ITM_1", 35.0, 20, 15, 50.0
+    ),
 )
 
 
@@ -247,6 +265,8 @@ def main() -> int:
             min_entry_volume_contracts=25,
             max_entry_ivp=sc.max_entry_ivp,
             max_capital_per_trade_pct=10.0,
+            option_tp1_pct=100.0,
+            trail_runner_to_be_after_tp1=True,
             enable_lot1_partial_exit=True,
             trail_runner_option_to_be=True,
             option_sl_pct=sc.option_sl_pct,
@@ -344,6 +364,7 @@ def main() -> int:
             "real_exit_pct": agg_audit["real_bhavcopy_exit_pct"],
             "drift_fallbacks": agg_audit["bs_drift_fallback_count"],
             "expiry_cutoffs": agg_audit["expiry_cutoff_count"],
+            "tp1_hits": agg_audit["tp1_hit_count"],
             "sl_exits": agg_audit["option_sl_exit_count"],
             "time_stops": agg_audit["time_stop_exit_count"],
             "avg_entry_ivp": agg_audit["avg_entry_ivp"],
@@ -368,6 +389,7 @@ def main() -> int:
             f"  [{sc.slug}] trades={m.total_trades} wr={m.win_rate_pct:.1f}% "
             f"pf={_fmt_num(m.profit_factor)} net=₹{m.net_profit:,.0f} dd=-{port_dd:.2f}% "
             f"real={agg_audit['real_bhavcopy_exit_pct']:.1f}% "
+            f"tp1={agg_audit['tp1_hit_count']} "
             f"sl={agg_audit['option_sl_exit_count']} "
             f"ts={agg_audit['time_stop_exit_count']} ({time.perf_counter()-sc_t0:.1f}s)",
             flush=True,
@@ -396,16 +418,17 @@ def main() -> int:
         f"`{cov['total_rows']:,}` rows | `{cov['total_size_mb']} MB`",
         f"- **Active F&O Universe:** `{len(symbols)}` symbols (`{len(opt_indexes)}` indexed)",
         "- **Realism Controls:** Put-Call Parity unadjusted spot (split/bonus safe), "
-        "Lot-1 partial exit + BE runner trail, daily EOD premium SL, max hold time stop, "
-        "`RISK_1R` sizing (max 10% cap/trade), `1.0%` per-side slippage, "
+        "Option TP1 (+100% premium) + BE free-roll runner, daily EOD premium SL, "
+        "max hold time stop, `RISK_1R` sizing (max 10% cap/trade), `1.0%` per-side slippage, "
         "`IndianCostEngine(\"OPTIONS\")`.",
         "",
         "## Top 5 Scenarios (Ranked by Net PF → Calmar → Closed Net P&L, N ≥ 20)",
         "",
         "| Rank | Scenario | Strategy | Trades | Win Rate % | Net PF | Payoff | Closed Net P&L ₹ | "
-        "Max DD % | Calmar | Real Exit % | Drift FB | SL Exits | Time Stops | Cutoffs | Avg IVP |",
+        "Max DD % | Calmar | Real Exit % | Drift FB | TP1 | SL Exits | Time Stops | Cutoffs | "
+        "Avg IVP |",
         "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | "
-        "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for rank, r in enumerate(top5, start=1):
         lines.append(
@@ -413,7 +436,7 @@ def main() -> int:
             f"{r['win_rate_pct']:.1f}% | {_fmt_num(r['profit_factor'])} | "
             f"{_fmt_num(r['payoff'])} | ₹{r['net_pnl']:,.2f} | -{r['max_dd_pct']:.2f}% | "
             f"{r['calmar']:.3f} | {r['real_exit_pct']:.1f}% | {r['drift_fallbacks']} | "
-            f"{r['sl_exits']} | {r['time_stops']} | {r['expiry_cutoffs']} | "
+            f"{r['tp1_hits']} | {r['sl_exits']} | {r['time_stops']} | {r['expiry_cutoffs']} | "
             f"{_fmt_num(r['avg_entry_ivp'], 1)}% |"
         )
 
@@ -423,10 +446,10 @@ def main() -> int:
             "## Full 12-Scenario Matrix",
             "",
             "| Scenario | Strategy | Trades | Win Rate % | Net PF | Payoff | Gross P&L ₹ | "
-            "Charges ₹ | Net P&L ₹ | Max DD % | Calmar | Real Exit % | Drift FB | SL | TS | Cut | "
-            "Avg IVP | Skipped (ND/IL/IVP/CAP) |",
+            "Charges ₹ | Net P&L ₹ | Max DD % | Calmar | Real Exit % | Drift FB | TP1 | SL | TS | "
+            "Cut | Avg IVP | Skipped (ND/IL/IVP/CAP) |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | "
-            "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
         ]
     )
     for r in scenario_results:
@@ -440,7 +463,7 @@ def main() -> int:
             f"{_fmt_num(r['profit_factor'])} | {_fmt_num(r['payoff'])} | "
             f"₹{r['gross_pnl']:,.2f} | ₹{r['total_charges']:,.2f} | ₹{r['net_pnl']:,.2f} | "
             f"-{r['max_dd_pct']:.2f}% | {r['calmar']:.3f} | {r['real_exit_pct']:.1f}% | "
-            f"{r['drift_fallbacks']} | {r['sl_exits']} | {r['time_stops']} | "
+            f"{r['drift_fallbacks']} | {r['tp1_hits']} | {r['sl_exits']} | {r['time_stops']} | "
             f"{r['expiry_cutoffs']} | {_fmt_num(r['avg_entry_ivp'], 1)}% | {skip_txt} |"
         )
 

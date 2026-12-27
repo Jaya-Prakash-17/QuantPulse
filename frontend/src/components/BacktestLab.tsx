@@ -310,6 +310,8 @@ export function BacktestLab({
   const [optMinVolStr, setOptMinVolStr] = useState<string>("25");
   const [optMaxIvpStr, setOptMaxIvpStr] = useState<string>("");
   const [optMaxCapPctStr, setOptMaxCapPctStr] = useState<string>("5.0");
+  const [optTp1PctStr, setOptTp1PctStr] = useState<string>("100");
+  const [optTrailBeAfterTp1, setOptTrailBeAfterTp1] = useState<boolean>(true);
   const [optSlPctStr, setOptSlPctStr] = useState<string>("40");
   const [optMaxHoldDaysStr, setOptMaxHoldDaysStr] = useState<string>("15");
   const [optSizingMode, setOptSizingMode] = useState<"RISK_1R" | "CAPITAL_PCT">("RISK_1R");
@@ -332,6 +334,8 @@ export function BacktestLab({
   function buildOptionsConfig(): OptionsBacktestConfigPayload {
     const rawIvp = optMaxIvpStr.trim();
     const parsedIvp = rawIvp === "" ? null : safeNumber(rawIvp, 70, 0, 100);
+    const rawTp1 = optTp1PctStr.trim();
+    const parsedTp1 = rawTp1 === "" ? null : safeNumber(rawTp1, 100, 25, 500);
     const rawSl = optSlPctStr.trim();
     const parsedSl = rawSl === "" ? null : safeNumber(rawSl, 40, 15, 80);
     const rawHold = optMaxHoldDaysStr.trim();
@@ -345,6 +349,8 @@ export function BacktestLab({
       min_entry_volume_contracts: safeInt(optMinVolStr, 25, 0, 10_000_000),
       max_entry_ivp: parsedIvp,
       max_capital_per_trade_pct: safeNumber(optMaxCapPctStr, 5.0, 0.5, 95),
+      option_tp1_pct: parsedTp1,
+      trail_runner_to_be_after_tp1: optTrailBeAfterTp1,
       enable_lot1_partial_exit: optLot1Partial,
       trail_runner_option_to_be: optTrailBe,
       option_sl_pct: parsedSl,
@@ -384,6 +390,12 @@ export function BacktestLab({
             Expiry Cutoffs:{" "}
             <strong className="text-amber-200">{audit.expiry_cutoff_count}</strong>
           </span>
+          {(audit.tp1_hit_count ?? 0) > 0 && (
+            <span>
+              TP1 Hits:{" "}
+              <strong className="text-emerald-300">{audit.tp1_hit_count}</strong>
+            </span>
+          )}
           {(audit.option_sl_exit_count ?? 0) > 0 && (
             <span>
               SL Exits:{" "}
@@ -1953,6 +1965,29 @@ export function BacktestLab({
               onChange={(e) => setOptMaxCapPctStr(e.target.value)}
               className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
             />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            TP1 %
+            <input
+              type="number"
+              aria-label="Option TP1 Pct"
+              data-testid="opt-tp1-pct"
+              placeholder="Off"
+              min={25}
+              max={500}
+              value={optTp1PctStr}
+              onChange={(e) => setOptTp1PctStr(e.target.value)}
+              className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white placeholder:text-slate-500"
+            />
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1 text-slate-300">
+            <input
+              type="checkbox"
+              data-testid="opt-trail-be-tp1"
+              checked={optTrailBeAfterTp1}
+              onChange={(e) => setOptTrailBeAfterTp1(e.target.checked)}
+            />
+            BE after TP1
           </label>
           <label className="inline-flex items-center gap-1 text-slate-400">
             Prem SL %

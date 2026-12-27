@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.66] - 2026-12-27
+### Added & Changed
+- **[Antigravity]** `docs/BENCHMARKS.md`, `docs/benchmarks/QuantPulse_Backtest_Benchmarks.pdf`, `docs/SESSION_STATE.md`: Added verified 2020–2026 benchmark documentation covering the Futures Test-B baseline (`master_mtf_custom`, `SWING_CORE 1H`, `53` trades, `PF 1.33`, `+₹9,74,128.62`, `-7.49%` DD, `52` rollovers, `0` mismatches) and the V2.9.1 `TP1 +100%` + free-roll BE runner 12-scenario options benchmark (`M01` #1 PF `1.51` / `N=20` / `90.0%` real; `B03` #2 PF `1.28` / `499` trades / `+₹1.99 Cr`; `G01` #3 PF `1.24` / `78` trades; `B02` #4 PF `1.23` / `668` trades / `+₹2.03 Cr` / Calmar `0.658`; `A02` #5 PF `1.20` / `328` trades), pre-TP1 delta comparison, fill realism audit, honest caveats, repro commands, and compact 2-page PDF (`132.8 KB`). Verified `388/388` pytest (`live_db_count_after_suite: 2`), `mypy` `80` files clean, `ruff` clean, `tsc` `0`, `32/32` Vitest, `vite build` `443ms`.
+
 ## [2.0.65] - 2026-12-27
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.1** (off `ee38fcc`, Audit #34 fixes) — shared Put-Call Parity `infer_unadjusted_spot_from_chain()` (`> 12%` split/bonus mismatch guard in both `options_backtest.py` & `compute_daily_atm_iv_series()`), Lot-1 partial booking + BE runner trail (exact 3-leg `IndianCostEngine("OPTIONS")` fees), daily EOD `OPTION_PREMIUM_SL` (`40%`), `OPTION_TIME_STOP` (`15d`), `RISK_1R` sizing, UI guardrails + audit banner counters, and 12-scenario controlled benchmark (`M01_MASTER_ATM_SL40_DTE20_IVP70` #1 by PF: `20` trades, `45.0%` WR, `PF 1.57`, `+₹11,06,505`, `-5.35%` DD, `90.0%` real exits; `A02_ADX3ATR_ITM1_SL40_DTE20_IVP70` #2: `328` trades, `PF 1.25`, `+₹1.27 Cr`). Verified `385/385` pytest (`live_db_count_after_suite: 2`), `mypy` `80` files clean, `ruff` clean, `tsc` `0`, `32/32` Vitest, `vite build` `431ms`.

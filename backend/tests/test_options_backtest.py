@@ -509,6 +509,7 @@ def test_lot1_partial_exit_and_accounting_identity() -> None:
             sizing_mode="CAPITAL_PCT",
             enable_lot1_partial_exit=True,
             trail_runner_option_to_be=True,
+            option_tp1_pct=None,
             option_sl_pct=None,
             max_hold_days=None,
         ),
@@ -597,3 +598,109 @@ def test_option_time_stop_exits_after_max_hold_days() -> None:
     # 5 trading days strictly after Tue Dec 01 -> Wed 02, Thu 03, Fri 04, Mon 07, Tue 08
     assert out_tr.exit_time_utc.startswith("2026-12-08")
     assert round(out_tr.gross_pnl - out_tr.total_charges, 2) == out_tr.net_pnl
+
+
+def test_option_tp1_100pct_partial_exit_and_be_runner_trail() -> None:
+    """Option TP1 (+100%) books 50% on exact EOD bar, arms BE trail, and exits runner cleanly."""
+    daily_df, opt_df = _make_synthetic_daily_and_options(spike_dec1_iv=False)
+    work_opt = opt_df.copy()
+    base_mask = (
+        (work_opt["expiry_date"] == "2026-12-29")
+        & (work_opt["strike_price"] == 1300.0)
+        & (work_opt["option_type"] == "CE")
+    )
+    entry_raw = float(
+        work_opt[base_mask & (work_opt["snapshot_date"] == "2026-12-01")]["close"].iloc[0]
+    )
+    # Dec 04 jumps to 2.2x entry (triggers TP1 +100%); Dec 08 reverses to 0.95x (triggers BE trail)
+    work_opt.loc[
+        base_mask & (work_opt["snapshot_date"] == "2026-12-04"),
+        ["close", "settle_price"],
+    ] = round(entry_raw * 2.20, 2)
+    work_opt.loc[
+        base_mask & (work_opt["snapshot_date"] == "2026-12-08"),
+        ["close", "settle_price"],
+    ] = round(entry_raw * 0.95, 2)
+
+    tr = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-10")
+    rep = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=10_000_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            option_tp1_pct=100.0,
+            trail_runner_to_be_after_tp1=True,
+            option_sl_pct=40.0,
+            max_hold_days=15,
+            sizing_mode="RISK_1R",
+            max_capital_per_trade_pct=20.0,
+            option_slippage_pct=1.0,
+        ),
+        options_df=work_opt,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert rep.overview["options_audit"]["tp1_hit_count"] == 1
+    out_tr = rep.list_of_trades[0]
+    assert out_tr.option_lots >= 2  # type: ignore[attr-defined]
+    assert out_tr.lot1_qty > 0
+    assert out_tr.lot2_qty > 0
+    assert out_tr.lot1_exit_time_utc == "2026-12-04T10:00:00+00:00"
+    assert out_tr.breakeven_trailed is True
+    assert out_tr.exit_reason == "OPTION_BE_TRAIL"
+    assert out_tr.exit_time_utc.startswith("2026-12-08")
+    assert round(out_tr.gross_pnl - out_tr.total_charges, 2) == out_tr.net_pnl
+    # Net profit stays clearly positive because Lot 1 locked +100% while runner stopped at BE
+    assert out_tr.net_pnl > 0.0
+
+
+def test_option_tp1_single_lot_arms_be_without_splitting() -> None:
+    """Single-lot option hitting TP1 (+100%) arms BE trail and keeps 1 lot as runner."""
+    daily_df, opt_df = _make_synthetic_daily_and_options(spike_dec1_iv=False)
+    work_opt = opt_df.copy()
+    base_mask = (
+        (work_opt["expiry_date"] == "2026-12-29")
+        & (work_opt["strike_price"] == 1300.0)
+        & (work_opt["option_type"] == "CE")
+    )
+    entry_raw = float(
+        work_opt[base_mask & (work_opt["snapshot_date"] == "2026-12-01")]["close"].iloc[0]
+    )
+    work_opt.loc[
+        base_mask & (work_opt["snapshot_date"] == "2026-12-04"),
+        ["close", "settle_price"],
+    ] = round(entry_raw * 2.20, 2)
+    tr = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-10")
+    rep = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=500_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            option_tp1_pct=100.0,
+            trail_runner_to_be_after_tp1=True,
+            option_sl_pct=40.0,
+            max_hold_days=15,
+            sizing_mode="CAPITAL_PCT",
+            max_capital_per_trade_pct=5.0,
+            option_slippage_pct=1.0,
+        ),
+        options_df=work_opt,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert rep.overview["options_audit"]["tp1_hit_count"] == 1
+    out_tr = rep.list_of_trades[0]
+    assert out_tr.option_lots == 1  # type: ignore[attr-defined]
+    assert out_tr.lot1_qty == 0
+    assert out_tr.breakeven_trailed is True
+    assert round(out_tr.gross_pnl - out_tr.total_charges, 2) == out_tr.net_pnl
+
+
+def test_underlying_mode_omits_options_audit_unchanged() -> None:
+    """Default UNDERLYING serialization carries no options_audit key."""
+    from backend.app.routers.backtest import _serialize_report
+
+    rep = _make_underlying_report([_make_trade(1)])
+    serialized = _serialize_report(rep)
+    assert "options_audit" not in serialized
+    assert serialized["overview"]["segment"] == "FNO"

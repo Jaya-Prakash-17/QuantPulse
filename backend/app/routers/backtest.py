@@ -161,6 +161,8 @@ class OptionsBacktestSchema(BaseModel):
     min_entry_volume_contracts: int = Field(default=25, ge=0, le=10_000_000)
     max_entry_ivp: float | None = Field(default=None, ge=0.0, le=100.0)
     max_capital_per_trade_pct: float = Field(default=5.0, gt=0.0, le=95.0)
+    option_tp1_pct: float | None = Field(default=100.0, ge=25.0, le=500.0)
+    trail_runner_to_be_after_tp1: bool = True
     enable_lot1_partial_exit: bool = True
     trail_runner_option_to_be: bool = True
     option_sl_pct: float | None = Field(default=40.0, ge=15.0, le=80.0)
