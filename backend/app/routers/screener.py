@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import concurrent.futures
 import json
 import logging
+import os
+import threading
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -41,7 +46,11 @@ from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
 from backend.app.storage.duckdb_client import shared_live_connection
-from backend.app.storage.parquet_store import parquet_path, read_candles
+from backend.app.storage.parquet_store import (
+    SCREENER_TAIL_ROWS,
+    parquet_path,
+    read_candles,
+)
 from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
 from backend.app.strategy.regime_gate import (
@@ -81,6 +90,51 @@ from backend.data.fno_lots import (
 router = APIRouter(prefix="/api/v1", tags=["screener_charts"])
 _IST = ZoneInfo("Asia/Kolkata")
 logger = logging.getLogger(__name__)
+
+
+def _resolve_screener_max_workers() -> int:
+    raw = os.environ.get("QUANTPULSE_SCREENER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(int(raw), 12)
+    return max(1, min((os.cpu_count() or 4) - 1, 6))
+
+
+_SCREENER_MAX_WORKERS = _resolve_screener_max_workers()
+_SCREENER_POOL_LOCK = threading.Lock()
+_SCREENER_POOL: concurrent.futures.Executor | None = None
+
+
+def get_screener_pool() -> concurrent.futures.Executor:
+    """Lazy-init bounded multi-core executor for large screener scans."""
+    global _SCREENER_POOL
+    with _SCREENER_POOL_LOCK:
+        if _SCREENER_POOL is None:
+            try:
+                _SCREENER_POOL = concurrent.futures.ProcessPoolExecutor(
+                    max_workers=_SCREENER_MAX_WORKERS
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Screener ProcessPoolExecutor unavailable (%s); using ThreadPoolExecutor",
+                    exc,
+                )
+                _SCREENER_POOL = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=_SCREENER_MAX_WORKERS
+                )
+        return _SCREENER_POOL
+
+
+def shutdown_screener_pool() -> None:
+    """Cleanly shut down the screener worker pool on exit / app shutdown."""
+    global _SCREENER_POOL
+    with _SCREENER_POOL_LOCK:
+        pool = _SCREENER_POOL
+        _SCREENER_POOL = None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(shutdown_screener_pool)
 
 _SAFE_SYMBOL_RE = r"^[A-Za-z0-9._&-]{1,64}$"
 _MAX_INTRADAY_LOOKBACK_DAYS: dict[str, int] = {
@@ -269,13 +323,23 @@ def _scan_symbol_sync(
     split_suspect_symbols: set[str] | None = None,
     sahil_params: SahilParams | None = None,
     nifty_regime_arrays: RegimeArrays | None = None,
+    tail_rows_map: dict[str, int | None] | None = None,
+    use_precomputed_cache: bool = True,
 ) -> list[dict[str, Any]]:
+    eff_tail_map = SCREENER_TAIL_ROWS if tail_rows_map is None else tail_rows_map
+
+    def _read_tf(iv: str) -> pd.DataFrame:
+        t_rows = eff_tail_map.get(iv)
+        if t_rows is not None:
+            return read_candles(exchange, segment, iv, symbol, tail_rows=t_rows)
+        return read_candles(exchange, segment, iv, symbol)
+
     tf = STYLE_MATRIX[style]
-    exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
+    exec_df = _read_tf(tf.exec_tf)
     eod_fallback_used = False
     # Degrade cleanly to 1W/1D/1D POSITIONAL_EOD_FALLBACK instead of silent 1D/1D/1D collapse
     if exec_df.empty and tf.exec_tf != "1D":
-        daily_fallback = read_candles(exchange, segment, "1D", symbol)
+        daily_fallback = _read_tf("1D")
         if not daily_fallback.empty:
             exec_df = daily_fallback
             eod_fallback_used = True
@@ -284,19 +348,11 @@ def _scan_symbol_sync(
 
     if eod_fallback_used:
         mom_df = exec_df
-        weekly_fb = read_candles(exchange, segment, "1W", symbol)
+        weekly_fb = _read_tf("1W")
         trend_df = weekly_fb if not weekly_fb.empty else exec_df
     else:
-        mom_df = (
-            exec_df
-            if tf.momentum_tf == tf.exec_tf
-            else read_candles(exchange, segment, tf.momentum_tf, symbol)
-        )
-        trend_df = (
-            mom_df
-            if tf.trend_tf == tf.momentum_tf
-            else read_candles(exchange, segment, tf.trend_tf, symbol)
-        )
+        mom_df = exec_df if tf.momentum_tf == tf.exec_tf else _read_tf(tf.momentum_tf)
+        trend_df = mom_df if tf.trend_tf == tf.momentum_tf else _read_tf(tf.trend_tf)
     if mom_df.empty:
         mom_df = exec_df
     if trend_df.empty:
@@ -309,10 +365,21 @@ def _scan_symbol_sync(
             return mom_df
         if interval == tf.trend_tf and not trend_df.empty:
             return trend_df
-        loaded = read_candles(exchange, segment, interval, symbol)
+        loaded = _read_tf(interval)
         return loaded if not loaded.empty else None
 
-    monthly_df = _optional_tf_df("1M")
+    # Core MTF (sahil_5param/master_mtf_custom) + GFS + ema_score_leader all score 1M EMA/RSI.
+    needs_monthly = (
+        strategy_key
+        in (
+            "sahil_5param",
+            "master_mtf_custom",
+            "ema_score_leader",
+            *GFS_STRATEGY_KEYS,
+        )
+        or tf.trend_tf == "1M"
+    )
+    monthly_df = _optional_tf_df("1M") if needs_monthly else None
     weekly_df = _optional_tf_df("1W")
     daily_df = _optional_tf_df("1D")
     ca_warning = summarize_recent_corporate_action_warning(
@@ -328,6 +395,10 @@ def _scan_symbol_sync(
             ),
         }
 
+    precomputed_divs: dict[str, str] | None = {} if use_precomputed_cache else None
+    precomputed_pa: dict[tuple[int, str, str], Any] | None = (
+        {} if use_precomputed_cache else None
+    )
     results: list[dict[str, Any]] = []
     for direction in directions:
         row = evaluate_scanner_strategy(
@@ -345,6 +416,8 @@ def _scan_symbol_sync(
             ca_warning=ca_warning,
             sahil_params=sahil_params,
             nifty_regime_arrays=nifty_regime_arrays,
+            precomputed_divs=precomputed_divs,
+            precomputed_pa=precomputed_pa,
         )
         if is_split_suspect:
             row["status"] = "REJECTED"
@@ -436,34 +509,62 @@ def _scan_symbol_all_strategies_sync(
     directions: list[str],
     split_suspect_symbols: set[str] | None = None,
     nifty_regime_arrays: RegimeArrays | None = None,
+    tail_rows_map: dict[str, int | None] | None = None,
+    use_precomputed_cache: bool = True,
 ) -> list[dict[str, Any]]:
-    """Single-pass Parquet read per symbol evaluated across all enabled strategies."""
-    # Read each timeframe ONCE per symbol and reuse across every strategy (RAM/I/O safe)
-    tf_frames: dict[str, pd.DataFrame] = {}
-    for interval in ("1M", "1W", "1D", "1H"):
-        tf_frames[interval] = read_candles(exchange, segment, interval, symbol)
+    """Single-pass lazy Parquet read per symbol evaluated across all enabled strategies."""
+    # Early quarantine skip — zero disk I/O for split-suspect symbols
+    if split_suspect_symbols is not None and symbol in split_suspect_symbols:
+        return []
 
-    daily_df = tf_frames["1D"]
-    weekly_df = tf_frames["1W"]
-    monthly_df = tf_frames["1M"]
-    hourly_df = tf_frames["1H"]
+    eff_tail_map = SCREENER_TAIL_ROWS if tail_rows_map is None else tail_rows_map
+    resolved_cfgs: list[tuple[str, SahilParams, StyleProfile, str]] = [
+        (sk, *build_audit_default_params(sk)) for sk in strategy_keys
+    ]
+    needed_tfs: set[str] = {"1D", "1W"}
+    for sk, _cfg, style, _preset in resolved_cfgs:
+        tf = STYLE_MATRIX[style]
+        needed_tfs.update((tf.exec_tf, tf.momentum_tf, tf.trend_tf))
+        if sk in (
+            "sahil_5param",
+            "master_mtf_custom",
+            "ema_score_leader",
+            *GFS_STRATEGY_KEYS,
+        ):
+            needed_tfs.add("1M")
+
+    # Read each needed timeframe ONCE per symbol and reuse across every strategy (RAM/I/O safe)
+    tf_frames: dict[str, pd.DataFrame] = {}
+    for interval in sorted(needed_tfs):
+        t_rows = eff_tail_map.get(interval)
+        if t_rows is not None:
+            tf_frames[interval] = read_candles(
+                exchange, segment, interval, symbol, tail_rows=t_rows
+            )
+        else:
+            tf_frames[interval] = read_candles(exchange, segment, interval, symbol)
+
+    daily_df = tf_frames.get("1D", pd.DataFrame())
+    weekly_df = tf_frames.get("1W", pd.DataFrame())
+    monthly_df = tf_frames.get("1M", pd.DataFrame())
+    hourly_df = tf_frames.get("1H", pd.DataFrame())
     if daily_df.empty and hourly_df.empty:
         return []
 
     ca_warning = summarize_recent_corporate_action_warning(
         daily_df if not daily_df.empty else hourly_df
     )
-    is_split_suspect = split_suspect_symbols is not None and symbol in split_suspect_symbols
-    if is_split_suspect:
-        return []
-
     monthly_opt = monthly_df if not monthly_df.empty else None
     weekly_opt = weekly_df if not weekly_df.empty else None
     daily_opt = daily_df if not daily_df.empty else None
 
+    precomputed_divs: dict[str, str] | None = {} if use_precomputed_cache else None
+    precomputed_pa: dict[tuple[int, str, str], Any] | None = (
+        {} if use_precomputed_cache else None
+    )
+
     results: list[dict[str, Any]] = []
-    for strat_key in strategy_keys:
-        cfg, style, preset_name = build_audit_default_params(strat_key)
+    for strat_key, cfg, style, preset_name in resolved_cfgs:
         tf = STYLE_MATRIX[style]
         exec_src = tf_frames.get(tf.exec_tf, pd.DataFrame())
         eod_fallback = False
@@ -499,6 +600,8 @@ def _scan_symbol_all_strategies_sync(
                 ca_warning=ca_warning,
                 sahil_params=cfg,
                 nifty_regime_arrays=nifty_regime_arrays,
+                precomputed_divs=precomputed_divs,
+                precomputed_pa=precomputed_pa,
             )
             if str(row.get("status") or "") not in (
                 "SIGNAL_FIRED",
@@ -515,6 +618,90 @@ def _scan_symbol_all_strategies_sync(
                 )
             )
     return results
+
+
+def _scan_chunk_all_strategies_worker(
+    exchange: str,
+    segment: str,
+    symbols_chunk: list[str],
+    strategy_keys: tuple[str, ...],
+    directions: list[str],
+    split_suspects: set[str],
+    nifty_regime_arrays: RegimeArrays,
+    tail_rows_map: dict[str, int | None] | None = None,
+    use_precomputed_cache: bool = True,
+) -> list[dict[str, Any]]:
+    """Top-level picklable worker scanning a chunk of symbols across ALL strategies."""
+    out: list[dict[str, Any]] = []
+    for sym in symbols_chunk:
+        out.extend(
+            _scan_symbol_all_strategies_sync(
+                exchange=exchange,
+                segment=segment,
+                symbol=sym,
+                strategy_keys=strategy_keys,
+                directions=directions,
+                split_suspect_symbols=split_suspects,
+                nifty_regime_arrays=nifty_regime_arrays,
+                tail_rows_map=tail_rows_map,
+                use_precomputed_cache=use_precomputed_cache,
+            )
+        )
+    return out
+
+
+def _scan_chunk_single_strategy_worker(
+    exchange: str,
+    segment: str,
+    symbols_chunk: list[str],
+    strategy_key: str,
+    style: StyleProfile,
+    directions: list[str],
+    split_suspects: set[str],
+    sahil_params: SahilParams | None,
+    nifty_regime_arrays: RegimeArrays,
+    tail_rows_map: dict[str, int | None] | None = None,
+    use_precomputed_cache: bool = True,
+) -> list[dict[str, Any]]:
+    """Top-level picklable worker scanning a chunk of symbols for one strategy."""
+    out: list[dict[str, Any]] = []
+    for sym in symbols_chunk:
+        out.extend(
+            _scan_symbol_sync(
+                exchange=exchange,
+                segment=segment,
+                symbol=sym,
+                strategy_key=strategy_key,
+                style=style,
+                directions=directions,
+                split_suspect_symbols=split_suspects,
+                sahil_params=sahil_params,
+                nifty_regime_arrays=nifty_regime_arrays,
+                tail_rows_map=tail_rows_map,
+                use_precomputed_cache=use_precomputed_cache,
+            )
+        )
+    return out
+
+
+def _attach_lot_metadata(
+    rows: list[dict[str, Any]],
+    *,
+    segment: str,
+    lot_map: dict[str, dict[str, Any]],
+) -> None:
+    for r in rows:
+        if segment == "FNO":
+            lot_meta = lot_map.get(str(r.get("symbol") or "").upper())
+            r["lot_size"] = int(lot_meta["lot_size"]) if lot_meta else 1
+            r["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
+            r["lot_effective_month"] = lot_meta["effective_month"] if lot_meta else None
+            r["lot_size_source"] = lot_meta["source"] if lot_meta else "DEFAULT_FALLBACK"
+        else:
+            r["lot_size"] = 1
+            r["next_lot_size"] = None
+            r["lot_effective_month"] = None
+            r["lot_size_source"] = "CASH_EQUITY"
 
 
 @router.get("/screener/strategies")
@@ -730,6 +917,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}. Valid: {valid}",
         )
+    t_scan0 = time.perf_counter()
     clean_syms = [s.strip().upper() for s in payload.symbols if s.strip()]
     if is_all_mode:
         split_suspects, lot_map, nifty_daily_df = await asyncio.gather(
@@ -749,31 +937,43 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             if payload.include_secondary_scanners
             else ALL_STRATEGIES_PRIMARY_KEYS
         )
-        all_rows_multi: list[dict[str, Any]] = []
-        for sym in clean_syms:
-            rows = await asyncio.to_thread(
-                _scan_symbol_all_strategies_sync,
-                exchange=payload.exchange,
-                segment=payload.segment,
-                symbol=sym,
-                strategy_keys=active_keys,
-                directions=list(payload.directions),
-                split_suspect_symbols=split_suspects,
-                nifty_regime_arrays=nifty_regime_arrays,
+        directions_list: list[str] = list(payload.directions)
+        if len(clean_syms) <= 12 or _SCREENER_MAX_WORKERS <= 1:
+            workers_used = 1
+            all_rows_multi = await asyncio.to_thread(
+                _scan_chunk_all_strategies_worker,
+                payload.exchange,
+                payload.segment,
+                clean_syms,
+                active_keys,
+                directions_list,
+                split_suspects,
+                nifty_regime_arrays,
             )
-            lot_meta = lot_map.get(sym) if payload.segment == "FNO" else None
-            for r in rows:
-                if payload.segment == "FNO":
-                    r["lot_size"] = int(lot_meta["lot_size"]) if lot_meta else 1
-                    r["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
-                    r["lot_effective_month"] = lot_meta["effective_month"] if lot_meta else None
-                    r["lot_size_source"] = lot_meta["source"] if lot_meta else "DEFAULT_FALLBACK"
-                else:
-                    r["lot_size"] = 1
-                    r["next_lot_size"] = None
-                    r["lot_effective_month"] = None
-                    r["lot_size_source"] = "CASH_EQUITY"
-            all_rows_multi.extend(rows)
+        else:
+            workers_used = _SCREENER_MAX_WORKERS
+            chunks = [clean_syms[i::workers_used] for i in range(workers_used)]
+            chunks = [c for c in chunks if c]
+            pool = get_screener_pool()
+            loop = asyncio.get_running_loop()
+            chunk_results = await asyncio.gather(
+                *[
+                    loop.run_in_executor(
+                        pool,
+                        _scan_chunk_all_strategies_worker,
+                        payload.exchange,
+                        payload.segment,
+                        chunk,
+                        active_keys,
+                        directions_list,
+                        split_suspects,
+                        nifty_regime_arrays,
+                    )
+                    for chunk in chunks
+                ]
+            )
+            all_rows_multi = [r for batch in chunk_results for r in batch]
+        _attach_lot_metadata(all_rows_multi, segment=payload.segment, lot_map=lot_map)
 
         # Compute multi-strategy confluence count per (symbol, direction)
         confluence: dict[tuple[str, str], set[str]] = {}
@@ -801,6 +1001,9 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             "active_strategies": list(active_keys),
             "persisted_count": 0,
             "nifty_regime": nifty_regime_status,
+            "scan_duration_ms": round((time.perf_counter() - t_scan0) * 1000.0, 1),
+            "symbols_scanned": len(clean_syms),
+            "workers_used": workers_used,
             "signals": all_rows_multi,
         }
     custom_params: SahilParams | None = None
@@ -914,33 +1117,47 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
     )
     nifty_regime_arrays = precompute_regime_arrays(nifty_daily_df)
     nifty_regime_status = get_latest_nifty_regime_status(nifty_daily_df)
-    all_rows: list[dict[str, Any]] = []
-    for sym in clean_syms:
-        rows = await asyncio.to_thread(
-            _scan_symbol_sync,
-            exchange=payload.exchange,
-            segment=payload.segment,
-            symbol=sym,
-            strategy_key=payload.strategy_key,
-            style=payload.style_profile,
-            directions=list(payload.directions),
-            split_suspect_symbols=split_suspects,
-            sahil_params=custom_params,
-            nifty_regime_arrays=nifty_regime_arrays,
+    single_dirs: list[str] = list(payload.directions)
+    if len(clean_syms) <= 12 or _SCREENER_MAX_WORKERS <= 1:
+        workers_used = 1
+        all_rows = await asyncio.to_thread(
+            _scan_chunk_single_strategy_worker,
+            payload.exchange,
+            payload.segment,
+            clean_syms,
+            payload.strategy_key,
+            payload.style_profile,
+            single_dirs,
+            split_suspects,
+            custom_params,
+            nifty_regime_arrays,
         )
-        lot_meta = lot_map.get(sym) if payload.segment == "FNO" else None
-        for r in rows:
-            if payload.segment == "FNO":
-                r["lot_size"] = int(lot_meta["lot_size"]) if lot_meta else 1
-                r["next_lot_size"] = lot_meta["next_lot_size"] if lot_meta else None
-                r["lot_effective_month"] = lot_meta["effective_month"] if lot_meta else None
-                r["lot_size_source"] = lot_meta["source"] if lot_meta else "DEFAULT_FALLBACK"
-            else:
-                r["lot_size"] = 1
-                r["next_lot_size"] = None
-                r["lot_effective_month"] = None
-                r["lot_size_source"] = "CASH_EQUITY"
-        all_rows.extend(rows)
+    else:
+        workers_used = _SCREENER_MAX_WORKERS
+        chunks = [clean_syms[i::workers_used] for i in range(workers_used)]
+        chunks = [c for c in chunks if c]
+        pool = get_screener_pool()
+        loop = asyncio.get_running_loop()
+        chunk_results = await asyncio.gather(
+            *[
+                loop.run_in_executor(
+                    pool,
+                    _scan_chunk_single_strategy_worker,
+                    payload.exchange,
+                    payload.segment,
+                    chunk,
+                    payload.strategy_key,
+                    payload.style_profile,
+                    single_dirs,
+                    split_suspects,
+                    custom_params,
+                    nifty_regime_arrays,
+                )
+                for chunk in chunks
+            ]
+        )
+        all_rows = [r for batch in chunk_results for r in batch]
+    _attach_lot_metadata(all_rows, segment=payload.segment, lot_map=lot_map)
 
     ranked = rank_scanner_rows(all_rows)
     persisted_count = 0
@@ -988,6 +1205,9 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
         "strategy_key": payload.strategy_key,
         "persisted_count": persisted_count,
         "nifty_regime": nifty_regime_status,
+        "scan_duration_ms": round((time.perf_counter() - t_scan0) * 1000.0, 1),
+        "symbols_scanned": len(clean_syms),
+        "workers_used": workers_used,
         "signals": ranked,
     }
 

@@ -619,8 +619,12 @@ export function ScreenerDashboard({
         setNiftyRegime(result.nifty_regime);
       }
       setExpandedAuditKey(null);
+      const timingNote =
+        typeof result.scan_duration_ms === "number"
+          ? ` in ${(result.scan_duration_ms / 1000).toFixed(1)}s`
+          : "";
       setSyncMessage(
-        `Scanned ${scanSymbols.length} ${scanSegment} symbol(s) with ${STRATEGY_LABELS[strategyKey] ?? strategyKey} -> ${result.count} rows.`,
+        `Scanned ${scanSymbols.length} ${scanSegment} symbol(s) with ${STRATEGY_LABELS[strategyKey] ?? strategyKey}${timingNote} -> ${result.count} rows.`,
       );
       const alertRow = result.signals.find((s) => s.options_regime_alert != null);
       if (onOptionsAlertChange) {

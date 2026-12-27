@@ -28,10 +28,19 @@ logger = logging.getLogger(__name__)
 _IST = ZoneInfo("Asia/Kolkata")
 _NON_INTRADAY_INTERVALS = frozenset({"1D", "1W", "1M"})
 _NSE_CLOSE_MINS_IST = 15 * 60 + 30
-_PARQUET_CACHE_MAX_ITEMS = 64
+_PARQUET_CACHE_MAX_ITEMS = 1500
 _PARQUET_CACHE_MAX_BYTES = 120 * 1024 * 1024  # 120 MB cap per worker/process
+SCREENER_TAIL_ROWS: dict[str, int | None] = {
+    "1M": None,  # ~75-85 bars total; keep full
+    "1W": 260,   # 5 years of weekly bars
+    "1D": 500,   # ~2 years of daily bars (2.5x EMA200 warmup)
+    "1H": 500,   # ~75 trading days of hourly bars
+    "15m": 500,
+}
 _CACHE_LOCK = threading.Lock()
-_PARQUET_CACHE: OrderedDict[tuple[str, int, int], tuple[pd.DataFrame, int]] = OrderedDict()
+_PARQUET_CACHE: OrderedDict[tuple[str, int, int, int | None], tuple[pd.DataFrame, int]] = (
+    OrderedDict()
+)
 _PARQUET_CACHE_BYTES = 0
 
 
@@ -199,15 +208,23 @@ def read_candles(
     segment: str,
     interval: str,
     symbol: str,
+    *,
+    tail_rows: int | None = None,
 ) -> pd.DataFrame:
-    """Read candles from Parquet via bounded mtime-keyed LRU cache (auto-invalidates on sync)."""
+    """Read candles from Parquet via bounded mtime-keyed LRU cache (auto-invalidates on sync).
+
+    When ``tail_rows`` is supplied (> 0), slices the PyArrow table before
+    ``to_pandas()`` and ``clamp_intraday_session_close()`` for fast screener scans.
+    Default ``tail_rows=None`` preserves full history for backtests and charts.
+    """
     global _PARQUET_CACHE_BYTES
     path = parquet_path(exchange, segment, interval, symbol)
     if not path.is_file():
         return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
+    eff_tail = tail_rows if (tail_rows is not None and tail_rows > 0) else None
     try:
         st = path.stat()
-        cache_key = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        cache_key = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size), eff_tail)
     except OSError:
         return pd.DataFrame(columns=[f.name for f in CANDLE_SCHEMA])
 
@@ -219,6 +236,8 @@ def read_candles(
             return cached[0].copy(deep=False)
 
     table = pq.read_table(path, schema=CANDLE_SCHEMA)
+    if eff_tail is not None and table.num_rows > eff_tail:
+        table = table.slice(table.num_rows - eff_tail, eff_tail)
     df = clamp_intraday_session_close(table.to_pandas(), interval)
     est_bytes = int(df.memory_usage(deep=False).sum()) if not df.empty else 0
 

@@ -313,6 +313,9 @@ export interface ScreenerScanResponse {
   active_strategies?: string[];
   persisted_count?: number;
   nifty_regime?: NiftyRegimeStatus;
+  scan_duration_ms?: number;
+  symbols_scanned?: number;
+  workers_used?: number;
   signals: ScreenerSignalRow[];
 }
 

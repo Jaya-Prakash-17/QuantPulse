@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.56] - 2026-12-27
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.5** (off `2fc4dda`) — PyArrow tail-window `read_candles(..., tail_rows=...)` + `SCREENER_TAIL_ROWS` + `1500`-item/`120 MB` LRU cache, lazy TF loading + early `split_suspect` skip (keeping `1M` for 3-TF EMA score & symmetric GFS `LONG`/`SHORT` parity), per-symbol `precomputed_divs`/`precomputed_pa` cache, bounded `ProcessPoolExecutor` with round-robin chunking (`QUANTPULSE_SCREENER_WORKERS`), and `scan_duration_ms`/`symbols_scanned`/`workers_used` response telemetry. Benchmark (`223` F&O symbols, `workers=6`): `10.68s` cold / `8.28s` warm, `1,631.7–1,661.7 MB` tree RSS, `mismatches=0`. Verified `353/353` pytest, `23/23` Vitest, `tsc --noEmit` `0`, `mypy` `76` files clean, `ruff` clean, `vite build` `827ms`, `live_db_count_after_suite: 2`.
+
 ## [2.0.55] - 2026-12-26
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.4** (off `f661331`) — `audit_benchmark_2020_2026` added to all 8 strategies in `GET /api/{,v1/}catalog/strategies`, `STRATEGY_AUDIT_BENCHMARKS_2020_2026` + `build_audit_default_params()` in `backend/app/strategy/registry.py`, single-pass `strategy_key="ALL_STRATEGIES"` mode in `POST /api/v1/screener/scan` (`include_secondary_scanners`, normalized `tp1_price`/`tp2_price`/`sl_pct`/`rr_ratio`/`suitability_verdict`/`multi_strategy_confluence_count`), Backtest Lab 5 audit-verified default presets + regime-gate warning badge (`MASTER` branding preserved), and Strategies Catalog 2020–2026 verified playbook cards. Verified `350/350` pytest, `23/23` Vitest, `tsc --noEmit` `0`, `mypy` `76` files clean, `ruff` clean, `vite build` `508ms`, `live_db_count_after_suite: 2`.

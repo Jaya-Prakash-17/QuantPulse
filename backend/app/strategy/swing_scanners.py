@@ -924,16 +924,23 @@ def _enrich_v22_badges(
     direction: str,
     tick_size: float,
     candle_confirm_mode: str = "high_break_stop",
+    precomputed_divs: dict[str, str] | None = None,
+    precomputed_pa: dict[tuple[int, str, str], Any] | None = None,
 ) -> dict[str, Any]:
     """Attach ranked V2.2a Candle Pattern & Universal V2.3 Dual-TF RSI(14) Divergence."""
     if not row.get("pattern_badge"):
-        pa_v22 = evaluate_price_action(
-            exec_df,
-            direction=direction,
-            candle_confirm_mode=candle_confirm_mode,  # type: ignore[arg-type]
-            tick_size=tick_size,
-            ranked_v22=True,
-        )
+        pa_key = (id(exec_df), direction, candle_confirm_mode)
+        pa_v22 = precomputed_pa.get(pa_key) if precomputed_pa is not None else None
+        if pa_v22 is None:
+            pa_v22 = evaluate_price_action(
+                exec_df,
+                direction=direction,
+                candle_confirm_mode=candle_confirm_mode,  # type: ignore[arg-type]
+                tick_size=tick_size,
+                ranked_v22=True,
+            )
+            if precomputed_pa is not None:
+                precomputed_pa[pa_key] = pa_v22
         if pa_v22.pattern_tier is not None:
             row["pattern_tier"] = pa_v22.pattern_tier
             row["needs_confirm"] = pa_v22.needs_confirm
@@ -946,22 +953,25 @@ def _enrich_v22_badges(
                 pa_v22.confirm_level,
                 direction=direction,
             )
+
+    def _cached_div(tf_key: str, frame: pd.DataFrame | None) -> str:
+        if frame is None or frame.empty:
+            return "NONE"
+        if precomputed_divs is not None and tf_key in precomputed_divs:
+            return precomputed_divs[tf_key]
+        tag = str(detect_rsi_divergences(frame, rsi_period=14).latest_tag)
+        if precomputed_divs is not None:
+            precomputed_divs[tf_key] = tag
+        return tag
+
     daily_src = (
         daily_df
         if daily_df is not None and not daily_df.empty
         else (exec_df if is_daily_exec else None)
     )
     if is_daily_exec or (daily_df is not None and daily_df is exec_df):
-        weekly_div = (
-            str(detect_rsi_divergences(weekly_df, rsi_period=14).latest_tag)
-            if weekly_df is not None and not weekly_df.empty
-            else "NONE"
-        )
-        daily_div = (
-            str(detect_rsi_divergences(daily_src, rsi_period=14).latest_tag)
-            if daily_src is not None and not daily_src.empty
-            else "NONE"
-        )
+        weekly_div = _cached_div("1W", weekly_df)
+        daily_div = _cached_div("1D", daily_src)
         hourly_div = "NONE"
         udiv = classify_universal_divergence(
             direction=direction,
@@ -972,12 +982,8 @@ def _enrich_v22_badges(
         )
     else:
         weekly_div = "NONE"
-        hourly_div = str(detect_rsi_divergences(exec_df, rsi_period=14).latest_tag)
-        daily_div = (
-            str(detect_rsi_divergences(daily_src, rsi_period=14).latest_tag)
-            if daily_src is not None and not daily_src.empty
-            else "NONE"
-        )
+        hourly_div = _cached_div("1H", exec_df)
+        daily_div = _cached_div("1D", daily_src)
         udiv = classify_universal_divergence(
             direction=direction,
             htf_div=daily_div,
@@ -1010,6 +1016,7 @@ def _eval_gfs_scanner(
     tick_size: float,
     sahil_params: SahilParams | None,
     nifty_regime_arrays: RegimeArrays | None,
+    precomputed_divs: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     cfg = sahil_params or GFS_DEFAULT_PARAMS
     ev = evaluate_gfs_latest(
@@ -1040,7 +1047,12 @@ def _eval_gfs_scanner(
             atr_s = atr(closed_d, 5)
             if not atr_s.empty and np.isfinite(float(atr_s.iloc[-1])):
                 d_atr_val = round(float(atr_s.iloc[-1]), 2)
-            d_div_tag = str(detect_rsi_divergences(closed_d, rsi_period=14).latest_tag)
+            if precomputed_divs is not None and "1D" in precomputed_divs:
+                d_div_tag = precomputed_divs["1D"]
+            else:
+                d_div_tag = str(detect_rsi_divergences(closed_d, rsi_period=14).latest_tag)
+                if precomputed_divs is not None:
+                    precomputed_divs["1D"] = d_div_tag
     if weekly_df is not None and not weekly_df.empty:
         closed_w = (
             weekly_df[weekly_df["is_closed"].astype(bool)]
@@ -1049,13 +1061,23 @@ def _eval_gfs_scanner(
         )
         if not closed_w.empty:
             closed_w = closed_w.sort_values("bar_close_time").reset_index(drop=True)
+            full_w_len = len(closed_w)
             if bar_ts_iso:
                 cutoff_ts = pd.to_datetime(bar_ts_iso, utc=True)
                 closed_w = closed_w.loc[
                     pd.to_datetime(closed_w["bar_close_time"], utc=True) <= cutoff_ts
                 ]
             if not closed_w.empty:
-                w_div_tag = str(detect_rsi_divergences(closed_w, rsi_period=14).latest_tag)
+                if (
+                    len(closed_w) == full_w_len
+                    and precomputed_divs is not None
+                    and "1W" in precomputed_divs
+                ):
+                    w_div_tag = precomputed_divs["1W"]
+                else:
+                    w_div_tag = str(detect_rsi_divergences(closed_w, rsi_period=14).latest_tag)
+                    if len(closed_w) == full_w_len and precomputed_divs is not None:
+                        precomputed_divs["1W"] = w_div_tag
 
     status = ev.status
     rejection = ev.rejection_reason
@@ -1163,6 +1185,8 @@ def evaluate_scanner_strategy(
     sahil_params: SahilParams | None = None,
     nifty_daily_df: pd.DataFrame | None = None,
     nifty_regime_arrays: RegimeArrays | None = None,
+    precomputed_divs: dict[str, str] | None = None,
+    precomputed_pa: dict[tuple[int, str, str], Any] | None = None,
 ) -> dict[str, Any]:
     """Dispatch scan evaluation to the requested strategy key in SCANNER_CATALOG."""
     daily_exec_src = daily_df if daily_df is not None and not daily_df.empty else exec_df
@@ -1187,6 +1211,8 @@ def evaluate_scanner_strategy(
             is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
+            precomputed_divs=precomputed_divs,
+            precomputed_pa=precomputed_pa,
         )
     if strategy_key == "mod_bb_pullback":
         row = _eval_mod_bb_pullback(
@@ -1209,6 +1235,8 @@ def evaluate_scanner_strategy(
             is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
+            precomputed_divs=precomputed_divs,
+            precomputed_pa=precomputed_pa,
         )
     if strategy_key == "range_retest":
         row = _eval_range_retest(
@@ -1231,6 +1259,8 @@ def evaluate_scanner_strategy(
             is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
+            precomputed_divs=precomputed_divs,
+            precomputed_pa=precomputed_pa,
         )
     if strategy_key == "ema_score_leader":
         row = _eval_ema_score_leader(
@@ -1253,6 +1283,8 @@ def evaluate_scanner_strategy(
             is_daily_exec=True,
             direction=direction,
             tick_size=tick_size,
+            precomputed_divs=precomputed_divs,
+            precomputed_pa=precomputed_pa,
         )
 
     if strategy_key in GFS_STRATEGY_KEYS:
@@ -1269,6 +1301,7 @@ def evaluate_scanner_strategy(
             tick_size=tick_size,
             sahil_params=sahil_params,
             nifty_regime_arrays=nifty_regime_arrays,
+            precomputed_divs=precomputed_divs,
         )
 
     # Core MTF strategy: sahil_5param (exact V2.1) or master_mtf_custom (V2.2a)
@@ -1394,5 +1427,7 @@ def evaluate_scanner_strategy(
         is_daily_exec=core_is_daily,
         direction=direction,
         tick_size=tick_size,
+        precomputed_divs=precomputed_divs,
+        precomputed_pa=precomputed_pa,
     )
     return row

@@ -111,7 +111,14 @@ def test_all_strategies_scan_loads_each_interval_once_per_symbol(
     read_calls: Counter[tuple[str, str]] = Counter()
     sample = _synth_bars(35)
 
-    def _fake_read(exchange: str, segment: str, interval: str, symbol: str) -> pd.DataFrame:
+    def _fake_read(
+        exchange: str,
+        segment: str,
+        interval: str,
+        symbol: str,
+        *,
+        tail_rows: int | None = None,
+    ) -> pd.DataFrame:
         read_calls[(symbol, interval)] += 1
         return sample
 
@@ -183,9 +190,10 @@ def test_all_strategies_scan_loads_each_interval_once_per_symbol(
         assert resp.status_code == 200
         body = resp.json()
 
-    # Single-pass load invariant: 1M, 1W, 1D, 1H read ONCE for INFY regardless of strategy count
-    for tf in ("1M", "1W", "1D", "1H"):
+    # V2.5 lazy TF load invariant: positional presets read 1M, 1W, 1D ONCE and skip 1H entirely
+    for tf in ("1M", "1W", "1D"):
         assert read_calls[("INFY", tf)] == 1, f"Expected 1 read for {tf}, got {read_calls}"
+    assert read_calls[("INFY", "1H")] == 0, f"Expected 0 1H reads, got {read_calls}"
 
     expected_active = list(
         ALL_STRATEGIES_PRIMARY_KEYS + ALL_STRATEGIES_SECONDARY_KEYS
