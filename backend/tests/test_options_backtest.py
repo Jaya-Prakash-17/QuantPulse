@@ -111,6 +111,7 @@ def _make_synthetic_daily_and_options(
     entry_oi: int = 50_000,
     entry_vol_contracts: int = 200,
     entry_lot_size: int = 500,
+    spike_dec1_iv: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     spot_rows = []
     opt_rows = []
@@ -130,9 +131,9 @@ def _make_synthetic_daily_and_options(
                 "is_closed": True,
             }
         )
-        # Entry IV spikes high on 2026-12-01 (e.g. 0.45 vs prior 0.22) for causal IVP test
+        # Entry IV spikes high on 2026-12-01 (e.g. 0.50 vs prior 0.22) for causal IVP test
         iv_v = 0.22 + (0.002 * (i % 5))
-        if d == date(2026, 12, 1):
+        if spike_dec1_iv and d == date(2026, 12, 1):
             iv_v = 0.50
         for exp in (exp1, exp2):
             dte = (exp - d).days
@@ -249,6 +250,8 @@ def test_drift_fallback_expiry_cutoff_and_dte_roll() -> None:
             min_entry_dte=10,
             forced_exit_dte=2,
             max_capital_per_trade_pct=10.0,
+            option_sl_pct=None,
+            max_hold_days=None,
         ),
         options_df=opt_df,
         daily_df=daily_df,
@@ -356,3 +359,241 @@ def test_exporter_includes_option_columns_only_when_present(tmp_path) -> None:
     csv_und = export_single_backtest(und_payload, fmt="csv", output_path=tmp_path / "und.csv")
     header_und = csv_und.read_text(encoding="utf-8-sig").splitlines()[0]
     assert "Contract" not in header_und
+
+
+def test_pcp_unadjusted_spot_fixes_split_adjusted_spot_and_iv() -> None:
+    """Split-adjusted spot (36) vs unadjusted strikes (100..115) recovers ~108 via PCP."""
+    entry_dt = date(2020, 9, 1)
+    exp_dt = date(2020, 9, 24)
+    dte = (exp_dt - entry_dt).days
+    true_spot = 108.0
+    true_iv = 0.28
+
+    ce_rows = []
+    pe_rows = []
+    opt_rows = []
+    for k in (100.0, 105.0, 108.0, 110.0, 115.0):
+        c_px = round(sug.bs_price_and_greeks(true_spot, k, dte / 365.0, true_iv, "CE").price, 2)
+        p_px = round(sug.bs_price_and_greeks(true_spot, k, dte / 365.0, true_iv, "PE").price, 2)
+        ce_rows.append({"strike_price": k, "close": c_px, "settle_price": c_px})
+        pe_rows.append({"strike_price": k, "close": p_px, "settle_price": p_px})
+        for opt_t, px in (("CE", c_px), ("PE", p_px)):
+            opt_rows.append(
+                {
+                    "snapshot_date": entry_dt.isoformat(),
+                    "symbol": "BEL",
+                    "instrument_type": "OPTSTK",
+                    "expiry_date": exp_dt.isoformat(),
+                    "strike_price": k,
+                    "option_type": opt_t,
+                    "open": px,
+                    "high": px,
+                    "low": px,
+                    "close": px,
+                    "settle_price": px,
+                    "oi": 100_000,
+                    "volume": 500,
+                    "volume_contracts": 500,
+                    "lot_size": 7600,
+                }
+            )
+
+    inferred = sug.infer_unadjusted_spot_from_chain(ce_rows, pe_rows, dte)
+    assert inferred is not None
+    assert abs(inferred - true_spot) < 0.5
+
+    # Feed 3:1 bonus-adjusted spot (36.0) against unadjusted 100..115 chain
+    adj_daily = pd.DataFrame(
+        [
+            {
+                "bar_open_time": pd.Timestamp("2020-09-01T03:45:00Z"),
+                "bar_close_time": pd.Timestamp("2020-09-01T10:00:00Z"),
+                "close": 36.0,
+                "is_closed": True,
+            },
+            {
+                "bar_open_time": pd.Timestamp("2020-09-10T03:45:00Z"),
+                "bar_close_time": pd.Timestamp("2020-09-10T10:00:00Z"),
+                "close": 38.0,
+                "is_closed": True,
+            },
+        ]
+    )
+    opt_df = pd.DataFrame(opt_rows)
+    iv_series = sug.compute_daily_atm_iv_series(
+        opt_df, {"2020-09-01": 36.0}, min_dte_days=5
+    )
+    assert len(iv_series) == 1
+    assert 20.0 <= iv_series[0][1] <= 38.0  # Realistic ~28%, NOT clamped to 180%
+
+    tr = SimulatedBacktestTrade(
+        trade_id=1,
+        symbol="BEL",
+        segment="FNO",
+        direction="LONG",
+        signal_time_utc="2020-09-01T03:45:00+00:00",
+        entry_time_utc="2020-09-01T03:45:00+00:00",
+        exit_time_utc="2020-09-10T10:00:00+00:00",
+        entry_price=36.0,
+        initial_sl=34.0,
+        lot1_target=40.0,
+        total_qty=7600,
+        lot1_qty=0,
+        lot2_qty=7600,
+        lot1_exit_price=None,
+        lot2_exit_price=38.0,
+        exit_reason="BREAKEVEN_TRAIL_SL",
+        breakeven_trailed=False,
+        gross_pnl=15_200.0,
+        total_charges=100.0,
+        slippage_rupees=0.0,
+        net_pnl=15_100.0,
+        planned_r_rupees=20_000.0,
+        realized_r=0.75,
+    )
+    rep = run_options_backtest(
+        _make_underlying_report([tr], symbol="BEL", initial_capital=5_000_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            max_capital_per_trade_pct=15.0,
+            sizing_mode="CAPITAL_PCT",
+            option_sl_pct=None,
+            max_hold_days=None,
+        ),
+        options_df=opt_df,
+        daily_df=adj_daily,
+        default_lot_size=7600,
+        run_mc=False,
+    )
+    assert len(rep.list_of_trades) == 1
+    out_tr = rep.list_of_trades[0]
+    assert out_tr.strike_price == 108.0  # type: ignore[attr-defined]
+    assert 20.0 <= out_tr.entry_iv_pct <= 38.0  # type: ignore[attr-defined]
+
+
+def test_lot1_partial_exit_and_accounting_identity() -> None:
+    daily_df, opt_df = _make_synthetic_daily_and_options()
+    tr = SimulatedBacktestTrade(
+        trade_id=1,
+        symbol="RELIANCE",
+        segment="FNO",
+        direction="LONG",
+        signal_time_utc="2026-12-01T03:45:00+00:00",
+        entry_time_utc="2026-12-01T03:45:00+00:00",
+        exit_time_utc="2026-12-10T10:00:00+00:00",
+        lot1_exit_time_utc="2026-12-07T10:00:00+00:00",
+        entry_price=1300.0,
+        initial_sl=1260.0,
+        lot1_target=1360.0,
+        total_qty=1000,
+        lot1_qty=500,
+        lot2_qty=500,
+        lot1_exit_price=1360.0,
+        lot2_exit_price=1360.0,
+        exit_reason="BREAKEVEN_TRAIL_SL",
+        breakeven_trailed=True,
+        gross_pnl=60_000.0,
+        total_charges=500.0,
+        slippage_rupees=0.0,
+        net_pnl=59_500.0,
+        planned_r_rupees=20_000.0,
+        realized_r=2.97,
+    )
+    rep = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=10_000_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            max_capital_per_trade_pct=15.0,
+            sizing_mode="CAPITAL_PCT",
+            enable_lot1_partial_exit=True,
+            trail_runner_option_to_be=True,
+            option_sl_pct=None,
+            max_hold_days=None,
+        ),
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert len(rep.list_of_trades) == 1
+    out_tr = rep.list_of_trades[0]
+    assert out_tr.option_lots >= 2  # type: ignore[attr-defined]
+    assert out_tr.lot1_qty > 0
+    assert out_tr.lot2_qty > 0
+    assert out_tr.lot1_qty + out_tr.lot2_qty == out_tr.total_qty
+    assert out_tr.lot1_exit_price is not None
+    assert out_tr.lot1_exit_time_utc == "2026-12-07T10:00:00+00:00"
+    assert round(out_tr.gross_pnl - out_tr.total_charges, 2) == out_tr.net_pnl
+
+
+def test_daily_option_premium_sl_and_risk_1r_sizing() -> None:
+    """EOD premium SL (-40%) triggers on exact bar; RISK_1R caps loss near -1.0R."""
+    daily_df, opt_df = _make_synthetic_daily_and_options(spike_dec1_iv=False)
+    # Force option close on 2026-12-04 to drop 50% below 2026-12-01 entry premium
+    work_opt = opt_df.copy()
+    mask = (
+        (work_opt["snapshot_date"] == "2026-12-04")
+        & (work_opt["expiry_date"] == "2026-12-29")
+        & (work_opt["strike_price"] == 1300.0)
+        & (work_opt["option_type"] == "CE")
+    )
+    entry_prem = float(
+        work_opt[
+            (work_opt["snapshot_date"] == "2026-12-01")
+            & (work_opt["expiry_date"] == "2026-12-29")
+            & (work_opt["strike_price"] == 1300.0)
+            & (work_opt["option_type"] == "CE")
+        ]["close"].iloc[0]
+    )
+    work_opt.loc[mask, ["close", "settle_price"]] = round(entry_prem * 0.50, 2)
+
+    tr = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-10")
+    rep = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=10_000_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            option_sl_pct=40.0,
+            max_hold_days=15,
+            sizing_mode="RISK_1R",
+            max_capital_per_trade_pct=20.0,
+            option_slippage_pct=1.0,
+        ),
+        options_df=work_opt,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert rep.overview["options_audit"]["option_sl_exit_count"] == 1
+    out_tr = rep.list_of_trades[0]
+    assert out_tr.exit_reason == "OPTION_PREMIUM_SL"
+    assert out_tr.exit_time_utc.startswith("2026-12-04")
+    # With 40% SL and 50% EOD drop + 1% slip each side, loss is ~1.1R-1.3R (well under -2.5R)
+    assert -1.5 <= out_tr.realized_r <= -0.5
+    assert round(out_tr.gross_pnl - out_tr.total_charges, 2) == out_tr.net_pnl
+
+
+def test_option_time_stop_exits_after_max_hold_days() -> None:
+    daily_df, opt_df = _make_synthetic_daily_and_options()
+    # Hold from Dec 01 -> Dec 18 (> 5 trading days) with no Lot-1 exit and no SL hit
+    tr = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-18")
+    rep = run_options_backtest(
+        _make_underlying_report([tr], initial_capital=10_000_000.0),
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=10,
+            option_sl_pct=75.0,
+            max_hold_days=5,
+            sizing_mode="RISK_1R",
+            max_capital_per_trade_pct=20.0,
+        ),
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+    )
+    assert rep.overview["options_audit"]["time_stop_exit_count"] == 1
+    out_tr = rep.list_of_trades[0]
+    assert out_tr.exit_reason == "OPTION_TIME_STOP"
+    # 5 trading days strictly after Tue Dec 01 -> Wed 02, Thu 03, Fri 04, Mon 07, Tue 08
+    assert out_tr.exit_time_utc.startswith("2026-12-08")
+    assert round(out_tr.gross_pnl - out_tr.total_charges, 2) == out_tr.net_pnl

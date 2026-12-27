@@ -820,6 +820,11 @@ export interface OptionsBacktestConfigPayload {
   min_entry_volume_contracts: number;
   max_entry_ivp: number | null;
   max_capital_per_trade_pct: number;
+  enable_lot1_partial_exit?: boolean;
+  trail_runner_option_to_be?: boolean;
+  option_sl_pct?: number | null;
+  max_hold_days?: number | null;
+  sizing_mode?: "RISK_1R" | "CAPITAL_PCT";
 }
 
 export interface OptionsBacktestAudit {
@@ -829,6 +834,8 @@ export interface OptionsBacktestAudit {
   real_bhavcopy_exit_pct: number;
   bs_drift_fallback_count: number;
   expiry_cutoff_count: number;
+  option_sl_exit_count?: number;
+  time_stop_exit_count?: number;
   skipped_no_data_count: number;
   skipped_illiquid_count: number;
   skipped_ivp_count: number;

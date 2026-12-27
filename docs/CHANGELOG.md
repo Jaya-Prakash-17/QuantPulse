@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.65] - 2026-12-27
+### Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.1** (off `ee38fcc`, Audit #34 fixes) — shared Put-Call Parity `infer_unadjusted_spot_from_chain()` (`> 12%` split/bonus mismatch guard in both `options_backtest.py` & `compute_daily_atm_iv_series()`), Lot-1 partial booking + BE runner trail (exact 3-leg `IndianCostEngine("OPTIONS")` fees), daily EOD `OPTION_PREMIUM_SL` (`40%`), `OPTION_TIME_STOP` (`15d`), `RISK_1R` sizing, UI guardrails + audit banner counters, and 12-scenario controlled benchmark (`M01_MASTER_ATM_SL40_DTE20_IVP70` #1 by PF: `20` trades, `45.0%` WR, `PF 1.57`, `+₹11,06,505`, `-5.35%` DD, `90.0%` real exits; `A02_ADX3ATR_ITM1_SL40_DTE20_IVP70` #2: `328` trades, `PF 1.25`, `+₹1.27 Cr`). Verified `385/385` pytest (`live_db_count_after_suite: 2`), `mypy` `80` files clean, `ruff` clean, `tsc` `0`, `32/32` Vitest, `vite build` `431ms`.
+
 ## [2.0.64] - 2026-12-27
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9** (off `71ecbed`) — positional options buying backtest engine (`backend/app/backtest/options_backtest.py`) with 5 realism guardrails (`1D` positional only via `POSITIONAL`/`TREND_INVEST`/`GFS`, real Bhavcopy + BS drift fallback, liquidity gate + non-double-counted spread slippage via `IndianCostEngine("OPTIONS")`, DTE roll & `EXPIRY_CUTOFF`, historical `lot_size` + causal `as_of_date` IVP filter), router/exporter/Backtest Lab UI (`instrument_mode`, guardrails bar, audit banner, option ledger badges), and 10-scenario Test-B benchmark (`scripts/run_options_baseline_benchmark.py`, winner `S06_ATM_LONG_IVP50_DTE10_CAP5`: `18` trades, `PF 0.79`, `-₹7,46,383`, `88.9%` real Bhavcopy exits). Verified `ruff` clean, `mypy` `80` files clean, `381/381` pytest (`live_db_count_after_suite: 2`), `tsc` `0`, `BacktestLabOptions` `1/1` (other 5 suites `31/31`), `vite build` `967ms`.

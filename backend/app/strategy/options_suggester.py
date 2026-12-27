@@ -650,28 +650,75 @@ def _try_tier2_eod_bhavcopy(
     return target_exp, snap_dt.isoformat(), eff_lot, picked
 
 
+def _extract_chain_price_map(rows: list[dict[str, Any]] | pd.DataFrame) -> dict[float, float]:
+    out: dict[float, float] = {}
+    records = rows.to_dict(orient="records") if isinstance(rows, pd.DataFrame) else rows
+    for rec in records:
+        k_raw = rec.get("strike_price")
+        if k_raw is None or pd.isna(k_raw):
+            continue
+        cl = rec.get("close")
+        px: float | None = None
+        if cl is not None and pd.notna(cl) and float(cl) > 0.0:
+            px = float(cl)
+        else:
+            st = rec.get("settle_price")
+            if st is not None and pd.notna(st) and float(st) > 0.0:
+                px = float(st)
+        if px is not None and math.isfinite(px):
+            out[round(float(k_raw), 2)] = px
+    return out
+
+
+def infer_unadjusted_spot_from_chain(
+    day_ce_rows: list[dict[str, Any]] | pd.DataFrame,
+    day_pe_rows: list[dict[str, Any]] | pd.DataFrame,
+    dte_days: int,
+    *,
+    r: float = DEFAULT_RISK_FREE_RATE,
+) -> float | None:
+    """Infer unadjusted underlying spot via Put-Call Parity: S = K + (C - P) * exp(r*T).
+
+    Matches strikes present in both CE and PE with valid positive close/settle,
+    picking the strike minimizing ``|C - P|``. Falls back to median strike across
+    available rows when no matched CE/PE pair exists.
+    """
+    ce_map = _extract_chain_price_map(day_ce_rows)
+    pe_map = _extract_chain_price_map(day_pe_rows)
+    common = sorted(set(ce_map) & set(pe_map))
+    if common:
+        k_atm = min(common, key=lambda k: abs(ce_map[k] - pe_map[k]))
+        t_years = max(int(dte_days), 1) / 365.0
+        s_pcp = k_atm + (ce_map[k_atm] - pe_map[k_atm]) * math.exp(r * t_years)
+        if math.isfinite(s_pcp) and s_pcp > 0.0:
+            return float(s_pcp)
+    all_strikes = sorted(set(ce_map) | set(pe_map))
+    if all_strikes:
+        return float(np.median(np.asarray(all_strikes, dtype=np.float64)))
+    return None
+
+
 def compute_daily_atm_iv_series(
     hist_df: pd.DataFrame,
     spot_by_day: dict[str, float],
     *,
     min_dte_days: int = 5,
+    split_diverge_threshold: float = 0.12,
 ) -> list[tuple[str, float]]:
-    """Compute sorted ``(snapshot_date_iso, atm_ce_iv_pct)`` series from options history."""
-    if hist_df.empty or not spot_by_day:
-        return []
-    ce_df = hist_df[hist_df["option_type"] == "CE"]
-    if ce_df.empty:
+    """Compute sorted ``(snapshot_date_iso, atm_ce_iv_pct)`` series from options history.
+
+    Guards against corporate-action (split/bonus) mismatches between adjusted 1D spot
+    and raw unadjusted NSE Bhavcopy strikes using Put-Call Parity (V2.9.1).
+    """
+    if hist_df.empty:
         return []
 
     out: list[tuple[str, float]] = []
-    for snap_str, day_grp in ce_df.groupby("snapshot_date", sort=True):
+    for snap_str, day_grp in hist_df.groupby("snapshot_date", sort=True):
         iso_key = str(snap_str)[:10]
         try:
             snap_dt = date.fromisoformat(iso_key)
         except ValueError:
-            continue
-        spot = spot_by_day.get(iso_key)
-        if spot is None or spot <= 0:
             continue
         exps: list[date] = []
         for e_s in day_grp["expiry_date"].unique().tolist():
@@ -685,16 +732,41 @@ def compute_daily_atm_iv_series(
             continue
         target_exp = min(exps)
         dte = (target_exp - snap_dt).days
-        chain = day_grp[day_grp["expiry_date"] == target_exp.isoformat()]
-        if chain.empty:
+        exp_chain = day_grp[day_grp["expiry_date"] == target_exp.isoformat()]
+        ce_chain = exp_chain[exp_chain["option_type"] == "CE"]
+        if ce_chain.empty:
             continue
-        strikes = chain["strike_price"].astype(float).tolist()
-        atm_k = min(strikes, key=lambda k: abs(k - spot))
-        hit = chain[chain["strike_price"].astype(float) == atm_k].iloc[0]
+        pe_chain = exp_chain[exp_chain["option_type"] == "PE"]
+
+        strikes_all = exp_chain["strike_price"].astype(float).to_numpy()
+        med_strike = float(np.median(strikes_all)) if len(strikes_all) > 0 else 0.0
+        raw_spot = spot_by_day.get(iso_key)
+        use_pcp = (
+            raw_spot is None
+            or raw_spot <= 0.0
+            or (
+                med_strike > 0.0
+                and abs(raw_spot - med_strike) / med_strike > split_diverge_threshold
+            )
+        )
+        if use_pcp:
+            eff_spot = infer_unadjusted_spot_from_chain(ce_chain, pe_chain, dte)
+        else:
+            eff_spot = raw_spot
+        if eff_spot is None or eff_spot <= 0.0:
+            continue
+
+        strikes = ce_chain["strike_price"].astype(float).tolist()
+        atm_k = min(strikes, key=lambda k: abs(k - eff_spot))
+        hit = ce_chain[ce_chain["strike_price"].astype(float) == atm_k].iloc[0]
         prem = float(hit["close"])
         if prem <= 0:
-            continue
-        iv = solve_implied_volatility(prem, spot, atm_k, dte / 365.0, "CE")
+            settle = hit.get("settle_price")
+            if settle is not None and pd.notna(settle) and float(settle) > 0:
+                prem = float(settle)
+            else:
+                continue
+        iv = solve_implied_volatility(prem, eff_spot, atm_k, dte / 365.0, "CE")
         if math.isfinite(iv):
             out.append((iso_key, iv * 100.0))
     return out

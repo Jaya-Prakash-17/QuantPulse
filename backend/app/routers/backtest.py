@@ -161,6 +161,11 @@ class OptionsBacktestSchema(BaseModel):
     min_entry_volume_contracts: int = Field(default=25, ge=0, le=10_000_000)
     max_entry_ivp: float | None = Field(default=None, ge=0.0, le=100.0)
     max_capital_per_trade_pct: float = Field(default=5.0, gt=0.0, le=95.0)
+    enable_lot1_partial_exit: bool = True
+    trail_runner_option_to_be: bool = True
+    option_sl_pct: float | None = Field(default=40.0, ge=15.0, le=80.0)
+    max_hold_days: int | None = Field(default=15, ge=3, le=60)
+    sizing_mode: Literal["RISK_1R", "CAPITAL_PCT"] = "RISK_1R"
 
 
 def _resolve_options_config(schema: OptionsBacktestSchema | None) -> OptionsBacktestConfig:

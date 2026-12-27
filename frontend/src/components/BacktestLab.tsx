@@ -310,6 +310,11 @@ export function BacktestLab({
   const [optMinVolStr, setOptMinVolStr] = useState<string>("25");
   const [optMaxIvpStr, setOptMaxIvpStr] = useState<string>("");
   const [optMaxCapPctStr, setOptMaxCapPctStr] = useState<string>("5.0");
+  const [optSlPctStr, setOptSlPctStr] = useState<string>("40");
+  const [optMaxHoldDaysStr, setOptMaxHoldDaysStr] = useState<string>("15");
+  const [optSizingMode, setOptSizingMode] = useState<"RISK_1R" | "CAPITAL_PCT">("RISK_1R");
+  const [optLot1Partial, setOptLot1Partial] = useState<boolean>(true);
+  const [optTrailBe, setOptTrailBe] = useState<boolean>(true);
   const [directions, setDirections] = useState<Direction[]>(["LONG", "SHORT"]);
 
   function handleInstrumentModeChange(next: InstrumentMode) {
@@ -327,6 +332,10 @@ export function BacktestLab({
   function buildOptionsConfig(): OptionsBacktestConfigPayload {
     const rawIvp = optMaxIvpStr.trim();
     const parsedIvp = rawIvp === "" ? null : safeNumber(rawIvp, 70, 0, 100);
+    const rawSl = optSlPctStr.trim();
+    const parsedSl = rawSl === "" ? null : safeNumber(rawSl, 40, 15, 80);
+    const rawHold = optMaxHoldDaysStr.trim();
+    const parsedHold = rawHold === "" ? null : safeInt(rawHold, 15, 3, 60);
     return {
       strike_tier: optStrikeTier,
       min_entry_dte: safeInt(optMinDteStr, 10, 1, 90),
@@ -336,6 +345,11 @@ export function BacktestLab({
       min_entry_volume_contracts: safeInt(optMinVolStr, 25, 0, 10_000_000),
       max_entry_ivp: parsedIvp,
       max_capital_per_trade_pct: safeNumber(optMaxCapPctStr, 5.0, 0.5, 95),
+      enable_lot1_partial_exit: optLot1Partial,
+      trail_runner_option_to_be: optTrailBe,
+      option_sl_pct: parsedSl,
+      max_hold_days: parsedHold,
+      sizing_mode: optSizingMode,
     };
   }
 
@@ -370,6 +384,18 @@ export function BacktestLab({
             Expiry Cutoffs:{" "}
             <strong className="text-amber-200">{audit.expiry_cutoff_count}</strong>
           </span>
+          {(audit.option_sl_exit_count ?? 0) > 0 && (
+            <span>
+              SL Exits:{" "}
+              <strong className="text-rose-300">{audit.option_sl_exit_count}</strong>
+            </span>
+          )}
+          {(audit.time_stop_exit_count ?? 0) > 0 && (
+            <span>
+              Time Stops:{" "}
+              <strong className="text-amber-200">{audit.time_stop_exit_count}</strong>
+            </span>
+          )}
           <span>
             Avg Entry IVP:{" "}
             <strong className="text-white">
@@ -1927,6 +1953,65 @@ export function BacktestLab({
               onChange={(e) => setOptMaxCapPctStr(e.target.value)}
               className="tabular-mono w-14 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
             />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Prem SL %
+            <input
+              type="number"
+              aria-label="Option Premium SL Pct"
+              data-testid="opt-sl-pct"
+              placeholder="Off"
+              min={15}
+              max={80}
+              value={optSlPctStr}
+              onChange={(e) => setOptSlPctStr(e.target.value)}
+              className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white placeholder:text-slate-500"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Max Hold (d)
+            <input
+              type="number"
+              aria-label="Option Max Hold Days"
+              data-testid="opt-max-hold-days"
+              placeholder="Off"
+              min={3}
+              max={60}
+              value={optMaxHoldDaysStr}
+              onChange={(e) => setOptMaxHoldDaysStr(e.target.value)}
+              className="tabular-mono w-12 rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white placeholder:text-slate-500"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-slate-400">
+            Size
+            <select
+              aria-label="Option Sizing Mode"
+              data-testid="opt-sizing-mode"
+              value={optSizingMode}
+              onChange={(e) => setOptSizingMode(e.target.value as "RISK_1R" | "CAPITAL_PCT")}
+              className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+            >
+              <option value="RISK_1R">Risk 1R</option>
+              <option value="CAPITAL_PCT">Cap %</option>
+            </select>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1 text-slate-300">
+            <input
+              type="checkbox"
+              data-testid="opt-lot1-partial"
+              checked={optLot1Partial}
+              onChange={(e) => setOptLot1Partial(e.target.checked)}
+            />
+            Lot-1 Partial
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1 text-slate-300">
+            <input
+              type="checkbox"
+              data-testid="opt-trail-be"
+              checked={optTrailBe}
+              onChange={(e) => setOptTrailBe(e.target.checked)}
+            />
+            Runner BE Trail
           </label>
         </div>
       )}
