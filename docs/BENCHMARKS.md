@@ -123,3 +123,54 @@ Local export: `data/exports/OPTIONS_V291_WINNER_M01_MASTER_ATM_TP100_SL40_DTE20_
 .\.venv\Scripts\python.exe scripts\run_options_baseline_benchmark.py
 ```
 Outputs are written locally under `data/exports/` (`OPTIONS_V291_CONTROLLED_TOP5_BENCHMARK.md`, `OPTIONS_V291_WINNER_*_TRADES.csv`, `OPTIONS_V291_WINNER_*_REPORT.xlsx`).
+
+---
+
+## 3. V2.9.2 — Exact 40-Scenario Head-to-Head Futures vs. Options Benchmark
+
+Exact 1-to-1 comparison against yesterday's complete 40-scenario LONG-only NSE F&O sweep (`backtest_sweeps/long_only_matrix_20261226/*.xlsx`, **55,488** closed Futures trades across **221** symbols, `2020-01-01` → `2026-12-24`, `₹1 Cr` `DEDICATED_RISK`). Every scenario was replayed across **both `ITM_1` (primary) and `ATM` (reference)** (80 total option replays) with all V2.9.1 realism guardrails enabled (`option_tp1_pct=100.0`, `trail_runner_to_be_after_tp1=True`, `option_sl_pct=40.0`, `max_hold_days=15`, `min_entry_dte=15`, `forced_exit_dte=2`, `min_entry_oi=500`, `min_entry_volume_contracts=25`, `max_entry_ivp=70.0`, `RISK_1R`, `10%` cap/trade, `1.0%` per-side slippage, `IndianCostEngine("OPTIONS")`). HTTP API/UI `422` Guardrail 1 (`1D` positional only) remains strictly enforced; `SWING_CORE` (`1H`) used the internal-only `allow_eod_map_from_intraday=True` flag (skipping same-day round-trips and tagging `1H_TO_EOD_APPROX`).
+
+- **Accounting Integrity:** **`FUT=0` mismatches | `OPT(80)=0` mismatches** (`634.7s` total runtime).
+- **Verdicts (`40` scenarios, `ITM_1` primary):** **`FUTURES=22`** • **`OPTIONS=7`** • **`UNDERPOWERED=11`** (includes all 5 zero-trade `trend_invest` runs).
+- **Local Full Deliverables (gitignored):** `data/exports/FUT_VS_OPTIONS_40_SCENARIO_HEAD_TO_HEAD.xlsx` (5 sheets: `Head_to_Head_40`, `Top_10_Ranked`, `Walk_Forward_IS_vs_OOS`, `Options_ATM_vs_ITM1_All80`, `Methodology_and_Guardrails`) and `data/exports/FUT_VS_OPTIONS_40_SCENARIO_HEAD_TO_HEAD.md`.
+
+### Top 10 Ranked Head-to-Head (`N ≥ 25`, Ranked by `Net PF → Calmar → Net P&L`)
+
+| Board | # | Scenario | Mode | Fut Trades / PF / PnL / DD | Opt(`ITM_1`) Trades / PF / PnL / DD / p-val | Opt Cap5 PF / DD | Real % | Verdict |
+| --- | ---: | --- | --- | --- | --- | --- | ---: | --- |
+| FUT # | 1 | `master_mtf_custom__positional__sl4_t12_exp` | `EXACT_1D` | 138 / **2.25** / ₹8,387,526 / -7.2% | 20 / 0.74 / -₹733,915 / -13.6% / 0.7174 | 0.74 / -13.6% | 85.0% | **FUTURES** |
+| FUT # | 2 | `sahil_5param__positional__v21_adx25_r5gate` | `EXACT_1D` | 110 / **2.13** / ₹8,280,518 / -7.8% | 18 / 1.42 / ₹995,158 / -10.2% / 0.2938 | 1.42 / -10.2% | 77.8% | **FUTURES** |
+| FUT # | 3 | `master_mtf_custom__positional__testb_sl3_t1_exp` | `EXACT_1D` | 103 / **1.88** / ₹4,349,210 / -5.1% | 20 / 0.73 / -₹793,377 / -10.5% / 0.7345 | 0.73 / -10.5% | 85.0% | **FUTURES** |
+| FUT # | 4 | `master_mtf_custom__positional__sl3_t1_ema50200_atrtrail` | `EXACT_1D` | 144 / **1.74** / ₹5,424,770 / -6.7% | 24 / 0.59 / -₹1,551,019 / -18.1% / 0.8760 | 0.59 / -18.1% | 87.5% | **FUTURES** |
+| FUT # | 5 | `master_mtf_custom__swing_core__testb_morning_only` | `1H_TO_EOD_APPROX` | 31 / **1.51** / ₹891,696 / -4.3% | 2 / 0.00 / -₹406,382 / -4.1% / 0.9978 | 0.00 / -4.1% | 100.0% | **FUTURES** |
+| OPT # | 1 | `sahil_5param__positional__v21_strict_default` | `EXACT_1D` | 539 / 1.48 / ₹20,813,165 / -14.7% | **110 / 1.69 / ₹10,929,945 / -17.3% / 0.0278** | 1.35 / -18.7% | 75.5% | **OPTIONS** |
+| OPT # | 2 | `adx_3atr_swing__swing_core__default_noregime`\* | `1H_TO_EOD_APPROX` | 3967 / 0.88 / -₹14,783,556 / -100.0% | **172 / 1.67 / ₹15,836,681 / -34.5% / 0.0135** | 1.59 / -22.1% | 80.8% | **OPTIONS** |
+| OPT # | 3 | `adx_3atr_swing__swing_core__exp2050200_divblk`\* | `1H_TO_EOD_APPROX` | 3967 / 0.88 / -₹14,783,556 / -100.0% | **172 / 1.67 / ₹15,836,681 / -34.5% / 0.0135** | 1.59 / -22.1% | 80.8% | **OPTIONS** |
+| OPT # | 4 | `range_retest__swing_core__default_noregime`\* | `1H_TO_EOD_APPROX` | 3399 / 0.88 / -₹13,043,377 / -100.0% | **130 / 1.40 / ₹7,513,980 / -36.1% / 0.1007** | 1.43 / -22.6% | 77.7% | **OPTIONS** |
+| OPT # | 5 | `range_retest__swing_core__exp2050200_divblk`\* | `1H_TO_EOD_APPROX` | 3399 / 0.88 / -₹13,043,377 / -100.0% | **130 / 1.40 / ₹7,513,980 / -36.1% / 0.1007** | 1.43 / -22.6% | 77.7% | **OPTIONS** |
+
+*\*Secondary scanners ignore `regime_gate` / `block_opposing_divergence` in the engine, so `default_noregime` and `exp2050200_divblk` are identical verbatim copies from the 40-scenario Futures workbook.*
+
+### Walk-Forward Split (`2020-2023` IS vs. `2024-2026` OOS + Real-Exits-Only)
+
+| Board | # | Scenario | Leg | IS (`2020-2023`) N / WR / PF / Net ₹ / DD | OOS (`2024-2026`) N / WR / PF / Net ₹ / DD | Real-Only N / PF / Net ₹ |
+| --- | ---: | --- | --- | --- | --- | --- |
+| FUT # | 1 | `master_mtf_custom__positional__sl4_t12_exp` | `FUTURES` | 100 / 61.0% / 2.83 / ₹8,070,625 / -7.2% | 38 / 39.5% / 1.14 / ₹316,901 / -9.4% | N/A |
+| FUT # | 2 | `sahil_5param__positional__v21_adx25_r5gate` | `FUTURES` | 68 / 63.2% / 2.97 / ₹7,988,150 / -7.8% | 42 / 42.9% / 1.09 / ₹292,368 / -10.2% | N/A |
+| FUT # | 3 | `master_mtf_custom__positional__testb_sl3_t1_exp` | `FUTURES` | 66 / 56.1% / 2.27 / ₹3,700,959 / -5.1% | 37 / 40.5% / 1.32 / ₹648,251 / -6.3% | N/A |
+| FUT # | 4 | `master_mtf_custom__positional__sl3_t1_ema50200_atrtrail` | `FUTURES` | 93 / 51.6% / 2.04 / ₹4,703,567 / -6.7% | 51 / 41.2% / 1.26 / ₹721,203 / -6.7% | N/A |
+| FUT # | 5 | `master_mtf_custom__swing_core__testb_morning_only` | `FUTURES` | 0 / — / — / ₹0 / 0.0% | 31 / 45.2% / 1.51 / ₹891,696 / -4.3% | N/A |
+| OPT # | 1 | `sahil_5param__positional__v21_strict_default` | `OPTIONS_ITM1` | 96 / 43.8% / 1.81 / ₹10,373,436 / -17.3% | 14 / 21.4% / 1.18 / ₹556,509 / -11.8% | 83 / 0.32 / -₹10,473,601 |
+| OPT # | 2–3 | `adx_3atr_swing__swing_core__*` | `OPTIONS_ITM1` | 0 / — / — / ₹0 / 0.0% | 172 / 34.3% / 1.67 / ₹15,836,681 / -34.5% | 139 / 0.34 / -₹15,022,714 |
+| OPT # | 4–5 | `range_retest__swing_core__*` | `OPTIONS_ITM1` | 0 / — / — / ₹0 / 0.0% | 130 / 32.3% / 1.40 / ₹7,513,980 / -36.1% | 101 / 0.27 / -₹12,214,576 |
+
+### Critical Forensic Findings (Read Before Interpreting `Real-Only` or `SWING_CORE`)
+1. **Why `Real-Exits-Only` Looks Heavily Negative:** Our compact `ATM ± 5` options lake drops strikes whenever a winning stock rallies `> 5` strike steps above entry. Spot-checking `BS_DRIFT_FALLBACK` winners confirms they are **real, intrinsic-accurate deep-ITM rallies**, NOT BS pricing inflation — e.g. `APOLLOHOSP 29JUL21 3400 CE` (spot `₹3,439 → ₹4,078.25`, intrinsic `₹678.25`, exit `₹672.67`, `+₹10.65L`), `CHOLAFIN 25FEB21 430 CE` (spot `₹439.10 → ₹517.80`, intrinsic `₹87.80`, exit `₹87.07`, `+₹9.47L`), `BHEL 29DEC22 73 CE` (`₹74.05 → ₹80.80`, exit `₹8.39`, `+₹5.67L`), and `COALINDIA 27OCT22 220 CE` (`₹223.25 → ₹239.95`, exit `₹19.83`, `+₹5.51L`). Filtering to `BHAVCOPY_REAL` alone therefore creates **severe winner-truncation bias** (keeping losers/chop while deleting every `+7%` to `+19%` breakout winner).
+2. **One Conservative Corporate-Action Artifact Detected (`V2.9.3` Backlog):** `BAJFINANCE 26JUN25 9300 CE` crossed the June 2025 10-for-1 split/bonus (`₹9,416.51 → ₹938.00`), causing the unadjusted `9300 CE` strike lookup to fall back to `₹0.05` (`-₹4.55L` **artificial penalty** against Options).
+3. **`SWING_CORE` Has `0` IS Trades (`2020–2023`):** Groww's local `1H` history only covers `2024–2026`, so `SWING_CORE` "OOS" reflects the full available `1H` history rather than a true out-of-sample split.
+4. **Bottom Line — Futures vs. Options:** **Futures win 22 / 40 head-to-head matchups** (including all top `master_mtf_custom` and `gfs_*` positional setups, with dramatically lower drawdowns `-4.3%` to `-7.8%` vs. `-17%` to `-47%` on Options). The single strongest statistically significant `EXACT_1D` Options winner is **`sahil_5param__positional__v21_strict_default`** (`ITM_1`: `110` trades, `PF 1.69`, `+₹1.09 Cr`, `p = 0.0278`, Cap5 `PF 1.35 / -18.7% DD`; `ATM`: `122` trades, `PF 1.72`, `+₹1.32 Cr`). Note also `master_mtf_custom__positional__sl4_t12_exp` achieved `ATM PF 2.10` (`+₹28.7L`) on `23` trades (`< 25` power threshold) vs `ITM_1 PF 0.74` (`20` trades).
+
+### Reproduce V2.9.2 Benchmark
+```powershell
+.\.venv\Scripts\python.exe scripts\run_fut_vs_options_40_benchmark.py
+```

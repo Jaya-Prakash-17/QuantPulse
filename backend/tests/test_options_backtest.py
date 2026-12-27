@@ -704,3 +704,39 @@ def test_underlying_mode_omits_options_audit_unchanged() -> None:
     serialized = _serialize_report(rep)
     assert "options_audit" not in serialized
     assert serialized["overview"]["segment"] == "FNO"
+
+
+def test_internal_intraday_to_eod_map_skips_same_day_and_keeps_api_422() -> None:
+    """allow_eod_map_from_intraday is internal-only, skips same-day trades, tags approx."""
+    daily_df, opt_df = _make_synthetic_daily_and_options(spike_dec1_iv=False)
+    tr_same_day = _make_trade(1, entry_iso="2026-12-01", exit_iso="2026-12-01")
+    tr_multiday = _make_trade(2, entry_iso="2026-12-01", exit_iso="2026-12-10")
+    rep_in = _make_underlying_report([tr_same_day, tr_multiday], initial_capital=5_000_000.0)
+
+    # Default remains strictly blocked on SWING_CORE (1H)
+    with pytest.raises(ValueError, match="1D positional"):
+        run_options_backtest(
+            rep_in,
+            style_profile=StyleProfile.SWING_CORE,
+            strategy_key="master_mtf_custom",
+            options_df=opt_df,
+            daily_df=daily_df,
+            run_mc=False,
+        )
+
+    out = run_options_backtest(
+        rep_in,
+        style_profile=StyleProfile.SWING_CORE,
+        strategy_key="master_mtf_custom",
+        options_df=opt_df,
+        daily_df=daily_df,
+        run_mc=False,
+        allow_eod_map_from_intraday=True,
+    )
+    assert out.properties["replay_mapping_tag"] == "1H_TO_EOD_APPROX"
+    assert out.overview["options_audit"]["skipped_intraday_same_day_count"] == 1
+    assert out.overview["options_audit"]["trades_executed"] == 1
+    assert round(
+        out.list_of_trades[0].gross_pnl - out.list_of_trades[0].total_charges, 2
+    ) == out.list_of_trades[0].net_pnl
+

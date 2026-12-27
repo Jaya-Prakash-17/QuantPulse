@@ -103,6 +103,7 @@ class OptionsBacktestAudit:
     skipped_illiquid_count: int = 0
     skipped_ivp_count: int = 0
     skipped_capital_count: int = 0
+    skipped_intraday_same_day_count: int = 0
     avg_entry_ivp: float | None = None
     avg_entry_dte: float | None = None
     avg_option_lots: float | None = None
@@ -486,6 +487,7 @@ def aggregate_options_audits(audits: list[dict[str, Any]]) -> dict[str, Any]:
     tot_illiq = sum(int(a.get("skipped_illiquid_count", 0)) for a in audits)
     tot_ivp_skip = sum(int(a.get("skipped_ivp_count", 0)) for a in audits)
     tot_cap_skip = sum(int(a.get("skipped_capital_count", 0)) for a in audits)
+    tot_same_day = sum(int(a.get("skipped_intraday_same_day_count", 0)) for a in audits)
 
     ivp_num = 0.0
     ivp_den = 0
@@ -517,6 +519,7 @@ def aggregate_options_audits(audits: list[dict[str, Any]]) -> dict[str, Any]:
         "skipped_illiquid_count": tot_illiq,
         "skipped_ivp_count": tot_ivp_skip,
         "skipped_capital_count": tot_cap_skip,
+        "skipped_intraday_same_day_count": tot_same_day,
         "avg_entry_ivp": round(ivp_num / ivp_den, 1) if ivp_den > 0 else None,
         "avg_entry_dte": round(dte_num / tot_exec, 1) if tot_exec > 0 else None,
         "avg_option_lots": round(lots_num / tot_exec, 2) if tot_exec > 0 else None,
@@ -940,9 +943,18 @@ def run_options_backtest(
     options_index: OptionsBacktestIndex | None = None,
     options_df: pd.DataFrame | None = None,
     daily_df: pd.DataFrame | None = None,
+    allow_eod_map_from_intraday: bool = False,
 ) -> BacktestReport:
-    """Replay an underlying 1D BacktestReport as historical CE/PE option buys."""
-    assert_positional_1d_allowed(style_profile, strategy_key)
+    """Replay an underlying BacktestReport as historical CE/PE option buys.
+
+    ``allow_eod_map_from_intraday`` is strictly an internal research flag (never exposed
+    in HTTP API / UI Guardrail 1). When True on 1H styles, same-day round-trips are
+    skipped and multi-day trades are approximated onto EOD Bhavcopy daily closes.
+    """
+    eff_tf = "1D" if strategy_key in GFS_STRATEGY_KEYS else STYLE_MATRIX[style_profile].exec_tf
+    if not allow_eod_map_from_intraday:
+        assert_positional_1d_allowed(style_profile, strategy_key)
+    replay_mapping_tag = "EXACT_1D" if eff_tf == "1D" else "1H_TO_EOD_APPROX"
     cfg = config or OptionsBacktestConfig()
     ce = cost_engine or IndianCostEngine()
     symbol = str(underlying_report.overview.get("symbol") or "").strip().upper()
@@ -999,6 +1011,7 @@ def run_options_backtest(
         "skipped_illiquid_count": 0,
         "skipped_ivp_count": 0,
         "skipped_capital_count": 0,
+        "skipped_intraday_same_day_count": 0,
     }
     real_exit_count = 0
     bs_drift_count = 0
@@ -1011,6 +1024,12 @@ def run_options_backtest(
     lots_samples: list[int] = []
 
     for tr in ordered_trades:
+        if (
+            replay_mapping_tag == "1H_TO_EOD_APPROX"
+            and _iso_date(tr.entry_time_utc) == _iso_date(tr.exit_time_utc)
+        ):
+            skip_counts["skipped_intraday_same_day_count"] += 1
+            continue
         rec, skip_key, src, tp1_hit = _replay_single_trade(
             tr,
             index=idx,
@@ -1070,6 +1089,7 @@ def run_options_backtest(
         skipped_illiquid_count=skip_counts["skipped_illiquid_count"],
         skipped_ivp_count=skip_counts["skipped_ivp_count"],
         skipped_capital_count=skip_counts["skipped_capital_count"],
+        skipped_intraday_same_day_count=skip_counts["skipped_intraday_same_day_count"],
         avg_entry_ivp=round(sum(ivp_samples) / len(ivp_samples), 1) if ivp_samples else None,
         avg_entry_dte=round(sum(dte_samples) / len(dte_samples), 1) if dte_samples else None,
         avg_option_lots=round(sum(lots_samples) / len(lots_samples), 2) if lots_samples else None,
@@ -1159,6 +1179,7 @@ def run_options_backtest(
             "instrument_mode": "OPTIONS_BUY",
             "options_config": asdict(cfg),
             "options_audit": audit_dict,
+            "replay_mapping_tag": replay_mapping_tag,
         }
     )
 
