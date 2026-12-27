@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, QuantPulseApiClient } from "./api/client";
 import { AppShell } from "./components/AppShell";
@@ -93,6 +93,7 @@ export function App({ apiClient }: AppProps) {
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [circuitState, setCircuitState] = useState<CircuitState | null>(null);
   const [lossStreak, setLossStreak] = useState<number>(0);
+  const telemetryInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -152,40 +153,51 @@ export function App({ apiClient }: AppProps) {
   }, [bootstrapSession]);
 
   // Poll health telemetry & risk circuit-breaker state for active (strategy, style)
+  // Visibility-aware & non-overlapping so hidden tabs and slow responses don't pile up.
   useEffect(() => {
     let cancelled = false;
 
     const refreshTelemetryAndRisk = () => {
-      api
-        .fetchHealth()
-        .then((res) => {
-          if (!cancelled) setHealth(res);
-        })
-        .catch(() => {
-          // Non-fatal background telemetry refresh
-        });
-
-      api
-        .fetchRiskState({
+      if (document.visibilityState === "hidden" || telemetryInFlightRef.current) {
+        return;
+      }
+      telemetryInFlightRef.current = true;
+      void Promise.allSettled([
+        api.fetchHealth(),
+        api.fetchRiskState({
           strategyKey: "sahil_5param",
           styleProfile,
-        })
-        .then((res) => {
-          if (!cancelled) {
-            setCircuitState(res.state.circuit_state);
-            setLossStreak(res.state.current_loss_streak);
+        }),
+      ])
+        .then(([healthRes, riskRes]) => {
+          if (cancelled) return;
+          if (healthRes.status === "fulfilled") {
+            setHealth(healthRes.value);
+          }
+          if (riskRes.status === "fulfilled") {
+            setCircuitState(riskRes.value.state.circuit_state);
+            setLossStreak(riskRes.value.state.current_loss_streak);
           }
         })
-        .catch(() => {
-          // Leave last known state cleanly
+        .finally(() => {
+          if (!cancelled) telemetryInFlightRef.current = false;
         });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshTelemetryAndRisk();
+      }
     };
 
     refreshTelemetryAndRisk();
     const timer = window.setInterval(refreshTelemetryAndRisk, 15_000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
+      telemetryInFlightRef.current = false;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [api, styleProfile]);
 

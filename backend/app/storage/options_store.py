@@ -14,6 +14,7 @@ import contextlib
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,9 @@ _HIST_CACHE_MAX_BYTES = 32 * 1024 * 1024  # 32 MB cap
 _HIST_CACHE: OrderedDict[tuple[str, int, int], tuple[pd.DataFrame, int]] = OrderedDict()
 _HIST_CACHE_BYTES = 0
 
+_COVERAGE_CACHE_TTL_SEC = 30.0
+_COVERAGE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
 
 def _options_dir() -> Path:
     return REPO_ROOT / settings.storage.data_dir / "options"
@@ -84,12 +88,13 @@ def options_history_path(
 
 
 def clear_options_cache() -> None:
-    """Clear latest snapshot and historical per-symbol LRU caches."""
+    """Clear latest snapshot, historical per-symbol LRU, and coverage caches."""
     global _OPTIONS_CACHE, _HIST_CACHE_BYTES
     with _CACHE_LOCK:
         _OPTIONS_CACHE = None
         _HIST_CACHE.clear()
         _HIST_CACHE_BYTES = 0
+        _COVERAGE_CACHE.clear()
 
 
 def _normalize_options_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -133,10 +138,15 @@ def _atomic_write_parquet(path: Path, df: pd.DataFrame) -> Path:
 
 def write_latest_options_snapshot(df: pd.DataFrame) -> Path:
     """Atomically overwrite ``latest_fno_options.parquet`` with ZSTD level 3."""
+    from backend.app.storage.storage_guard import record_written_bytes
+
     path = _atomic_write_parquet(latest_options_snapshot_path(), df)
+    with contextlib.suppress(OSError):
+        record_written_bytes(path.stat().st_size)
     global _OPTIONS_CACHE
     with _CACHE_LOCK:
         _OPTIONS_CACHE = None
+        _COVERAGE_CACHE.clear()
     return path
 
 
@@ -255,9 +265,13 @@ def append_options_history(
     combined = combined.sort_values(
         ["snapshot_date", "expiry_date", "option_type", "strike_price"]
     ).reset_index(drop=True)
-    _atomic_write_parquet(path, combined)
+    from backend.app.storage.storage_guard import record_written_bytes
 
-    # Invalidate LRU entry for this symbol
+    _atomic_write_parquet(path, combined)
+    with contextlib.suppress(OSError):
+        record_written_bytes(path.stat().st_size)
+
+    # Invalidate LRU entry for this symbol and coverage TTL cache
     resolved_prefix = str(path.resolve())
     global _HIST_CACHE_BYTES
     with _CACHE_LOCK:
@@ -265,6 +279,7 @@ def append_options_history(
         for k in stale_keys:
             _, b = _HIST_CACHE.pop(k)
             _HIST_CACHE_BYTES -= b
+        _COVERAGE_CACHE.clear()
     return int(len(combined))
 
 
@@ -331,18 +346,77 @@ def read_options_history(
     return df.reset_index(drop=True)
 
 
+def _decode_parquet_stat_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="ignore")
+    return str(val)
+
+
+def _extract_date_bounds_from_file(path: Path) -> tuple[int, str | None, str | None]:
+    """Read row count and snapshot_date min/max from Parquet footer statistics.
+
+    Falls back to reading only the ``snapshot_date`` column if any row group
+    lacks ``has_min_max`` footer statistics.
+    """
+    pf = pq.ParquetFile(path)
+    meta = pf.metadata
+    num_rows = int(meta.num_rows)
+    if num_rows == 0 or "snapshot_date" not in pf.schema_arrow.names:
+        return num_rows, None, None
+
+    col_idx = pf.schema_arrow.get_field_index("snapshot_date")
+    p_min: str | None = None
+    p_max: str | None = None
+    stats_complete = True
+    for rg_idx in range(meta.num_row_groups):
+        stats = meta.row_group(rg_idx).column(col_idx).statistics
+        if stats is None or not stats.has_min_max:
+            stats_complete = False
+            break
+        rg_min = _decode_parquet_stat_str(stats.min)
+        rg_max = _decode_parquet_stat_str(stats.max)
+        if rg_min is not None and (p_min is None or rg_min < p_min):
+            p_min = rg_min
+        if rg_max is not None and (p_max is None or rg_max > p_max):
+            p_max = rg_max
+
+    if not stats_complete:
+        col_tbl = pf.read(columns=["snapshot_date"])
+        vals = [str(v) for v in col_tbl.column("snapshot_date").to_pylist() if v is not None]
+        if vals:
+            p_min = min(vals)
+            p_max = max(vals)
+        else:
+            p_min = None
+            p_max = None
+    return num_rows, p_min, p_max
+
+
 def get_options_history_coverage(
     exchange: str = "NSE",
     segment: str = "FNO",
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Return compact disk/coverage metadata without loading full chains into RAM."""
+    """Return compact disk/coverage metadata via footer stats & 30s TTL cache."""
     ex = _validate_part(exchange.strip().upper(), "exchange")
     seg = _validate_part(segment.strip().upper(), "segment")
     hist_dir = _options_dir() / ex / seg
+    latest_path = latest_options_snapshot_path()
+    cache_key = (str(hist_dir.resolve()), str(latest_path.resolve()))
+    now = time.monotonic()
+
+    if not force_refresh:
+        with _CACHE_LOCK:
+            cached = _COVERAGE_CACHE.get(cache_key)
+            if cached is not None and (now - cached[0]) < _COVERAGE_CACHE_TTL_SEC:
+                return dict(cached[1])
+
     latest_meta = get_latest_options_snapshot_meta()
 
     if not hist_dir.is_dir():
-        return {
+        result: dict[str, Any] = {
             "symbols_count": 0,
             "total_rows": 0,
             "total_size_mb": 0.0,
@@ -350,36 +424,42 @@ def get_options_history_coverage(
             "max_date": None,
             "latest_snapshot": latest_meta,
         }
+        with _CACHE_LOCK:
+            _COVERAGE_CACHE[cache_key] = (now, result)
+        return dict(result)
 
-    files = sorted(hist_dir.glob("*.parquet"))
+    symbols_count = 0
     total_rows = 0
     total_bytes = 0
     min_dt: str | None = None
     max_dt: str | None = None
 
-    for p in files:
-        try:
-            total_bytes += p.stat().st_size
-            pf = pq.ParquetFile(p)
-            total_rows += int(pf.metadata.num_rows)
-            if pf.metadata.num_rows > 0 and "snapshot_date" in pf.schema_arrow.names:
-                col_tbl = pq.read_table(p, columns=["snapshot_date"])
-                vals = col_tbl.column("snapshot_date").to_pylist()
-                if vals:
-                    p_min = str(min(vals))
-                    p_max = str(max(vals))
-                    if min_dt is None or p_min < min_dt:
-                        min_dt = p_min
-                    if max_dt is None or p_max > max_dt:
-                        max_dt = p_max
-        except Exception:
-            continue
+    with os.scandir(hist_dir) as it:
+        for entry in it:
+            if not entry.name.endswith(".parquet"):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                total_bytes += entry.stat(follow_symlinks=False).st_size
+                symbols_count += 1
+                num_rows, p_min, p_max = _extract_date_bounds_from_file(Path(entry.path))
+                total_rows += num_rows
+                if p_min is not None and (min_dt is None or p_min < min_dt):
+                    min_dt = p_min
+                if p_max is not None and (max_dt is None or p_max > max_dt):
+                    max_dt = p_max
+            except Exception:
+                continue
 
-    return {
-        "symbols_count": len(files),
+    result = {
+        "symbols_count": symbols_count,
         "total_rows": total_rows,
         "total_size_mb": round(total_bytes / (1024.0 * 1024.0), 2),
         "min_date": min_dt,
         "max_date": max_dt,
         "latest_snapshot": latest_meta,
     }
+    with _CACHE_LOCK:
+        _COVERAGE_CACHE[cache_key] = (now, result)
+    return dict(result)

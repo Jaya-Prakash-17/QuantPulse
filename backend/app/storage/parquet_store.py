@@ -142,7 +142,7 @@ def write_candles(
     then atomically os.replace()s into place. Checks storage cap and free disk
     before writing.
     """
-    from backend.app.storage.storage_guard import check_storage_budget
+    from backend.app.storage.storage_guard import check_storage_budget, record_written_bytes
 
     check_storage_budget()
 
@@ -172,6 +172,9 @@ def write_candles(
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
         raise
+
+    with contextlib.suppress(OSError):
+        record_written_bytes(target.stat().st_size)
 
     logger.info("Wrote %d candles to %s", len(normalized), target)
     return target
