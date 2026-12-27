@@ -215,6 +215,13 @@ export class QuantPulseApiClient {
     );
   }
 
+  async syncOptionsSnapshot(): Promise<import("../types/api").OptionsSnapshotSyncResponse> {
+    return this.requestJson<import("../types/api").OptionsSnapshotSyncResponse>(
+      "POST",
+      "/api/v1/screener/sync-options-snapshot",
+    );
+  }
+
   async syncBhavcopyEod(payload?: {
     days_back?: number;
     segment?: "CM" | "FO" | "BOTH";

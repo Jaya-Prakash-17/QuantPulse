@@ -1125,6 +1125,83 @@ export interface AdvisorDirectionEvaluation {
   next_trigger_watch: string | null;
 }
 
+export type OptionPriceSource = "LIVE_GROWW" | "EOD_BHAVCOPY" | "ESTIMATED_HV_BS" | "NONE";
+export type OptionLiquidityGrade = "LIQUID" | "MODERATE" | "ILLIQUID" | "UNKNOWN";
+export type RecommendedVehicle = "OPTION_ATM" | "OPTION_1OTM" | "CASH_EQUITY" | "SKIP";
+export type ExpiryPreference = "auto" | "current_month" | "next_month";
+
+export interface CashComparisonCard {
+  shares: number;
+  capital_required_inr: number;
+  entry_price: number;
+  stop_loss: number;
+  target_1: number;
+  risk_per_share: number;
+  net_1r_risk_inr: number;
+  est_charges_inr: number;
+}
+
+export interface OptionCandidateCard {
+  role: "ATM" | "1OTM";
+  contract_name: string;
+  expiry_date: string;
+  dte_days: number;
+  strike_price: number;
+  option_type: "CE" | "PE";
+  lot_size: number;
+  option_lots: number;
+  total_qty: number;
+  entry_premium: number;
+  total_outlay_inr: number;
+  hard_zero_risk_inr: number;
+  spot_mapped_sl_price: number;
+  spot_mapped_sl_loss_inr: number;
+  tp1_100pct_price: number;
+  tp1_spot_mapped_price: number;
+  est_charges_inr: number;
+  iv_pct: number;
+  delta: number;
+  gamma: number;
+  theta_per_day: number;
+  oi: number | null;
+  volume: number | null;
+  oi_lots: number | null;
+  volume_lots: number | null;
+  bid_ask_spread_pct: number | null;
+  liquidity_grade: OptionLiquidityGrade;
+  liquidity_warning: string | null;
+  sl_trigger_note: string;
+}
+
+export interface TradeSuggesterPayload {
+  symbol: string;
+  direction: Direction | string;
+  option_type: "CE" | "PE";
+  price_source: OptionPriceSource;
+  snapshot_date: string | null;
+  expiry_date: string | null;
+  dte_days: number | null;
+  rollover_dte_days: number;
+  expiry_preference: ExpiryPreference;
+  option_lots: number;
+  recommended_vehicle: RecommendedVehicle;
+  recommendation_reason: string;
+  cash: CashComparisonCard | null;
+  atm_option: OptionCandidateCard | null;
+  otm_option: OptionCandidateCard | null;
+  stt_sell_pct_used?: number;
+}
+
+export interface OptionsSnapshotSyncResponse {
+  status: string;
+  source_trade_date: string | null;
+  exists: boolean;
+  snapshot_date: string | null;
+  row_count: number;
+  symbols_count: number;
+  file_size_kb: number;
+}
+
 export interface SetupEvaluatePayload {
   symbol: string;
   exchange?: Exchange;
@@ -1134,6 +1211,9 @@ export interface SetupEvaluatePayload {
   direction: "BOTH" | Direction;
   capital: number;
   risk_capital_mode: RiskCapitalMode;
+  option_lots?: number;
+  expiry_preference?: ExpiryPreference;
+  rollover_dte_days?: number;
 }
 
 export interface SetupEvaluateResponse {
@@ -1148,6 +1228,7 @@ export interface SetupEvaluateResponse {
   data_mode: string;
   recommended_direction: "LONG" | "SHORT" | "NONE";
   evaluations: AdvisorDirectionEvaluation[];
+  trade_suggester?: TradeSuggesterPayload | null;
 }
 
 export interface LiveTickItem {

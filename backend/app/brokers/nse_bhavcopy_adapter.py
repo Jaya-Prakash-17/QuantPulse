@@ -27,6 +27,11 @@ import pandas as pd
 
 from backend.app.core.config import REPO_ROOT, settings
 from backend.app.storage.csv_importer import resample_1d_to_htf
+from backend.app.storage.options_store import (
+    OPTIONS_SCHEMA,
+    get_latest_options_snapshot_meta,
+    write_latest_options_snapshot,
+)
 from backend.app.storage.parquet_store import (
     CANDLE_SCHEMA,
     append_candles,
@@ -64,6 +69,8 @@ _MONTH_ABBR = (
 )
 _FO_FUT_TYPES_LEGACY = frozenset({"FUTSTK", "FUTIDX"})
 _FO_FUT_TYPES_UDIFF = frozenset({"STF", "IDF", "FUTSTK", "FUTIDX"})
+_FO_OPT_TYPES_LEGACY = frozenset({"OPTSTK", "OPTIDX"})
+_FO_OPT_TYPES_UDIFF = frozenset({"STO", "IDO", "OPTSTK", "OPTIDX"})
 
 
 def is_udiff_date(trade_date: date) -> bool:
@@ -265,6 +272,106 @@ def parse_fo_bhavcopy_zip(
     return {sym: item[1] for sym, item in candidates.items()}
 
 
+def parse_fo_options_bhavcopy_zip(
+    zip_bytes: bytes,
+    trade_date: date,
+    *,
+    max_expiries_per_symbol: int = 2,
+) -> pd.DataFrame:
+    """Parse NSE FO Bhavcopy ZIP (Legacy OPTSTK/OPTIDX or UDiFF STO/IDO) options.
+
+    Filters strictly to active expiries (``>= trade_date``), valid ``CE``/``PE``
+    rows, ``strike_price > 0``, falls back to ``settle_price`` when ``close <= 0``,
+    and retains only the nearest ``max_expiries_per_symbol`` monthly expiries.
+    """
+    rows = _read_first_csv_rows(zip_bytes)
+    cols = [f.name for f in OPTIONS_SCHEMA]
+    if not rows:
+        return pd.DataFrame(columns=cols)
+
+    udiff = "TckrSymb" in rows[0]
+    snap_iso = trade_date.isoformat()
+    parsed: list[dict[str, object]] = []
+    expiries_by_sym: dict[str, set[str]] = {}
+
+    for row in rows:
+        if udiff:
+            inst_type = row.get("FinInstrmTp", "").upper()
+            if inst_type not in _FO_OPT_TYPES_UDIFF:
+                continue
+            sym = row.get("TckrSymb", "").upper()
+            exp_dt = _parse_expiry_date(row.get("XpryDt", ""))
+            strike = _parse_float(row.get("StrkPric"))
+            opt_type = row.get("OptnTp", "").upper()
+            op = _parse_float(row.get("OpnPric"))
+            hi = _parse_float(row.get("HghPric"))
+            lo = _parse_float(row.get("LwPric"))
+            cl = _parse_float(row.get("ClsPric"))
+            settle = _parse_float(row.get("SttlmPric"))
+            oi = _parse_int(row.get("OpnIntrst"))
+            vol = _parse_int(row.get("TtlTradgVol"))
+            lot_sz = _parse_int(row.get("NewBrdLotQty"))
+        else:
+            inst_type = row.get("INSTRUMENT", "").upper()
+            if inst_type not in _FO_OPT_TYPES_LEGACY:
+                continue
+            sym = row.get("SYMBOL", "").upper()
+            exp_dt = _parse_expiry_date(row.get("EXPIRY_DT", ""))
+            strike = _parse_float(row.get("STRIKE_PR"))
+            opt_type = row.get("OPTION_TYP", "").upper()
+            op = _parse_float(row.get("OPEN"))
+            hi = _parse_float(row.get("HIGH"))
+            lo = _parse_float(row.get("LOW"))
+            cl = _parse_float(row.get("CLOSE"))
+            settle = _parse_float(row.get("SETTLE_PR"))
+            oi = _parse_int(row.get("OPEN_INT"))
+            vol = _parse_int(row.get("CONTRACTS"))
+            lot_sz = None
+
+        if not sym or exp_dt is None or exp_dt < trade_date:
+            continue
+        if opt_type not in ("CE", "PE") or strike is None or strike <= 0.0:
+            continue
+
+        eff_close = cl if (cl is not None and cl > 0.0) else settle
+        if eff_close is None or eff_close <= 0.0:
+            continue
+
+        exp_iso = exp_dt.isoformat()
+        expiries_by_sym.setdefault(sym, set()).add(exp_iso)
+        parsed.append(
+            {
+                "snapshot_date": snap_iso,
+                "symbol": sym,
+                "instrument_type": inst_type,
+                "expiry_date": exp_iso,
+                "strike_price": float(strike),
+                "option_type": opt_type,
+                "open": op,
+                "high": hi,
+                "low": lo,
+                "close": float(eff_close),
+                "settle_price": settle,
+                "oi": oi,
+                "volume": vol,
+                "lot_size": lot_sz,
+            }
+        )
+
+    if not parsed:
+        return pd.DataFrame(columns=cols)
+
+    keep_exp: dict[str, set[str]] = {
+        sym: set(sorted(exps)[: max(1, max_expiries_per_symbol)])
+        for sym, exps in expiries_by_sym.items()
+    }
+    filtered = [r for r in parsed if str(r["expiry_date"]) in keep_exp[str(r["symbol"])]]
+    df = pd.DataFrame(filtered, columns=cols)
+    return df.sort_values(["symbol", "expiry_date", "option_type", "strike_price"]).reset_index(
+        drop=True
+    )
+
+
 class BhavcopyCheckpointStore:
     """Tracks completed ISO dates so multi-year backfills resume cleanly."""
 
@@ -386,6 +493,7 @@ class NSEBhavcopyClient:
         norm_filter = {s.strip().upper() for s in symbols_filter} if symbols_filter else None
         cm_batches: dict[str, list[dict[str, object]]] = {}
         fo_batches: dict[str, list[dict[str, object]]] = {}
+        latest_fo_zip: tuple[date, bytes] | None = None
 
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(timeout=20.0)
@@ -423,6 +531,8 @@ class NSEBhavcopyClient:
                             for sym, row in parsed_fo.items():
                                 fo_batches.setdefault(sym, []).append(row)
                                 report.symbols_touched_fo.add(sym)
+                            if latest_fo_zip is None or trade_dt >= latest_fo_zip[0]:
+                                latest_fo_zip = (trade_dt, raw_zip)
                             state.setdefault("FO", set()).add(iso)
                     except Exception as exc:
                         report.dates_failed += 1
@@ -445,6 +555,15 @@ class NSEBhavcopyClient:
             if owns_client:
                 await client.aclose()
 
+        # V2.7: Opportunistically update latest-day options snapshot (0 extra HTTP calls)
+        if latest_fo_zip is not None:
+            try:
+                opt_df = parse_fo_options_bhavcopy_zip(latest_fo_zip[1], latest_fo_zip[0])
+                if not opt_df.empty:
+                    write_latest_options_snapshot(opt_df)
+            except Exception as exc:
+                logger.warning("Failed extracting options snapshot from FO ZIP: %s", exc)
+
         if rebuild_htf:
             if report.symbols_touched_cm:
                 self.rebuild_htf_for_symbols(report.symbols_touched_cm, segment="CASH")
@@ -452,3 +571,45 @@ class NSEBhavcopyClient:
                 self.rebuild_htf_for_symbols(report.symbols_touched_fo, segment="FNO")
 
         return report
+
+    async def sync_latest_options_snapshot(
+        self,
+        *,
+        as_of_date: date | None = None,
+        max_lookback_weekdays: int = 5,
+    ) -> dict[str, object]:
+        """Download strictly the single latest FO Bhavcopy ZIP and overwrite options snapshot."""
+        cur = as_of_date or date.today()
+        checked = 0
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(timeout=20.0)
+        try:
+            while checked < max(1, max_lookback_weekdays):
+                if cur.weekday() < 5:
+                    checked += 1
+                    url = build_fo_bhavcopy_url(cur)
+                    try:
+                        raw_zip = await self._fetch_zip(client, url)
+                    except Exception as exc:
+                        logger.warning("Options snapshot FO fetch failed for %s: %s", cur, exc)
+                        raw_zip = None
+                    if raw_zip is not None:
+                        opt_df = parse_fo_options_bhavcopy_zip(raw_zip, cur)
+                        if not opt_df.empty:
+                            write_latest_options_snapshot(opt_df)
+                            meta = get_latest_options_snapshot_meta()
+                            return {
+                                "status": "ok",
+                                "source_trade_date": cur.isoformat(),
+                                **meta,
+                            }
+                cur -= timedelta(days=1)
+        finally:
+            if owns_client:
+                await client.aclose()
+        meta = get_latest_options_snapshot_meta()
+        return {
+            "status": "not_found",
+            "source_trade_date": None,
+            **meta,
+        }

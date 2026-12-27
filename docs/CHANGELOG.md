@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.61] - 2026-12-27
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.7** (off `d6e0dbf`) — CASH vs. F&O Option Trade Suggester with atomic latest-day `data/options/latest_fno_options.parquet` store (`backend/app/storage/options_store.py`), UDiFF/Legacy `parse_fo_options_bhavcopy_zip()` + `POST /api/v1/screener/sync-options-snapshot`, pure Black–Scholes/Greeks/Newton–Raphson IV + `HV20 × 1.15` engine (`backend/app/strategy/options_suggester.py`), 3-tier waterfall (`LIVE_GROWW` → `EOD_BHAVCOPY` → `ESTIMATED_HV_BS`), April 1, 2026 options STT loaded from `config/cost_schedules.yaml` (`0.15%`), and Setup Advisor 3-card comparison UI (strictly on-demand, zero Screener scan impact, `PAPER_ONLY`). Verified `366/366` pytest (`live_db_count_after_suite: 2`), `mypy` `79` files clean, `ruff` clean, `tsc` `0`, `28/28` Vitest, `vite build` `381ms`.
+
 ## [2.0.60] - 2026-12-27
 ### Documentation
 - **[Antigravity]** `docs/USER_GUIDE.md`, `README.md`, `assets/screenshots/`, `scripts/capture_docs_screenshots.py`: Added V2.6.1 GitHub Visual User Guide with 2 real `2026-12-24` NSE F&O walkthroughs (`HDFCBANK` `ENTER / CONFIRMED` vs `CUB` `IGNORE / AVOID`), RSI divergence cheat sheet (`Bull`/`Bear`/`H-Bull`/`H-Bear`, `pivot + 5`, `+2..-2`), badge/indicator/risk glossary, refreshed `README.md` (`v2.6.1`), and 9 verified `1440×900` live screenshots (`110.6–213.6 KB`, zero secrets, `PAPER_ONLY`). Replaced 5 obsolete `v2.2a` screenshots.

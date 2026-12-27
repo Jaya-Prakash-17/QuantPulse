@@ -8,6 +8,7 @@ import {
   Compass,
   Loader2,
   Play,
+  RefreshCw,
   Send,
   XCircle,
 } from "lucide-react";
@@ -21,6 +22,10 @@ import type {
   AdvisorVerdict,
   Direction,
   Exchange,
+  ExpiryPreference,
+  OptionCandidateCard,
+  OptionLiquidityGrade,
+  OptionPriceSource,
   RiskCapitalMode,
   Segment,
   SetupEvaluateResponse,
@@ -86,6 +91,141 @@ function rulePillStyle(status: "PASS" | "WAIT" | "FAIL" | "INFO"): string {
   return "bg-slate-700/40 text-slate-300 border-slate-600/50";
 }
 
+function sourceBadgeMeta(source: OptionPriceSource): { label: string; cls: string } {
+  if (source === "LIVE_GROWW") {
+    return {
+      label: "LIVE (Groww)",
+      cls: "border-emerald-500/50 bg-emerald-500/20 text-emerald-200",
+    };
+  }
+  if (source === "EOD_BHAVCOPY") {
+    return {
+      label: "EOD (NSE Bhavcopy)",
+      cls: "border-cyan-500/50 bg-cyan-500/20 text-cyan-200",
+    };
+  }
+  if (source === "ESTIMATED_HV_BS") {
+    return {
+      label: "ESTIMATED (HV-BS)",
+      cls: "border-amber-500/50 bg-amber-500/20 text-amber-200",
+    };
+  }
+  return {
+    label: "CASH ONLY",
+    cls: "border-slate-600/60 bg-slate-800/60 text-slate-300",
+  };
+}
+
+function liquidityPillCls(grade: OptionLiquidityGrade): string {
+  if (grade === "LIQUID") return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+  if (grade === "MODERATE") return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+  if (grade === "ILLIQUID") return "border-rose-500/45 bg-rose-500/15 text-rose-300";
+  return "border-slate-600/50 bg-slate-800/60 text-slate-300";
+}
+
+function OptionStrikeCard({
+  card,
+  recommended,
+  testId,
+}: {
+  card: OptionCandidateCard;
+  recommended: boolean;
+  testId: string;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className={`flex flex-col gap-2 rounded-lg border p-3 text-xs ${
+        recommended
+          ? "border-emerald-400/60 bg-emerald-950/20"
+          : "border-[#1E2430] bg-[#0B0F17]"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              {card.role === "ATM" ? `ATM ${card.option_type}` : `1-OTM ${card.option_type}`}
+            </span>
+            {recommended && (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                RECOMMENDED
+              </span>
+            )}
+          </div>
+          <div className="tabular-mono mt-0.5 font-semibold text-white">
+            {card.contract_name}
+          </div>
+          <div className="tabular-mono text-[10px] text-slate-400">
+            DTE {card.dte_days}d • Lot {card.lot_size} × {card.option_lots} = {card.total_qty} qty
+          </div>
+        </div>
+        <span
+          className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold ${liquidityPillCls(
+            card.liquidity_grade,
+          )}`}
+        >
+          {card.liquidity_grade}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 border-t border-[#1E2430] pt-2 tabular-mono text-[11px]">
+        <div>
+          <div className="text-[10px] text-slate-400">Entry Premium</div>
+          <div className="font-semibold text-cyan-200">₹{formatNum(card.entry_premium)}</div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-400">Total Outlay</div>
+          <div className="font-semibold text-white">{formatInr(card.total_outlay_inr, 0)}</div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-400">Spot-Mapped SL Exit</div>
+          <div className="font-semibold text-rose-300">
+            ₹{formatNum(card.spot_mapped_sl_price)} (-{formatInr(card.spot_mapped_sl_loss_inr, 0)})
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-400">Hard-Zero Max Risk</div>
+          <div className="font-semibold text-rose-400">{formatInr(card.hard_zero_risk_inr, 0)}</div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-400">TP1 (+100%)</div>
+          <div className="font-semibold text-emerald-300">₹{formatNum(card.tp1_100pct_price)}</div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-400">TP1 (Spot-Mapped 2R)</div>
+          <div className="font-semibold text-emerald-200">
+            ₹{formatNum(card.tp1_spot_mapped_price)}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E2430] pt-2 tabular-mono text-[10px] text-slate-300">
+        <span>
+          IV <strong>{card.iv_pct.toFixed(1)}%</strong> • Δ{" "}
+          <strong>{card.delta.toFixed(2)}</strong> • Θ{" "}
+          <strong>{card.theta_per_day.toFixed(2)}/d</strong>
+        </span>
+        <span className="text-slate-400">Charges {formatInr(card.est_charges_inr, 0)}</span>
+      </div>
+
+      {(card.oi_lots !== null || card.volume_lots !== null) && (
+        <div className="tabular-mono text-[10px] text-slate-400">
+          OI: {card.oi_lots !== null ? `${card.oi_lots.toLocaleString("en-IN")} lots` : "—"} • Vol:{" "}
+          {card.volume_lots !== null ? `${card.volume_lots.toLocaleString("en-IN")} lots` : "—"}
+        </div>
+      )}
+
+      {card.liquidity_warning && (
+        <div className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/25 px-2 py-1 text-[10px] text-amber-200">
+          <AlertTriangle className="h-3 w-3 shrink-0" />
+          <span>{card.liquidity_warning}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SetupAdvisor({
   api,
   exchange,
@@ -110,6 +250,10 @@ export function SetupAdvisor({
   );
   const [capitalStr, setCapitalStr] = useState<string>("1000000");
   const [riskMode, setRiskMode] = useState<RiskCapitalMode>("DEDICATED_RISK");
+  const [optionLots, setOptionLots] = useState<number>(2);
+  const [expiryPref, setExpiryPref] = useState<ExpiryPreference>("auto");
+  const [syncingOptions, setSyncingOptions] = useState<boolean>(false);
+  const [optionsSyncMsg, setOptionsSyncMsg] = useState<string | null>(null);
   const [universeList, setUniverseList] = useState<string[]>([]);
   const [result, setResult] = useState<SetupEvaluateResponse | null>(null);
   const [activeDir, setActiveDir] = useState<Direction>("LONG");
@@ -144,6 +288,8 @@ export function SetupAdvisor({
     strategyKey?: string;
     styleProfile?: StyleProfile;
     direction?: "BOTH" | Direction;
+    optionLots?: number;
+    expiryPref?: ExpiryPreference;
   }) {
     const cleanSym = (overrides?.symbol ?? symbol).trim().toUpperCase();
     if (!cleanSym) return;
@@ -151,6 +297,8 @@ export function SetupAdvisor({
     const nextStrat = overrides?.strategyKey ?? strategyKey;
     const nextStyle = overrides?.styleProfile ?? styleProfile;
     const nextDir = overrides?.direction ?? direction;
+    const nextLots = overrides?.optionLots ?? optionLots;
+    const nextExp = overrides?.expiryPref ?? expiryPref;
     setLoading(true);
     setError(null);
     setWatchlistMsg(null);
@@ -165,6 +313,9 @@ export function SetupAdvisor({
         direction: nextDir,
         capital: cap,
         risk_capital_mode: riskMode,
+        option_lots: nextLots,
+        expiry_preference: nextExp,
+        rollover_dte_days: 7,
       });
       setResult(res);
       if (res.recommended_direction === "SHORT") {
@@ -218,6 +369,28 @@ export function SetupAdvisor({
       result.evaluations.find((ev) => ev.direction === activeDir) ?? result.evaluations[0]
     );
   }, [result, activeDir]);
+
+  async function handleRefreshOptionsSnapshot() {
+    setSyncingOptions(true);
+    setOptionsSyncMsg(null);
+    try {
+      const sync = await api.syncOptionsSnapshot();
+      setOptionsSyncMsg(
+        sync.exists
+          ? `Options snapshot synced (${sync.snapshot_date ?? "latest"} • ${sync.symbols_count} syms • ${sync.file_size_kb} KB).`
+          : "No recent NSE F&O Bhavcopy option snapshot found.",
+      );
+      if (result) {
+        await runEvaluation();
+      }
+    } catch (err) {
+      setOptionsSyncMsg(
+        err instanceof ApiError ? err.detail : "Options snapshot refresh failed",
+      );
+    } finally {
+      setSyncingOptions(false);
+    }
+  }
 
   async function handleAddToWatchlist() {
     if (!result) return;
@@ -687,6 +860,206 @@ export function SetupAdvisor({
               )}
             </div>
           </div>
+
+          {/* 3b. V2.7 CASH vs. F&O Option Trade Suggester */}
+          {result.trade_suggester && (() => {
+            const sg = result.trade_suggester;
+            const srcBadge = sourceBadgeMeta(sg.price_source);
+            const vehicleLabel =
+              sg.recommended_vehicle === "OPTION_ATM"
+                ? `RECOMMENDED: ATM ${sg.option_type}`
+                : sg.recommended_vehicle === "OPTION_1OTM"
+                  ? `RECOMMENDED: 1-OTM ${sg.option_type}`
+                  : sg.recommended_vehicle === "CASH_EQUITY"
+                    ? "PREFER CASH"
+                    : "SKIP";
+            const vehicleCls =
+              sg.recommended_vehicle === "SKIP"
+                ? "border-rose-500/45 bg-rose-500/15 text-rose-200"
+                : sg.recommended_vehicle === "CASH_EQUITY"
+                  ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-200"
+                  : "border-emerald-500/45 bg-emerald-500/15 text-emerald-200";
+            return (
+              <div
+                className="bento-card space-y-3 p-4"
+                data-testid="advisor-trade-suggester"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-200">
+                      CASH vs. F&amp;O Option Trade Suggester
+                    </h2>
+                    <span
+                      data-testid="suggester-vehicle-pill"
+                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${vehicleCls}`}
+                    >
+                      {vehicleLabel}
+                    </span>
+                    <span
+                      data-testid="suggester-source-badge"
+                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${srcBadge.cls}`}
+                    >
+                      {srcBadge.label}
+                      {sg.snapshot_date ? ` • ${sg.snapshot_date}` : ""}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <label className="inline-flex items-center gap-1 text-slate-400">
+                      Lots
+                      <select
+                        aria-label="Option Lots"
+                        data-testid="suggester-lots-select"
+                        value={optionLots}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setOptionLots(v);
+                          void runEvaluation({ optionLots: v });
+                        }}
+                        className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 tabular-mono text-white"
+                      >
+                        <option value={1}>1</option>
+                        <option value={2}>2</option>
+                        <option value={3}>3</option>
+                        <option value={4}>4</option>
+                        <option value={5}>5</option>
+                      </select>
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-slate-400">
+                      Expiry
+                      <select
+                        aria-label="Expiry Preference"
+                        data-testid="suggester-expiry-select"
+                        value={expiryPref}
+                        onChange={(e) => {
+                          const v = e.target.value as ExpiryPreference;
+                          setExpiryPref(v);
+                          void runEvaluation({ expiryPref: v });
+                        }}
+                        className="rounded border border-[#2A3142] bg-[#0B0F17] px-1.5 py-0.5 text-white"
+                      >
+                        <option value="auto">Auto (&gt;7 DTE)</option>
+                        <option value="current_month">Current</option>
+                        <option value="next_month">Next</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={syncingOptions}
+                      data-testid="suggester-refresh-eod-btn"
+                      onClick={() => void handleRefreshOptionsSnapshot()}
+                      className="inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-[10px] font-semibold text-cyan-300 hover:border-cyan-400 disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${syncingOptions ? "animate-spin" : ""}`}
+                      />
+                      {syncingOptions ? "Syncing…" : "Refresh EOD Options (2s)"}
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-300">{sg.recommendation_reason}</p>
+                {optionsSyncMsg && (
+                  <p className="text-[10px] text-cyan-300">{optionsSyncMsg}</p>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                  {/* CASH Equity Card */}
+                  <div
+                    data-testid="suggester-card-cash"
+                    className={`flex flex-col gap-2 rounded-lg border p-3 text-xs ${
+                      sg.recommended_vehicle === "CASH_EQUITY"
+                        ? "border-cyan-400/60 bg-cyan-950/20"
+                        : "border-[#1E2430] bg-[#0B0F17]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between">
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          CASH Equity (CNC)
+                        </div>
+                        <div className="tabular-mono mt-0.5 font-semibold text-white">
+                          {sg.symbol} • {sg.cash?.shares ?? 0} shares
+                        </div>
+                      </div>
+                      {sg.recommended_vehicle === "CASH_EQUITY" && (
+                        <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                          RECOMMENDED
+                        </span>
+                      )}
+                    </div>
+                    {sg.cash ? (
+                      <div className="grid grid-cols-2 gap-2 border-t border-[#1E2430] pt-2 tabular-mono text-[11px]">
+                        <div>
+                          <div className="text-[10px] text-slate-400">Entry / SL</div>
+                          <div className="text-slate-100">
+                            ₹{formatNum(sg.cash.entry_price)} /{" "}
+                            <span className="text-rose-300">₹{formatNum(sg.cash.stop_loss)}</span>
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">Target 1 (2R)</div>
+                          <div className="text-emerald-300">₹{formatNum(sg.cash.target_1)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">Capital Required</div>
+                          <div className="font-semibold text-white">
+                            {formatInr(sg.cash.capital_required_inr, 0)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">Net 1R Risk</div>
+                          <div className="text-rose-300">
+                            {formatInr(sg.cash.net_1r_risk_inr, 0)}
+                          </div>
+                        </div>
+                        <div className="col-span-2 text-[10px] text-slate-400">
+                          Risk/sh ₹{formatNum(sg.cash.risk_per_share)} • Est. Charges{" "}
+                          {formatInr(sg.cash.est_charges_inr, 0)}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400">
+                        Spot levels unavailable for CASH sizing.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* ATM Option Card */}
+                  {sg.atm_option ? (
+                    <OptionStrikeCard
+                      card={sg.atm_option}
+                      recommended={sg.recommended_vehicle === "OPTION_ATM"}
+                      testId="suggester-card-atm"
+                    />
+                  ) : (
+                    <div className="flex items-center justify-center rounded-lg border border-dashed border-[#1E2430] bg-[#0B0F17] p-4 text-center text-[11px] text-slate-400">
+                      No ATM {sg.option_type} contract available for {sg.symbol}.
+                    </div>
+                  )}
+
+                  {/* 1-OTM Option Card */}
+                  {sg.otm_option ? (
+                    <OptionStrikeCard
+                      card={sg.otm_option}
+                      recommended={sg.recommended_vehicle === "OPTION_1OTM"}
+                      testId="suggester-card-otm"
+                    />
+                  ) : (
+                    <div className="flex items-center justify-center rounded-lg border border-dashed border-[#1E2430] bg-[#0B0F17] p-4 text-center text-[11px] text-slate-400">
+                      No 1-OTM {sg.option_type} contract available for {sg.symbol}.
+                    </div>
+                  )}
+                </div>
+
+                <p className="text-[10px] text-slate-400">
+                  Stop-loss is Spot-triggered; option SL price is IV-projected. Option sell STT
+                  uses the active schedule in{" "}
+                  <code className="text-slate-300">config/cost_schedules.yaml</code> (
+                  {((sg.stt_sell_pct_used ?? 0.0015) * 100).toFixed(2)}%).
+                </p>
+              </div>
+            );
+          })()}
 
           {/* 4. Rule-by-Rule Audit Table */}
           <div className="bento-card overflow-x-auto p-4" data-testid="advisor-rules-table">

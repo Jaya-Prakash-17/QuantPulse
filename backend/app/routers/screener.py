@@ -54,6 +54,7 @@ from backend.app.storage.parquet_store import (
     read_candles,
 )
 from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
+from backend.app.strategy.options_suggester import build_trade_suggester
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
 from backend.app.strategy.regime_gate import (
     RegimeArrays,
@@ -845,11 +846,17 @@ class SetupEvaluateRequest(BaseModel):
     capital: float = Field(default=1_000_000.0, gt=0.0, le=1_000_000_000.0)
     risk_capital_mode: Literal["DEDICATED_RISK", "CONSERVATIVE"] = "DEDICATED_RISK"
     sahil_params: dict[str, Any] | None = None
+    option_lots: int = Field(default=2, ge=1, le=20)
+    expiry_preference: Literal["auto", "current_month", "next_month"] = "auto"
+    rollover_dte_days: int = Field(default=7, ge=0, le=15)
 
 
 @router.post("/screener/evaluate")
-async def evaluate_setup_endpoint(payload: SetupEvaluateRequest) -> dict[str, Any]:
-    """Interactive Trade Decision Advisor returning 4-state verdict + rule checks."""
+async def evaluate_setup_endpoint(
+    payload: SetupEvaluateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Interactive Trade Decision Advisor returning 4-state verdict + rule checks + suggester."""
     if payload.strategy_key not in VALID_SCANNER_KEYS:
         raise HTTPException(
             status_code=422,
@@ -865,7 +872,7 @@ async def evaluate_setup_endpoint(payload: SetupEvaluateRequest) -> dict[str, An
         if payload.risk_capital_mode == "DEDICATED_RISK"
         else RiskCapitalMode.CONSERVATIVE
     )
-    return await asyncio.to_thread(
+    res = await asyncio.to_thread(
         evaluate_setup_advisor,
         symbol=payload.symbol,
         exchange=payload.exchange,
@@ -877,6 +884,49 @@ async def evaluate_setup_endpoint(payload: SetupEvaluateRequest) -> dict[str, An
         risk_capital_mode=risk_mode,
         sahil_params=s_params,
     )
+
+    # V2.7: On-demand 3-tier CASH vs F&O Option Trade Suggester (never runs in daily scan)
+    evals = res.get("evaluations") or []
+    rec_dir = str(res.get("recommended_direction") or "NONE")
+    chosen_ev = next(
+        (ev for ev in evals if ev.get("direction") == rec_dir),
+        evals[0] if evals else None,
+    )
+    if chosen_ev is not None:
+        ap = chosen_ev.get("action_plan") or {}
+        runtime: AppRuntimeState | None = getattr(request.app.state, "runtime", None)
+        res["trade_suggester"] = await build_trade_suggester(
+            symbol=res["symbol"],
+            exchange=payload.exchange,
+            direction=str(chosen_ev.get("direction") or "LONG"),
+            verdict=str(chosen_ev.get("verdict") or "WAIT_FOR_CONFIRMATION"),
+            lot_size=int(res.get("lot_size") or 1),
+            capital=payload.capital,
+            one_r_inr=float(ap.get("one_r_inr") or 19_230.77),
+            spot_entry=ap.get("entry_price"),
+            spot_sl=ap.get("stop_loss"),
+            spot_tp1=ap.get("lot1_target"),
+            option_lots=payload.option_lots,
+            expiry_preference=payload.expiry_preference,
+            rollover_dte_days=payload.rollover_dte_days,
+            runtime=runtime,
+        )
+    else:
+        res["trade_suggester"] = None
+    return res
+
+
+@router.post("/screener/sync-options-snapshot")
+async def sync_options_snapshot_endpoint() -> dict[str, Any]:
+    """Fast 1-click refresh of latest-day NSE F&O option chain snapshot (~2s)."""
+    client = NSEBhavcopyClient(delay_sec=0.0)
+    try:
+        return await client.sync_latest_options_snapshot(max_lookback_weekdays=5)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed refreshing NSE F&O options snapshot: {redact_secrets(str(exc))[:200]}",
+        ) from exc
 
 
 @router.post("/screener/scan")
