@@ -104,6 +104,7 @@ class OptionsBacktestAudit:
     skipped_ivp_count: int = 0
     skipped_capital_count: int = 0
     skipped_intraday_same_day_count: int = 0
+    split_adjusted_trades_count: int = 0
     avg_entry_ivp: float | None = None
     avg_entry_dte: float | None = None
     avg_option_lots: float | None = None
@@ -488,6 +489,7 @@ def aggregate_options_audits(audits: list[dict[str, Any]]) -> dict[str, Any]:
     tot_ivp_skip = sum(int(a.get("skipped_ivp_count", 0)) for a in audits)
     tot_cap_skip = sum(int(a.get("skipped_capital_count", 0)) for a in audits)
     tot_same_day = sum(int(a.get("skipped_intraday_same_day_count", 0)) for a in audits)
+    tot_split_adj = sum(int(a.get("split_adjusted_trades_count", 0)) for a in audits)
 
     ivp_num = 0.0
     ivp_den = 0
@@ -520,10 +522,52 @@ def aggregate_options_audits(audits: list[dict[str, Any]]) -> dict[str, Any]:
         "skipped_ivp_count": tot_ivp_skip,
         "skipped_capital_count": tot_cap_skip,
         "skipped_intraday_same_day_count": tot_same_day,
+        "split_adjusted_trades_count": tot_split_adj,
         "avg_entry_ivp": round(ivp_num / ivp_den, 1) if ivp_den > 0 else None,
         "avg_entry_dte": round(dte_num / tot_exec, 1) if tot_exec > 0 else None,
         "avg_option_lots": round(lots_num / tot_exec, 2) if tot_exec > 0 else None,
     }
+
+
+def _load_symbol_split_factors(symbol: str) -> dict[str, float]:
+    """Load persisted SPLIT/BONUS/SPLIT_BONUS ratios (old/new >= 1.2) keyed by ex_date ISO."""
+    try:
+        from backend.data.corporate_actions import get_corporate_actions
+
+        actions = get_corporate_actions(symbol=symbol)
+    except Exception:
+        return {}
+    out: dict[str, float] = {}
+    for act in actions:
+        if act.action_type in ("SPLIT", "BONUS", "SPLIT_BONUS") and act.factor >= 1.2:
+            out[act.ex_date.isoformat()] = float(act.factor)
+    return out
+
+
+def _match_post_split_strike(
+    *,
+    index: OptionsBacktestIndex,
+    day_iso: str,
+    exp_iso: str,
+    opt_type: str,
+    target_strike: float,
+    tol_pct: float = 0.02,
+) -> float | None:
+    """Return nearest valid strike within +/- ``tol_pct`` of ``target_strike`` on ``day_iso``."""
+    day_rows = index.chain_by_day_type.get((day_iso, opt_type), {}).get(exp_iso, [])
+    if not day_rows or target_strike <= 0.0:
+        return None
+    best_k: float | None = None
+    best_rel = tol_pct + 1e-9
+    for row in day_rows:
+        if _extract_raw_price(row) is None:
+            continue
+        k_val = float(row["strike_price"])
+        rel = abs(k_val - target_strike) / target_strike
+        if rel <= tol_pct and rel < best_rel:
+            best_rel = rel
+            best_k = k_val
+    return best_k
 
 
 def _replay_single_trade(
@@ -537,10 +581,11 @@ def _replay_single_trade(
     current_equity: float,
     one_r: float,
     slip_frac: float,
-) -> tuple[OptionTradeRecord | None, str | None, str, bool]:
+    corporate_action_factors: dict[str, float] | None = None,
+) -> tuple[OptionTradeRecord | None, str | None, str, bool, bool]:
     """Replay one underlying 1D trade on real Bhavcopy options chains.
 
-    Returns ``(option_trade, skip_reason_key, exit_pricing_source, tp1_hit)``.
+    Returns ``(option_trade, skip_reason_key, exit_pricing_source, tp1_hit, split_adjusted)``.
     """
     entry_date_iso = _iso_date(tr.entry_time_utc)
     raw_exit_date_iso = _iso_date(tr.exit_time_utc)
@@ -548,16 +593,16 @@ def _replay_single_trade(
         entry_dt = date.fromisoformat(entry_date_iso)
         date.fromisoformat(raw_exit_date_iso)
     except ValueError:
-        return None, "skipped_no_data_count", "", False
+        return None, "skipped_no_data_count", "", False, False
 
     opt_type: Literal["CE", "PE"] = "CE" if tr.direction == "LONG" else "PE"
     exp_map = index.chain_by_day_type.get((entry_date_iso, opt_type))
     if not exp_map:
-        return None, "skipped_no_data_count", "", False
+        return None, "skipped_no_data_count", "", False, False
 
     selected_exp = _select_expiry_iso(list(exp_map.keys()), entry_dt, config.min_entry_dte)
     if selected_exp is None:
-        return None, "skipped_no_data_count", "", False
+        return None, "skipped_no_data_count", "", False, False
     exp_iso, exp_dt, entry_dte = selected_exp
 
     # V2.9.1: Unadjusted PCP spot fixes pre-split/bonus strike & IV distortion
@@ -568,11 +613,11 @@ def _replay_single_trade(
     )
     entry_row = _select_strike_row(exp_map[exp_iso], spot_entry, opt_type, config.strike_tier)
     if entry_row is None:
-        return None, "skipped_no_data_count", "", False
+        return None, "skipped_no_data_count", "", False, False
 
     raw_entry = _extract_raw_price(entry_row)
     if raw_entry is None or raw_entry <= 0.0:
-        return None, "skipped_no_data_count", "", False
+        return None, "skipped_no_data_count", "", False, False
 
     # Guardrail 5a: Exact historical lot size (fallback on Legacy pre-UDiFF rows lacking it)
     raw_lot = entry_row.get("lot_size")
@@ -581,13 +626,13 @@ def _replay_single_trade(
     else:
         lot_sz = int(default_lot_size)
     if lot_sz <= 1:
-        return None, "skipped_no_data_count", "", False
+        return None, "skipped_no_data_count", "", False, False
 
     # Guardrail 3a: Liquidity gate
     entry_oi = _extract_oi(entry_row)
     entry_vol_contracts = _extract_volume_contracts(entry_row, lot_sz)
     if entry_oi < config.min_entry_oi or entry_vol_contracts < config.min_entry_volume_contracts:
-        return None, "skipped_illiquid_count", "", False
+        return None, "skipped_illiquid_count", "", False, False
 
     strike_k = float(entry_row["strike_price"])
     t_entry_years = max(entry_dte, 1) / 365.0
@@ -601,13 +646,13 @@ def _replay_single_trade(
         and entry_ivp is not None
         and entry_ivp > config.max_entry_ivp
     ):
-        return None, "skipped_ivp_count", "", False
+        return None, "skipped_ivp_count", "", False, False
 
     # Guardrail 3b: Per-side spread slippage baked into fill prices
     entry_fill = round(raw_entry * (1.0 + slip_frac), 2)
     cost_per_lot = entry_fill * lot_sz
     if cost_per_lot <= 0.0:
-        return None, "skipped_capital_count", "", False
+        return None, "skipped_capital_count", "", False, False
 
     max_deploy = min(
         current_equity * (config.max_capital_per_trade_pct / 100.0),
@@ -622,7 +667,7 @@ def _replay_single_trade(
     else:
         option_lots = cap_lots
     if option_lots < 1:
-        return None, "skipped_capital_count", "", False
+        return None, "skipped_capital_count", "", False, False
 
     # Guardrail 4: Physical-delivery expiry cutoff
     cutoff_dt = exp_dt - timedelta(days=max(0, config.forced_exit_dte))
@@ -693,25 +738,77 @@ def _replay_single_trade(
         tp1_armed = True
         breakeven_trailed = config.trail_runner_option_to_be
 
+    # V2.9.3: Mid-trade corporate-action (split/bonus) strike & lot continuity state
+    active_strike_k = strike_k
+    cumulative_split_ratio = 1.0
+    active_lot_sz = lot_sz
+    lot1_lot_sz = lot_sz
+    split_adjusted = False
+    prev_unadj_spot = spot_entry
+    ca_factors = corporate_action_factors or {}
+
     for hold_idx, d_iso in enumerate(walk_dates, start=1):
+        curr_spot = float(index.unadj_spot_by_day.get(d_iso) or 0.0)
+        ca_ratio = float(ca_factors.get(d_iso, 0.0))
+        if ca_ratio >= 1.2:
+            matched_k = _match_post_split_strike(
+                index=index,
+                day_iso=d_iso,
+                exp_iso=exp_iso,
+                opt_type=opt_type,
+                target_strike=active_strike_k / ca_ratio,
+            )
+            active_strike_k = (
+                matched_k if matched_k is not None else round(active_strike_k / ca_ratio, 2)
+            )
+            cumulative_split_ratio *= ca_ratio
+            active_lot_sz = round(lot_sz * cumulative_split_ratio)
+            split_adjusted = True
+        elif (
+            index.exact_map.get((d_iso, exp_iso, round(active_strike_k, 2), opt_type)) is None
+            and prev_unadj_spot > 0.0
+            and curr_spot > 0.0
+            and (prev_unadj_spot / curr_spot) >= 1.8
+        ):
+            cand_ratio = prev_unadj_spot / curr_spot
+            matched_k = _match_post_split_strike(
+                index=index,
+                day_iso=d_iso,
+                exp_iso=exp_iso,
+                opt_type=opt_type,
+                target_strike=active_strike_k / cand_ratio,
+            )
+            if matched_k is not None and matched_k > 0.0:
+                eff_ratio = active_strike_k / matched_k
+                active_strike_k = matched_k
+                cumulative_split_ratio *= eff_ratio
+                active_lot_sz = round(lot_sz * cumulative_split_ratio)
+                split_adjusted = True
+
+        if curr_spot > 0.0:
+            prev_unadj_spot = curr_spot
+
         d_raw, d_src = _price_option_on_date(
             index=index,
             day_iso=d_iso,
             exp_iso=exp_iso,
             exp_dt=exp_dt,
-            strike_k=strike_k,
+            strike_k=active_strike_k,
             opt_type=opt_type,
             entry_iv=entry_iv,
-            fallback_spot=spot_entry,
+            fallback_spot=curr_spot if curr_spot > 0.0 else spot_entry,
         )
+        # Normalize post-split option premium back to entry-equivalent per-unit scale
+        d_raw_equiv = d_raw * cumulative_split_ratio
 
         if not tp1_armed:
             # 1) Option-native TP1 (+100% premium default) -> book 50% (or arm BE on 1-lot)
-            if tp1_threshold is not None and d_raw >= tp1_threshold:
+            if tp1_threshold is not None and d_raw_equiv >= tp1_threshold:
                 tp1_armed = True
                 breakeven_trailed = config.trail_runner_to_be_after_tp1
                 if option_lots >= 2:
                     lot1_lots = option_lots // 2
+                    lot1_lot_sz = active_lot_sz
                     lot1_raw_exit = d_raw
                     lot1_exit_fill = round(max(0.05, d_raw * (1.0 - slip_frac)), 2)
                     lot1_exit_iso_final = d_iso
@@ -727,6 +824,7 @@ def _replay_single_trade(
             # 2) Underlying Lot-1 partial booking fallback when option_tp1_pct is disabled
             if eligible_l1_iso is not None and d_iso == eligible_l1_iso:
                 lot1_lots = option_lots // 2
+                lot1_lot_sz = active_lot_sz
                 lot1_raw_exit = d_raw
                 lot1_exit_fill = round(max(0.05, d_raw * (1.0 - slip_frac)), 2)
                 lot1_exit_iso_final = d_iso
@@ -737,7 +835,7 @@ def _replay_single_trade(
                 continue
 
             # 3) Daily EOD Option Premium SL
-            if sl_threshold is not None and d_raw <= sl_threshold:
+            if sl_threshold is not None and d_raw_equiv <= sl_threshold:
                 final_exit_iso = d_iso
                 final_exit_reason = "OPTION_PREMIUM_SL"
                 final_exit_time_utc = datetime.fromisoformat(f"{d_iso}T10:00:00+00:00").isoformat()
@@ -759,7 +857,7 @@ def _replay_single_trade(
                 break
         else:
             # Runner phase (post-TP1): exit remaining lots at breakeven if reversed
-            if breakeven_trailed and d_raw <= entry_fill:
+            if breakeven_trailed and d_raw_equiv <= entry_fill:
                 final_exit_iso = d_iso
                 final_exit_reason = "OPTION_BE_TRAIL"
                 final_exit_time_utc = datetime.fromisoformat(f"{d_iso}T10:00:00+00:00").isoformat()
@@ -777,10 +875,14 @@ def _replay_single_trade(
             day_iso=final_exit_iso,
             exp_iso=exp_iso,
             exp_dt=exp_dt,
-            strike_k=strike_k,
+            strike_k=active_strike_k,
             opt_type=opt_type,
             entry_iv=entry_iv,
-            fallback_spot=float(tr.lot2_exit_price),
+            fallback_spot=(
+                prev_unadj_spot
+                if split_adjusted and prev_unadj_spot > 0.0
+                else float(tr.lot2_exit_price)
+            ),
         )
 
     final_exit_fill = round(max(0.05, final_raw_exit * (1.0 - slip_frac)), 2)
@@ -789,24 +891,26 @@ def _replay_single_trade(
     except ValueError:
         final_exit_dt = entry_dt
 
-    total_qty = option_lots * lot_sz
+    entry_total_qty = option_lots * lot_sz
     zero_slip = CostOverrides(slippage_mode="rupees", slippage_value=0.0)
 
     if lot1_booked and lot1_lots > 0 and lot1_exit_fill is not None and lot1_raw_exit is not None:
-        lot1_qty = lot1_lots * lot_sz
+        lot1_qty = lot1_lots * lot1_lot_sz
         lot2_lots = option_lots - lot1_lots
-        lot2_qty = lot2_lots * lot_sz
+        lot2_qty = lot2_lots * active_lot_sz
+        total_qty = lot1_qty + lot2_qty
         try:
             l1_dt = date.fromisoformat(lot1_exit_iso_final or entry_date_iso)
         except ValueError:
             l1_dt = entry_dt
         gross_pnl = round(
-            (lot1_exit_fill - entry_fill) * lot1_qty
-            + (final_exit_fill - entry_fill) * lot2_qty,
+            lot1_exit_fill * lot1_qty
+            + final_exit_fill * lot2_qty
+            - entry_fill * entry_total_qty,
             2,
         )
         slip_rupees = round(
-            (entry_fill - raw_entry) * total_qty
+            (entry_fill - raw_entry) * entry_total_qty
             + (lot1_raw_exit - lot1_exit_fill) * lot1_qty
             + (final_raw_exit - final_exit_fill) * lot2_qty,
             2,
@@ -814,7 +918,7 @@ def _replay_single_trade(
         entry_leg = cost_engine.compute_leg_cost(
             side="BUY",
             price=entry_fill,
-            quantity=total_qty,
+            quantity=entry_total_qty,
             segment="OPTIONS",
             trade_date=entry_dt,
             exchange=exchange,
@@ -840,31 +944,56 @@ def _replay_single_trade(
         )
         total_charges = round(entry_leg.total + l1_leg.total + l2_leg.total, 2)
     else:
+        exit_total_qty = option_lots * active_lot_sz
         lot1_qty = 0
-        lot2_qty = total_qty
+        lot2_qty = exit_total_qty
+        total_qty = exit_total_qty
         lot1_exit_fill = None
         lot1_exit_time_utc_final = None
-        gross_pnl = round((final_exit_fill - entry_fill) * total_qty, 2)
+        gross_pnl = round(final_exit_fill * exit_total_qty - entry_fill * entry_total_qty, 2)
         slip_rupees = round(
-            ((entry_fill - raw_entry) + (final_raw_exit - final_exit_fill)) * total_qty, 2
+            (entry_fill - raw_entry) * entry_total_qty
+            + (final_raw_exit - final_exit_fill) * exit_total_qty,
+            2,
         )
-        costs = cost_engine.compute_round_trip(
-            direction="LONG",
-            entry_price=entry_fill,
-            exit_price=final_exit_fill,
-            quantity=total_qty,
-            segment="OPTIONS",
-            trade_date=final_exit_dt,
-            entry_date=entry_dt,
-            exit_date=final_exit_dt,
-            tick_size=0.05,
-            exchange=exchange,
-            overrides=zero_slip,
-        )
-        total_charges = round(costs.total_charges, 2)
+        if entry_total_qty == exit_total_qty:
+            costs = cost_engine.compute_round_trip(
+                direction="LONG",
+                entry_price=entry_fill,
+                exit_price=final_exit_fill,
+                quantity=entry_total_qty,
+                segment="OPTIONS",
+                trade_date=final_exit_dt,
+                entry_date=entry_dt,
+                exit_date=final_exit_dt,
+                tick_size=0.05,
+                exchange=exchange,
+                overrides=zero_slip,
+            )
+            total_charges = round(costs.total_charges, 2)
+        else:
+            entry_leg = cost_engine.compute_leg_cost(
+                side="BUY",
+                price=entry_fill,
+                quantity=entry_total_qty,
+                segment="OPTIONS",
+                trade_date=entry_dt,
+                exchange=exchange,
+                overrides=zero_slip,
+            )
+            exit_leg = cost_engine.compute_leg_cost(
+                side="SELL",
+                price=final_exit_fill,
+                quantity=exit_total_qty,
+                segment="OPTIONS",
+                trade_date=final_exit_dt,
+                exchange=exchange,
+                overrides=zero_slip,
+            )
+            total_charges = round(entry_leg.total + exit_leg.total, 2)
 
     net_pnl = round(gross_pnl - total_charges, 2)
-    outlay_inr = round(entry_fill * total_qty, 2)
+    outlay_inr = round(entry_fill * entry_total_qty, 2)
     realized_r = round(net_pnl / one_r, 4) if one_r > 0.0 else 0.0
     trade_r = round(net_pnl / outlay_inr, 4) if outlay_inr > 0.0 else 0.0
 
@@ -909,12 +1038,12 @@ def _replay_single_trade(
         rollover_slippage=0.0,
         actual_risk_rupees=outlay_inr,
         trade_r=trade_r,
-        contract_name=_format_contract_name(tr.symbol, exp_dt, strike_k, opt_type),
+        contract_name=_format_contract_name(tr.symbol, exp_dt, active_strike_k, opt_type),
         expiry_date=exp_iso,
-        strike_price=round(strike_k, 2),
+        strike_price=round(active_strike_k, 2),
         option_type=opt_type,
         option_lots=option_lots,
-        lot_size=lot_sz,
+        lot_size=active_lot_sz,
         entry_premium=entry_fill,
         exit_premium=final_exit_fill,
         entry_iv_pct=entry_iv_pct,
@@ -922,7 +1051,7 @@ def _replay_single_trade(
         entry_dte=entry_dte,
         exit_pricing_source=final_pricing_src,
     )
-    return opt_rec, None, final_pricing_src, tp1_armed
+    return opt_rec, None, final_pricing_src, tp1_armed, split_adjusted
 
 
 def run_options_backtest(
@@ -944,6 +1073,7 @@ def run_options_backtest(
     options_df: pd.DataFrame | None = None,
     daily_df: pd.DataFrame | None = None,
     allow_eod_map_from_intraday: bool = False,
+    corporate_action_factors: dict[str, float] | None = None,
 ) -> BacktestReport:
     """Replay an underlying BacktestReport as historical CE/PE option buys.
 
@@ -1019,9 +1149,15 @@ def run_options_backtest(
     tp1_hit_count = 0
     option_sl_count = 0
     time_stop_count = 0
+    split_adjusted_count = 0
     ivp_samples: list[float] = []
     dte_samples: list[int] = []
     lots_samples: list[int] = []
+    ca_factors = (
+        corporate_action_factors
+        if corporate_action_factors is not None
+        else _load_symbol_split_factors(symbol)
+    )
 
     for tr in ordered_trades:
         if (
@@ -1030,7 +1166,7 @@ def run_options_backtest(
         ):
             skip_counts["skipped_intraday_same_day_count"] += 1
             continue
-        rec, skip_key, src, tp1_hit = _replay_single_trade(
+        rec, skip_key, src, tp1_hit, split_adj = _replay_single_trade(
             tr,
             index=idx,
             config=cfg,
@@ -1040,6 +1176,7 @@ def run_options_backtest(
             current_equity=equity,
             one_r=one_r,
             slip_frac=slip_frac,
+            corporate_action_factors=ca_factors,
         )
         if rec is None:
             if skip_key is not None and skip_key in skip_counts:
@@ -1048,6 +1185,8 @@ def run_options_backtest(
         executed.append(rec)
         if tp1_hit:
             tp1_hit_count += 1
+        if split_adj:
+            split_adjusted_count += 1
         equity = max(0.0, equity + rec.net_pnl)
         peak_equity = max(peak_equity, equity)
         dd_now = ((peak_equity - equity) / peak_equity * 100.0) if peak_equity > 0 else 0.0
@@ -1090,6 +1229,7 @@ def run_options_backtest(
         skipped_ivp_count=skip_counts["skipped_ivp_count"],
         skipped_capital_count=skip_counts["skipped_capital_count"],
         skipped_intraday_same_day_count=skip_counts["skipped_intraday_same_day_count"],
+        split_adjusted_trades_count=split_adjusted_count,
         avg_entry_ivp=round(sum(ivp_samples) / len(ivp_samples), 1) if ivp_samples else None,
         avg_entry_dte=round(sum(dte_samples) / len(dte_samples), 1) if dte_samples else None,
         avg_option_lots=round(sum(lots_samples) / len(lots_samples), 2) if lots_samples else None,

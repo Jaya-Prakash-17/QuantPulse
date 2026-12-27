@@ -78,11 +78,15 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "6/7",
         "ex_top1_pf": 2.17,
         "deployment_window": "All Year (peak Q2 PF 3.65, Q4/Dec PF 7.45)",
-        "instrument_guidance": "Approved for Futures, Cash & ATM Call Options (2 lots/₹10L)",
+        "instrument_guidance": (
+            "Tier S #1 for CASH & Futures (1D: PF 2.32 Cash / 2.31 FNO, OOS 1.24); "
+            "ATM Call Options approved w/ TP1 +100% + BE runner / 40% SL / 15d time-stop "
+            "(small N under strict IVP/DTE filters)"
+        ),
         "must_follow_rules": [
-            "Deploy all year as primary core (peak edge Q2 PF 3.65, Q4/Dec PF 7.45).",
-            "Never substitute swing_core 1H (Ex-Top-1 PF <= 1.01, underpowered morning-only).",
-            "Only strategy approved for ATM Call Options (2 lots on ₹10L / 1 lot on ₹5L).",
+            "Primary core for CASH & Futures (1D) — PF 2.32 Cash / 2.31 FNO, OOS 1.24, 6/7 yrs.",
+            "Avoid swing_core 1H (underpowered, Ex-Top-1 PF <= 1.01).",
+            "ATM Call Options approved w/ TP1 +100% + BE / 40% SL / 15d TS (note sparse N).",
         ],
         "is_warning": False,
         "warning_banner": None,
@@ -119,11 +123,15 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "5/6",
         "ex_top1_pf": 2.04,
         "deployment_window": "Q1 (Feb PF 4.96), Q3 (Sep PF 3.23), Q4 (Dec PF 11.27)",
-        "instrument_guidance": "Execute in CASH / Futures (median hold 58.3d bleeds option theta)",
+        "instrument_guidance": (
+            "Tier 1 Deployable in CASH / Futures (1D) AND #1 statistically validated "
+            "ATM Call Options strategy (V2.9.2 v21strict OPT_ATM: N=122, PF 1.72, "
+            "p=0.0216, OOS 1.13, Cap-5 DD -13.5%, TP1 +100% + BE / 40% SL / 15d TS)"
+        ),
         "must_follow_rules": [
-            "Always enable require_r5_candle=true (dominates default PF 1.48 & clears Z=-4.70).",
-            "Peak deployment: Q1 (Feb PF 4.96), Q3 (Sep PF 3.23), Q4 (Dec PF 11.27).",
-            "Execute in CASH / Futures (median hold 58.3 days causes theta bleed in options).",
+            "CASH / Futures (1D): enable require_r5_candle=true (PF 1.74 Cash, OOS 1.16).",
+            "ATM Call Options: v21strict (TP1 +100% + BE / 40% SL / 15d TS) — PF 1.72, p=0.0216.",
+            "Avoid swing_core 1H (PF 0.67-0.68 across 2024-2026).",
         ],
         "is_warning": False,
         "warning_banner": None,
@@ -163,14 +171,19 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "4/6",
         "ex_top1_pf": 1.39,
         "deployment_window": "Q2 (Apr-Jun, PF 2.47, +₹114.7L) & Nov-Dec bull satellite",
-        "instrument_guidance": "CASH equity only — NEVER long call options (-99.1% ruin DD)",
+        "instrument_guidance": (
+            "Tier 2 — CASH (1D) bull satellite only (2024-2026 OOS PF 0.94 Cash / 0.86 FNO); "
+            "avoid Futures rollover drag and options"
+        ),
         "must_follow_rules": [
-            "Deploy strictly as Q2 (Apr-Jun) & Nov-Dec bull satellite in CASH equity.",
-            "CASH avoids 30%+ F&O rollover drag during extended 1M-1W-1D holds.",
-            "NEVER trade via long call options (simulated -99.1% ruin DD due to clustering).",
+            "Strong 2020-2023 bull edge, but 2024-2026 OOS degraded (Cash 0.94 / FNO 0.86).",
+            "CASH avoids Futures rollover drag during extended 1M-1W-1D holds.",
+            "Avoid long call options (OPT_ATM PF 1.00 / OPT_ITM_1 PF 0.97, OOS < 0.70).",
         ],
         "is_warning": True,
-        "warning_banner": "Clustered Losses (Z=-5.19, max 26-loss streak) — CASH Equity Only.",
+        "warning_banner": (
+            "OOS 2024-2026 Degradation (Cash PF 0.94 / FNO PF 0.86, Z=-5.19) — Caution."
+        ),
     },
     "gfs_standard": {
         "tier": "TIER_A",
@@ -207,11 +220,14 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "3/6",
         "ex_top1_pf": 1.25,
         "deployment_window": "Q3 (esp. Aug PF 2.83) & Feb-Mar pullbacks; pause Q4",
-        "instrument_guidance": "CASH equity only — avoid long call options (ATM PF 0.99)",
+        "instrument_guidance": (
+            "Tier 1 CASH (1D) — PF 1.46, p=0.0018, OOS 1.26, Cap-5 DD -8.3%; "
+            "avoid Futures rollover drag and uncapped options"
+        ),
         "must_follow_rules": [
-            "Deploy strictly in Q3 (esp. August) & Feb-Mar pullbacks in CASH equity.",
-            "Pause new deployments during Q4.",
-            "Avoid long call options (uncapped ATM call PF 0.99).",
+            "Deploy in CASH (1D): strongest OOS consistency (IS 1.74 -> OOS 1.26, DD -8.3%).",
+            "Avoid Futures rollover drag (FNO PF 1.35 vs Cash PF 1.46).",
+            "Avoid uncapped long call options (low statistical power, p=0.236-0.400).",
         ],
         "is_warning": False,
         "warning_banner": None,
@@ -241,15 +257,17 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "4/7",
         "ex_top1_pf": 1.47,
         "deployment_window": "Research Only until BacktestEngine regime gating verified",
-        "instrument_guidance": "Off live capital until regime gating is verified",
+        "instrument_guidance": (
+            "Tier 3 — Retire / Research Only (2024-2026 OOS collapsed: Cash PF 0.85 / FNO PF 0.72)"
+        ),
         "must_follow_rules": [
-            "Un-gated runs surged in 2020-2023 (+₹919.6L) but suffered 2024-2026 chop DD.",
-            "Heavy clustering (Z=-12.13) makes un-gated concurrency unsafe on live capital.",
-            "Keep off live capital until regime gating is wired & re-audited in BacktestEngine.",
+            "2020-2023 bull surge masked severe 2024-2026 OOS collapse (Cash 0.85 / FNO 0.72).",
+            "Heavy clustering (Z=-12.13) & negative 1H edge (PF 0.88) make live capital unsafe.",
+            "Keep in research mode; V2.9.3 regime/divergence gating now wired for re-testing.",
         ],
         "is_warning": True,
         "warning_banner": (
-            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (-21.3% DD, Z=-12.13)"
+            "OOS Collapse (2024-2026 Cash PF 0.85 / FNO PF 0.72, Z=-12.13) — Research Only."
         ),
     },
     "mod_bb_pullback": {
@@ -277,15 +295,18 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "4/7",
         "ex_top1_pf": 1.42,
         "deployment_window": "Research Only until BacktestEngine regime gating verified",
-        "instrument_guidance": "Off live capital until regime gating is verified",
+        "instrument_guidance": (
+            "CASH (1D) ONLY with mandatory portfolio concurrency cap (Cap-5: PF 1.52, "
+            "p<0.0001, OOS 1.11, Cap-5 DD -24.9%); NEVER run uncapped"
+        ),
         "must_follow_rules": [
-            "Strong 2020-2023 bull totals (+₹976.6L) mask severe 2024-2026 chop DD (-104.2%).",
-            "Extreme clustering (Z=-15.53) across 4,336 concurrent trades risks blowup.",
-            "Keep off live capital until regime gating is wired & re-audited in BacktestEngine.",
+            "Deploy strictly in CASH (1D) WITH max_concurrent_positions=5 (Cap-5 DD -24.9%).",
+            "NEVER run uncapped concurrency (4,360 clustered trades, -100% uncapped ruin DD).",
+            "Avoid swing_core 1H (PF 0.76-0.80) and un-powered Options (p=0.145-0.223).",
         ],
         "is_warning": True,
         "warning_banner": (
-            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (-104.2% DD, Z=-15.53)"
+            "Cap-5 Mandatory — Extreme Clustering (Z=-15.53, -100% Uncapped DD); CASH 1D Only."
         ),
     },
     "range_retest": {
@@ -313,15 +334,18 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "3/7",
         "ex_top1_pf": 1.32,
         "deployment_window": "Research Only until BacktestEngine regime gating verified",
-        "instrument_guidance": "Off live capital until regime gating is verified",
+        "instrument_guidance": (
+            "Tier 2 — Research / Conditional (2024-2026 Cash OOS PF 0.74 / FNO OOS PF 0.63)"
+        ),
         "must_follow_rules": [
-            "Un-gated breakouts suffered severe 2024-2026 chop drawdown (-31.5%).",
-            "Keep off live capital until BacktestEngine regime gating is verified.",
-            "Note: Nov seasonality historically strong only in confirmed bull regimes.",
+            "2024-2026 Cash/Futures OOS collapsed (Cash PF 0.74 / FNO PF 0.63).",
+            "V2.9.3 regime/divergence gating now wired; re-audit before any live allocation.",
+            "Avoid swing_core 1H (PF 0.88-0.90).",
         ],
         "is_warning": True,
         "warning_banner": (
-            "Regime-Gate Required — Un-gated 2024-2026 Drawdown Warning (-31.5% DD, Z=-6.41)"
+            "OOS Collapse (2024-2026 Cash PF 0.74 / FNO PF 0.63, -31.5% DD, Z=-6.41) "
+            "— Research Only."
         ),
     },
     "ema_score_leader": {
@@ -349,13 +373,19 @@ STRATEGY_AUDIT_BENCHMARKS_2020_2026: dict[str, dict[str, Any]] = {
         "profitable_years": "0/7",
         "ex_top1_pf": 0.87,
         "deployment_window": "DO NOT DEPLOY (Retired — Negative Expectancy)",
-        "instrument_guidance": "Avoid live capital across F&O and Cash",
+        "instrument_guidance": (
+            "Tier 3 — Retired (FNO 1D PF 0.88, Cash PF 1.00, 0 trades in 2020-2023; "
+            "OPT_ATM PF 1.48 unproven at p=0.076 with negative 2025-2026)"
+        ),
         "must_follow_rules": [
-            "Tier F: Negative expectancy (Net PF 0.80-0.89, 0/7 profitable years on 1D).",
+            "Tier F: Negative/flat underlying expectancy (FNO PF 0.88, Cash PF 1.00, -92% DD).",
+            "OPT_ATM sample (N=100, p=0.076) concentrated in 2024 (+₹48L); 2025-2026 negative.",
             "Do NOT deploy live capital; retain strictly for historical audit comparison.",
         ],
         "is_warning": True,
-        "warning_banner": "Tier F — Retire / Avoid (PF 0.80-0.89, 0/7 Profitable Years).",
+        "warning_banner": (
+            "Tier F — Retire / Avoid (FNO PF 0.88, Cash PF 1.00, Unproven OPT p=0.076)."
+        ),
     },
 }
 

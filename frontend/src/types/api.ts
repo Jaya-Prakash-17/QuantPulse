@@ -843,6 +843,7 @@ export interface OptionsBacktestAudit {
   skipped_illiquid_count: number;
   skipped_ivp_count: number;
   skipped_capital_count: number;
+  split_adjusted_trades_count?: number;
   avg_entry_ivp: number | null;
   avg_entry_dte: number | null;
   avg_option_lots: number | null;

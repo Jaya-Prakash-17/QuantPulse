@@ -2142,73 +2142,121 @@ class BacktestEngine:
                 pattern_low=pattern_low,
             )
 
-        # Non-sahil Swing/Positional scanner strategies
-        if strategy_key == "adx_3atr_swing":
-            if bar_idx < 28 or not np.isfinite(e_atr14) or e_atr14 <= 0:
-                return None, "trend_adx_lt_20"
-            adx_curr = float(cache["e_adx"][bar_idx])
-            adx_prev = float(cache["e_adx"][bar_idx - 1])
-            pdi = float(cache["e_pdi"][bar_idx])
-            mdi = float(cache["e_mdi"][bar_idx])
-            if not (
-                np.isfinite(adx_curr)
-                and np.isfinite(adx_prev)
-                and adx_prev <= 25.0 < adx_curr <= 75.0
-            ):
-                return None, "trend_adx_lt_20"
-            exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
-            for d in directions:
-                if (d == "LONG" and pdi > mdi) or (d == "SHORT" and mdi > pdi):
-                    obv_ok, _ = check_obv_divergence(exec_win, direction=d)
-                    if obv_ok:
+        # Non-sahil Swing/Positional scanner strategies (V2.9.3: regime + div parity)
+        if strategy_key in VALID_SCANNER_KEYS:
+            eff_sec_dirs = directions
+            if resolve_regime_gate_mode(params) != "off":
+                r_long_s = cache["regime_long_ok"]
+                r_short_s = cache["regime_short_ok"]
+                eff_sec_dirs = tuple(
+                    d
+                    for d in directions
+                    if bool(r_long_s[bar_idx] if d == "LONG" else r_short_s[bar_idx])
+                )
+                if not eff_sec_dirs:
+                    return None, "regime_gate_blocked"
+            _sd_idx_a = cache.get("d_close_idx")
+            _sd_i = (
+                int(_sd_idx_a[bar_idx])
+                if _sd_idx_a is not None and bar_idx < len(_sd_idx_a)
+                else -1
+            )
+            _sd_raw = cache.get("d_div_raw") or []
+            _sec_daily_div = str(_sd_raw[_sd_i]) if 0 <= _sd_i < len(_sd_raw) else "NONE"
+            _se_raw = cache.get("e_div_tags") or []
+            _sec_hourly_div = (
+                "NONE"
+                if bool(cache.get("is_daily_exec"))
+                else (str(_se_raw[bar_idx]) if bar_idx < len(_se_raw) else "NONE")
+            )
+
+            def _sec_div_allowed(dir_val: str) -> bool:
+                if not params.block_opposing_divergence:
+                    return True
+                is_opp, _ = compute_divergence_alignment(
+                    direction=dir_val,
+                    daily_div=_sec_daily_div,
+                    hourly_div=_sec_hourly_div,
+                )
+                return not is_opp
+
+            if strategy_key == "adx_3atr_swing":
+                if bar_idx < 28 or not np.isfinite(e_atr14) or e_atr14 <= 0:
+                    return None, "trend_adx_lt_20"
+                adx_curr = float(cache["e_adx"][bar_idx])
+                adx_prev = float(cache["e_adx"][bar_idx - 1])
+                pdi = float(cache["e_pdi"][bar_idx])
+                mdi = float(cache["e_mdi"][bar_idx])
+                if not (
+                    np.isfinite(adx_curr)
+                    and np.isfinite(adx_prev)
+                    and adx_prev <= 25.0 < adx_curr <= 75.0
+                ):
+                    return None, "trend_adx_lt_20"
+                exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
+                sec_block: str | None = None
+                for d in eff_sec_dirs:
+                    if (d == "LONG" and pdi > mdi) or (d == "SHORT" and mdi > pdi):
+                        obv_ok, _ = check_obv_divergence(exec_win, direction=d)
+                        if not obv_ok:
+                            sec_block = sec_block or "obv_divergence"
+                            continue
+                        if not _sec_div_allowed(d):
+                            sec_block = sec_block or "opposing_divergence_blocked"
+                            continue
                         entry = round_to_tick(c_px, tick_size)
                         sl_raw = c_px - 3.0 * e_atr14 if d == "LONG" else c_px + 3.0 * e_atr14
                         tgt_raw = c_px + 4.5 * e_atr14 if d == "LONG" else c_px - 4.5 * e_atr14
                         sl = round_to_tick(sl_raw, tick_size)
                         tgt = round_to_tick(tgt_raw, tick_size)
                         return _make_sig(d, entry, sl, tgt, "ADX_CROSS_25"), None
-                    return None, "obv_divergence"
-            return None, "trend_di_or_exhaustion"
+                return None, sec_block or "trend_di_or_exhaustion"
 
-        if strategy_key == "mod_bb_pullback":
-            if bar_idx < 30:
-                return None, "trend_adx_lt_20"
-            adx_curr_bb = float(cache["e_adx"][bar_idx])
-            if not np.isfinite(adx_curr_bb) or adx_curr_bb < 20.0:
-                return None, "trend_adx_lt_20"
-            mid = float(cache["e_bb_mid"][bar_idx])
-            up = float(cache["e_bb_up"][bar_idx])
-            lo = float(cache["e_bb_low"][bar_idx])
-            sd = max(0.0, up - mid)
-            if sd <= 0 or not np.isfinite(mid):
-                return None, "trend_adx_lt_20"
-            full_hi = float(cache["e_full_hi"][bar_idx])
-            full_lo = float(cache["e_full_lo"][bar_idx])
-            look_hi = float(np.max(cache["e_high"][max(0, bar_idx - 119) : bar_idx + 1]))
-            look_lo = float(np.min(cache["e_low"][max(0, bar_idx - 119) : bar_idx + 1]))
-            rec_hi = float(np.max(cache["e_high"][max(0, bar_idx - 24) : bar_idx + 1]))
-            rec_lo = float(np.min(cache["e_low"][max(0, bar_idx - 24) : bar_idx + 1]))
-            exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
-            for d in directions:
-                is_full_ath = (
-                    (rec_hi >= full_hi * 0.995) if d == "LONG" else (rec_lo <= full_lo * 1.005)
-                )
-                near_ext = (
-                    (rec_hi >= look_hi * 0.995) if d == "LONG" else (rec_lo <= look_lo * 1.005)
-                )
-                pyramid_ready = bool(
-                    adx_curr_bb >= 20.0
-                    and is_full_ath
-                    and (c_px >= up if d == "LONG" else c_px <= lo)
-                )
-                touch = (
-                    (l_px <= mid + 0.25 * sd and c_px >= lo)
-                    if d == "LONG"
-                    else (h_px >= mid - 0.25 * sd and c_px <= up)
-                )
-                if (near_ext and touch) or pyramid_ready:
-                    obv_ok, _ = check_obv_divergence(exec_win, direction=d)
-                    if obv_ok:
+            if strategy_key == "mod_bb_pullback":
+                if bar_idx < 30:
+                    return None, "trend_adx_lt_20"
+                adx_curr_bb = float(cache["e_adx"][bar_idx])
+                if not np.isfinite(adx_curr_bb) or adx_curr_bb < 20.0:
+                    return None, "trend_adx_lt_20"
+                mid = float(cache["e_bb_mid"][bar_idx])
+                up = float(cache["e_bb_up"][bar_idx])
+                lo = float(cache["e_bb_low"][bar_idx])
+                sd = max(0.0, up - mid)
+                if sd <= 0 or not np.isfinite(mid):
+                    return None, "trend_adx_lt_20"
+                full_hi = float(cache["e_full_hi"][bar_idx])
+                full_lo = float(cache["e_full_lo"][bar_idx])
+                look_hi = float(np.max(cache["e_high"][max(0, bar_idx - 119) : bar_idx + 1]))
+                look_lo = float(np.min(cache["e_low"][max(0, bar_idx - 119) : bar_idx + 1]))
+                rec_hi = float(np.max(cache["e_high"][max(0, bar_idx - 24) : bar_idx + 1]))
+                rec_lo = float(np.min(cache["e_low"][max(0, bar_idx - 24) : bar_idx + 1]))
+                exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
+                sec_block = None
+                for d in eff_sec_dirs:
+                    is_full_ath = (
+                        (rec_hi >= full_hi * 0.995) if d == "LONG" else (rec_lo <= full_lo * 1.005)
+                    )
+                    near_ext = (
+                        (rec_hi >= look_hi * 0.995) if d == "LONG" else (rec_lo <= look_lo * 1.005)
+                    )
+                    pyramid_ready = bool(
+                        adx_curr_bb >= 20.0
+                        and is_full_ath
+                        and (c_px >= up if d == "LONG" else c_px <= lo)
+                    )
+                    touch = (
+                        (l_px <= mid + 0.25 * sd and c_px >= lo)
+                        if d == "LONG"
+                        else (h_px >= mid - 0.25 * sd and c_px <= up)
+                    )
+                    if (near_ext and touch) or pyramid_ready:
+                        obv_ok, _ = check_obv_divergence(exec_win, direction=d)
+                        if not obv_ok:
+                            sec_block = sec_block or "obv_divergence"
+                            continue
+                        if not _sec_div_allowed(d):
+                            sec_block = sec_block or "opposing_divergence_blocked"
+                            continue
                         if pyramid_ready:
                             entry = round_to_tick(c_px, tick_size)
                             sl = round_to_tick(mid, tick_size)
@@ -2226,76 +2274,85 @@ class BacktestEngine:
                             tgt = round_to_tick(up if d == "LONG" else lo, tick_size)
                             tag = "MOD_BB_MID_TOUCH"
                         return _make_sig(d, entry, sl, tgt, tag), None
-                    return None, "obv_divergence"
-            return None, "momentum_no_pullback"
+                return None, sec_block or "momentum_no_pullback"
 
-        if strategy_key == "range_retest":
-            if bar_idx < 30 or not np.isfinite(e_atr14) or e_atr14 <= 0:
-                return None, "trend_adx_lt_20"
-            base_hi = float(np.max(cache["e_high"][bar_idx - 25 : bar_idx - 5]))
-            base_lo = float(np.min(cache["e_low"][bar_idx - 25 : bar_idx - 5]))
-            base_pct = ((base_hi - base_lo) / base_lo * 100.0) if base_lo > 0 else 999.0
-            if base_pct > 12.0:
-                return None, "trend_adx_lt_20"
-            exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
-            for d in directions:
-                broke = (c_px > base_hi) if d == "LONG" else (c_px < base_lo)
-                if broke:
-                    obv_ok, _ = check_obv_divergence(exec_win, direction=d)
-                    if not obv_ok:
-                        return None, "obv_divergence"
-                    pa = evaluate_price_action(exec_win, direction=d)
-                    if pa.triggered:
-                        entry_raw = h_px + e_atr14 if d == "LONG" else l_px - e_atr14
-                        sl_raw = l_px - e_atr14 if d == "LONG" else h_px + e_atr14
-                        entry = round_to_tick(entry_raw, tick_size)
-                        sl = round_to_tick(sl_raw, tick_size)
-                        risk = abs(entry - sl)
-                        tgt_raw = entry + 1.5 * risk if d == "LONG" else entry - 1.5 * risk
-                        tgt = round_to_tick(tgt_raw, tick_size)
-                        return _make_sig(d, entry, sl, tgt, pa.tag), None
-                    return None, "price_action_wait"
-            return None, "trend_adx_lt_20"
+            if strategy_key == "range_retest":
+                if bar_idx < 30 or not np.isfinite(e_atr14) or e_atr14 <= 0:
+                    return None, "trend_adx_lt_20"
+                base_hi = float(np.max(cache["e_high"][bar_idx - 25 : bar_idx - 5]))
+                base_lo = float(np.min(cache["e_low"][bar_idx - 25 : bar_idx - 5]))
+                base_pct = ((base_hi - base_lo) / base_lo * 100.0) if base_lo > 0 else 999.0
+                if base_pct > 12.0:
+                    return None, "trend_adx_lt_20"
+                exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
+                sec_block = None
+                for d in eff_sec_dirs:
+                    broke = (c_px > base_hi) if d == "LONG" else (c_px < base_lo)
+                    if broke:
+                        obv_ok, _ = check_obv_divergence(exec_win, direction=d)
+                        if not obv_ok:
+                            sec_block = sec_block or "obv_divergence"
+                            continue
+                        if not _sec_div_allowed(d):
+                            sec_block = sec_block or "opposing_divergence_blocked"
+                            continue
+                        pa = evaluate_price_action(exec_win, direction=d)
+                        if pa.triggered:
+                            entry_raw = h_px + e_atr14 if d == "LONG" else l_px - e_atr14
+                            sl_raw = l_px - e_atr14 if d == "LONG" else h_px + e_atr14
+                            entry = round_to_tick(entry_raw, tick_size)
+                            sl = round_to_tick(sl_raw, tick_size)
+                            risk = abs(entry - sl)
+                            tgt_raw = entry + 1.5 * risk if d == "LONG" else entry - 1.5 * risk
+                            tgt = round_to_tick(tgt_raw, tick_size)
+                            return _make_sig(d, entry, sl, tgt, pa.tag), None
+                        sec_block = sec_block or "price_action_wait"
+                return None, sec_block or "trend_adx_lt_20"
 
-        if strategy_key == "ema_score_leader":
-            if bar_idx < 50 or not np.isfinite(e_atr14) or e_atr14 <= 0:
-                return None, "trend_adx_lt_20"
-            adx_v = float(cache["e_adx"][bar_idx])
-            if not np.isfinite(adx_v) or adx_v <= 25.0:
-                return None, "trend_adx_lt_20"
-            # BUG-07: Never silently fall back to exec-TF EMA when M/W/D frames are absent.
-            ema3_avail = bool(cache.get("ema3_available", False))
-            if not ema3_avail:
-                return None, "missing_htf_data"
-            exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
-            for d in directions:
-                # True causal 3-TF EMA scoring (Monthly=1 required for Cash; 3/3 for F&O)
-                if d == "LONG":
-                    m_ok = bool(cache["m_bull"][bar_idx])
-                    score = (
-                        int(m_ok)
-                        + int(bool(cache["w_bull"][bar_idx]))
-                        + int(bool(cache["d_bull"][bar_idx]))
-                    )
-                else:
-                    m_ok = bool(cache["m_bear"][bar_idx])
-                    score = (
-                        int(m_ok)
-                        + int(bool(cache["w_bear"][bar_idx]))
-                        + int(bool(cache["d_bear"][bar_idx]))
-                    )
-                aligned = score == 3 if segment == "FNO" else (m_ok and score >= 1)
-                if aligned:
-                    obv_ok, _ = check_obv_divergence(exec_win, direction=d)
-                    if obv_ok:
+            if strategy_key == "ema_score_leader":
+                if bar_idx < 50 or not np.isfinite(e_atr14) or e_atr14 <= 0:
+                    return None, "trend_adx_lt_20"
+                adx_v = float(cache["e_adx"][bar_idx])
+                if not np.isfinite(adx_v) or adx_v <= 25.0:
+                    return None, "trend_adx_lt_20"
+                # BUG-07: Never silently fall back to exec-TF EMA when M/W/D frames are absent.
+                ema3_avail = bool(cache.get("ema3_available", False))
+                if not ema3_avail:
+                    return None, "missing_htf_data"
+                exec_win = exec_closed.iloc[max(0, bar_idx - 60) : bar_idx + 1]
+                sec_block = None
+                for d in eff_sec_dirs:
+                    # True causal 3-TF EMA scoring (Monthly=1 required for Cash; 3/3 for F&O)
+                    if d == "LONG":
+                        m_ok = bool(cache["m_bull"][bar_idx])
+                        score = (
+                            int(m_ok)
+                            + int(bool(cache["w_bull"][bar_idx]))
+                            + int(bool(cache["d_bull"][bar_idx]))
+                        )
+                    else:
+                        m_ok = bool(cache["m_bear"][bar_idx])
+                        score = (
+                            int(m_ok)
+                            + int(bool(cache["w_bear"][bar_idx]))
+                            + int(bool(cache["d_bear"][bar_idx]))
+                        )
+                    aligned = score == 3 if segment == "FNO" else (m_ok and score >= 1)
+                    if aligned:
+                        obv_ok, _ = check_obv_divergence(exec_win, direction=d)
+                        if not obv_ok:
+                            sec_block = sec_block or "obv_divergence"
+                            continue
+                        if not _sec_div_allowed(d):
+                            sec_block = sec_block or "opposing_divergence_blocked"
+                            continue
                         entry = round_to_tick(c_px, tick_size)
                         sl_raw = c_px - 2.0 * e_atr14 if d == "LONG" else c_px + 2.0 * e_atr14
                         tgt_raw = c_px + 3.0 * e_atr14 if d == "LONG" else c_px - 3.0 * e_atr14
                         sl = round_to_tick(sl_raw, tick_size)
                         tgt = round_to_tick(tgt_raw, tick_size)
                         return _make_sig(d, entry, sl, tgt, "EMA_LEADER"), None
-                    return None, "obv_divergence"
-            return None, "trend_di_or_exhaustion"
+                return None, sec_block or "trend_di_or_exhaustion"
 
         # V2.2b: GFS Standard (RSI 40) & GFS Advance (RSI 60) on 1M -> 1W -> 1D
         if strategy_key in GFS_STRATEGY_KEYS:

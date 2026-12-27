@@ -740,3 +740,114 @@ def test_internal_intraday_to_eod_map_skips_same_day_and_keeps_api_422() -> None
         out.list_of_trades[0].gross_pnl - out.list_of_trades[0].total_charges, 2
     ) == out.list_of_trades[0].net_pnl
 
+
+def test_mid_trade_10_to_1_split_adjusts_strike_lot_and_accounting() -> None:
+    """BAJFINANCE-style 10:1 split (9300 CE -> 930 CE, lot 125 -> 1250) stays BHAVCOPY_REAL."""
+    exp_d = date(2025, 6, 26)
+    days = [
+        date(2025, 6, 6),
+        date(2025, 6, 9),
+        date(2025, 6, 10),
+        date(2025, 6, 13),
+        date(2025, 6, 16),  # Ex-split 10:1 date
+        date(2025, 6, 17),
+    ]
+    spot_rows = []
+    opt_rows = []
+    for d in days:
+        is_post = d >= date(2025, 6, 16)
+        spot = 938.0 if is_post else 9400.0
+        strike = 930.0 if is_post else 9300.0
+        lot_sz = 1250 if is_post else 125
+        # Post-split option trades at 27.50 (equiv 275.0 pre-split vs 250.0 entry)
+        prem = 27.50 if is_post else 250.0
+        spot_rows.append(
+            {
+                "bar_open_time": pd.Timestamp(f"{d.isoformat()}T03:45:00Z"),
+                "bar_close_time": pd.Timestamp(f"{d.isoformat()}T10:00:00Z"),
+                "close": spot,
+                "is_closed": True,
+            }
+        )
+        for opt_t, k_px, p_px in (
+            ("CE", strike, prem),
+            ("PE", strike, max(1.0, prem - (spot - strike))),
+        ):
+            opt_rows.append(
+                {
+                    "snapshot_date": d.isoformat(),
+                    "symbol": "BAJFINANCE",
+                    "instrument_type": "STO",
+                    "expiry_date": exp_d.isoformat(),
+                    "strike_price": k_px,
+                    "option_type": opt_t,
+                    "open": p_px,
+                    "high": p_px,
+                    "low": p_px,
+                    "close": p_px,
+                    "settle_price": p_px,
+                    "oi": 50_000,
+                    "volume": 500 * lot_sz,
+                    "volume_contracts": 500,
+                    "lot_size": lot_sz,
+                }
+            )
+    tr = _make_trade(
+        1,
+        entry_iso="2025-06-06",
+        exit_iso="2025-06-17",
+        entry_px=9400.0,
+        exit_px=938.0,
+        exit_reason="BREAKEVEN_TRAIL_SL",
+    )
+    rep_in = _make_underlying_report([tr], symbol="BAJFINANCE", initial_capital=5_000_000.0)
+    out = run_options_backtest(
+        rep_in,
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=15,
+            forced_exit_dte=2,
+            option_slippage_pct=1.0,
+            option_sl_pct=40.0,
+            option_tp1_pct=100.0,
+            max_hold_days=15,
+            max_capital_per_trade_pct=10.0,
+        ),
+        options_df=pd.DataFrame(opt_rows),
+        daily_df=pd.DataFrame(spot_rows),
+        corporate_action_factors={"2025-06-16": 10.0},
+        run_mc=False,
+    )
+    assert out.overview["options_audit"]["split_adjusted_trades_count"] == 1
+    assert out.overview["total_trades"] == 1
+    t = out.list_of_trades[0]
+    assert t.exit_pricing_source == "BHAVCOPY_REAL"  # type: ignore[attr-defined]
+    assert t.strike_price == 930.0  # type: ignore[attr-defined]
+    assert t.lot_size == 1250  # type: ignore[attr-defined]
+    assert t.exit_reason != "OPTION_PREMIUM_SL"
+    assert abs((t.gross_pnl - t.total_charges) - t.net_pnl) < 0.01
+
+    # Verify chain-based fallback works identically even without DB corporate_action_factors
+    out_fb = run_options_backtest(
+        rep_in,
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=15,
+            forced_exit_dte=2,
+            option_slippage_pct=1.0,
+            option_sl_pct=40.0,
+            option_tp1_pct=100.0,
+            max_hold_days=15,
+            max_capital_per_trade_pct=10.0,
+        ),
+        options_df=pd.DataFrame(opt_rows),
+        daily_df=pd.DataFrame(spot_rows),
+        corporate_action_factors={},
+        run_mc=False,
+    )
+    assert out_fb.overview["options_audit"]["split_adjusted_trades_count"] == 1
+    t_fb = out_fb.list_of_trades[0]
+    assert t_fb.exit_pricing_source == "BHAVCOPY_REAL"  # type: ignore[attr-defined]
+    assert t_fb.strike_price == 930.0  # type: ignore[attr-defined]
+    assert t_fb.net_pnl == t.net_pnl
+

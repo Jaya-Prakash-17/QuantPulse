@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.68] - 2026-12-28
+### Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.3** (off `3fb6704`) — mid-trade split/bonus option strike & lot continuity (`options_backtest.py`, `split_adjusted_trades_count`, real `BAJFINANCE 26JUN25 930 CE` `BHAVCOPY_REAL` `-₹2,80,094.29` vs artificial `-₹4,54,671.91`, `diff=0.0`), `BacktestLab.tsx` live `< ₹15,000` options max-lot warning + 1-click preset + `0`-trade `Cap` skip hint, `registry.py` playbook alignment (`sahil_5param` `v21strict OPT_ATM` #1 validated options; `master_mtf_custom` Cash/FNO #1), and `engine.py` secondary scanner `regime_gate` / `block_opposing_divergence` parity. Verified `392/392` pytest (`live_db_count_after_suite: 2`), `mypy` `80` files clean, `ruff` clean, `tsc` `0`, `33/33` Vitest, `vite build` `1.31s`.
+
 ## [2.0.67] - 2026-12-27
 ### Added & Changed
 - **[Antigravity]** `docs/BENCHMARKS.md`, `docs/SESSION_STATE.md`: Added V2.9.2 exact 40-scenario Head-to-Head Futures vs. Options benchmark (`55,488` Futures trades, `80` `ITM_1`/`ATM` option replays, **`FUT=0 / OPT(80)=0` accounting mismatches**, verdicts `FUTURES=22 | OPTIONS=7 | UNDERPOWERED=11`), Top 10 table w/ `max_concurrent=5` curves, `2020-2023` IS vs `2024-2026` OOS split, and forensic findings (`Real-Only` deep-ITM truncation, `BAJFINANCE` Jun 2025 10:1 split `-₹4.55L` conservative penalty, `SWING_CORE` 2024–2026 `1H` span). Verified `389/389` pytest (`live_db_count_after_suite: 2`), `mypy` `80` files clean, `ruff` clean.

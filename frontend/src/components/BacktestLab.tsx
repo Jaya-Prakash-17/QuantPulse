@@ -359,6 +359,25 @@ export function BacktestLab({
     };
   }
 
+  function computeOptionsBudget() {
+    const cap = safeNumber(initialCapitalStr, 1_000_000, 0, 1e12);
+    const maxCapPct = safeNumber(optMaxCapPctStr, 5.0, 0.5, 95);
+    const maxDeploy = Math.min(cap * (maxCapPct / 100), cap * 0.95);
+    const oneR = riskCapitalMode === "DEDICATED_RISK" ? cap / 52 : cap / 520;
+    const rawSl = optSlPctStr.trim();
+    const slPct = rawSl === "" ? 50 : safeNumber(rawSl, 40, 15, 80);
+    const slFrac = Math.max(0.05, slPct / 100);
+    const maxLotCost =
+      optSizingMode === "RISK_1R" ? Math.min(oneR / slFrac, maxDeploy) : maxDeploy;
+    return { cap, maxDeploy, oneR, slPct, maxLotCost };
+  }
+
+  function applyRecommendedOptionsSizing() {
+    setOptSizingMode("CAPITAL_PCT");
+    setOptMaxCapPctStr("10.0");
+    setRiskCapitalMode("DEDICATED_RISK");
+  }
+
   function renderOptionsAuditBanner(audit: OptionsBacktestAudit | undefined) {
     if (!audit) return null;
     const totalSkipped =
@@ -366,60 +385,90 @@ export function BacktestLab({
       audit.skipped_illiquid_count +
       audit.skipped_ivp_count +
       audit.skipped_capital_count;
+    const optBudget = computeOptionsBudget();
     return (
-      <div
-        data-testid="options-audit-banner"
-        className="tabular-mono flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/35 bg-cyan-950/20 px-3 py-1.5 text-[11px] text-cyan-100"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
-            OPTIONS REALISM AUDIT
-          </span>
-          <span>
-            Real Bhavcopy Exits:{" "}
-            <strong className="text-emerald-300">
-              {formatNum(audit.real_bhavcopy_exit_pct, 1)}%
-            </strong>{" "}
-            ({audit.real_bhavcopy_exit_count}/{audit.trades_executed})
-          </span>
-          <span>
-            BS Drift Fallbacks:{" "}
-            <strong className="text-amber-300">{audit.bs_drift_fallback_count}</strong>
-          </span>
-          <span>
-            Expiry Cutoffs:{" "}
-            <strong className="text-amber-200">{audit.expiry_cutoff_count}</strong>
-          </span>
-          {(audit.tp1_hit_count ?? 0) > 0 && (
-            <span>
-              TP1 Hits:{" "}
-              <strong className="text-emerald-300">{audit.tp1_hit_count}</strong>
+      <div className="space-y-1.5">
+        <div
+          data-testid="options-audit-banner"
+          className="tabular-mono flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/35 bg-cyan-950/20 px-3 py-1.5 text-[11px] text-cyan-100"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+              OPTIONS REALISM AUDIT
             </span>
-          )}
-          {(audit.option_sl_exit_count ?? 0) > 0 && (
             <span>
-              SL Exits:{" "}
-              <strong className="text-rose-300">{audit.option_sl_exit_count}</strong>
+              Real Bhavcopy Exits:{" "}
+              <strong className="text-emerald-300">
+                {formatNum(audit.real_bhavcopy_exit_pct, 1)}%
+              </strong>{" "}
+              ({audit.real_bhavcopy_exit_count}/{audit.trades_executed})
             </span>
-          )}
-          {(audit.time_stop_exit_count ?? 0) > 0 && (
             <span>
-              Time Stops:{" "}
-              <strong className="text-amber-200">{audit.time_stop_exit_count}</strong>
+              BS Drift Fallbacks:{" "}
+              <strong className="text-amber-300">{audit.bs_drift_fallback_count}</strong>
             </span>
-          )}
-          <span>
-            Avg Entry IVP:{" "}
-            <strong className="text-white">
-              {audit.avg_entry_ivp !== null ? `${formatNum(audit.avg_entry_ivp, 1)}%` : "—"}
-            </strong>
+            <span>
+              Expiry Cutoffs:{" "}
+              <strong className="text-amber-200">{audit.expiry_cutoff_count}</strong>
+            </span>
+            {(audit.tp1_hit_count ?? 0) > 0 && (
+              <span>
+                TP1 Hits:{" "}
+                <strong className="text-emerald-300">{audit.tp1_hit_count}</strong>
+              </span>
+            )}
+            {(audit.option_sl_exit_count ?? 0) > 0 && (
+              <span>
+                SL Exits:{" "}
+                <strong className="text-rose-300">{audit.option_sl_exit_count}</strong>
+              </span>
+            )}
+            {(audit.time_stop_exit_count ?? 0) > 0 && (
+              <span>
+                Time Stops:{" "}
+                <strong className="text-amber-200">{audit.time_stop_exit_count}</strong>
+              </span>
+            )}
+            {(audit.split_adjusted_trades_count ?? 0) > 0 && (
+              <span>
+                Split Adj:{" "}
+                <strong className="text-cyan-200">{audit.split_adjusted_trades_count}</strong>
+              </span>
+            )}
+            <span>
+              Avg Entry IVP:{" "}
+              <strong className="text-white">
+                {audit.avg_entry_ivp !== null ? `${formatNum(audit.avg_entry_ivp, 1)}%` : "—"}
+              </strong>
+            </span>
+          </div>
+          <span className="text-[10px] text-slate-300">
+            Skipped ({totalSkipped}): NoData {audit.skipped_no_data_count} • Illiq{" "}
+            {audit.skipped_illiquid_count} • IVP {audit.skipped_ivp_count} • Cap{" "}
+            {audit.skipped_capital_count}
           </span>
         </div>
-        <span className="text-[10px] text-slate-300">
-          Skipped ({totalSkipped}): NoData {audit.skipped_no_data_count} • Illiq{" "}
-          {audit.skipped_illiquid_count} • IVP {audit.skipped_ivp_count} • Cap{" "}
-          {audit.skipped_capital_count}
-        </span>
+        {audit.trades_executed === 0 && audit.skipped_capital_count > 0 && (
+          <div
+            data-testid="opt-zero-cap-hint"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-200"
+          >
+            <span>
+              0 trades executed because{" "}
+              <strong>{audit.skipped_capital_count}</strong> signal(s) exceeded your current
+              per-lot cap (<strong>₹{Math.round(optBudget.maxLotCost).toLocaleString("en-IN")}</strong>
+              ). Switch to <strong>Capital % (10%)</strong> + <strong>DEDICATED_RISK</strong> or
+              raise Initial Capital.
+            </span>
+            <button
+              type="button"
+              onClick={applyRecommendedOptionsSizing}
+              className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/30"
+            >
+              Use Recommended Options Sizing
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -2048,6 +2097,47 @@ export function BacktestLab({
             />
             Runner BE Trail
           </label>
+          {(() => {
+            const b = computeOptionsBudget();
+            const isLow = b.maxLotCost < 15000;
+            return (
+              <>
+                <span
+                  data-testid="opt-budget-pill"
+                  className={`tabular-mono rounded border px-1.5 py-0.5 text-[10px] ${
+                    isLow
+                      ? "border-amber-500/50 bg-amber-950/40 text-amber-200"
+                      : "border-emerald-500/35 bg-emerald-950/30 text-emerald-200"
+                  }`}
+                >
+                  Max Lot: ₹{Math.round(b.maxLotCost).toLocaleString("en-IN")} (Deploy: ₹
+                  {Math.round(b.maxDeploy).toLocaleString("en-IN")})
+                </span>
+                {isLow && (
+                  <div
+                    data-testid="opt-sizing-warning"
+                    className="flex w-full flex-wrap items-center justify-between gap-2 rounded border border-amber-500/45 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-100"
+                  >
+                    <span>
+                      Current settings cap 1 option lot at{" "}
+                      <strong className="tabular-mono">
+                        ₹{Math.round(b.maxLotCost).toLocaleString("en-IN")}
+                      </strong>{" "}
+                      — most NSE F&amp;O lots require ₹15,000–₹60,000 and will be skipped.
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="opt-use-recommended-sizing"
+                      onClick={applyRecommendedOptionsSizing}
+                      className="rounded border border-amber-400/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/30"
+                    >
+                      Use Recommended Options Sizing
+                    </button>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
 
