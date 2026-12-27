@@ -22,7 +22,7 @@ from backend.app.indicators.divergence import classify_universal_divergence
 from backend.app.risk.matrix import RiskCapitalMode, compute_one_r, resolve_risk_tier
 from backend.app.risk.nse_margin import resolve_symbol_margin_rate
 from backend.app.risk.sizer import calculate_position_size
-from backend.app.storage.parquet_store import read_candles
+from backend.app.storage.parquet_store import SCREENER_TAIL_ROWS, read_candles
 from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
 from backend.app.strategy.regime_gate import (
     RegimeArrays,
@@ -135,10 +135,13 @@ def _load_advisor_frames(
     str,
 ]:
     """Load strictly closed Parquet frames required by the chosen strategy + style."""
+    def _read(iv: str) -> pd.DataFrame:
+        return read_candles(exchange, segment, iv, symbol, tail_rows=SCREENER_TAIL_ROWS.get(iv))
+
     if strategy_key in GFS_STRATEGY_KEYS:
-        daily_df = read_candles(exchange, segment, "1D", symbol)
-        weekly_df = read_candles(exchange, segment, "1W", symbol)
-        monthly_df = read_candles(exchange, segment, "1M", symbol)
+        daily_df = _read("1D")
+        weekly_df = _read("1W")
+        monthly_df = _read("1M")
         return (
             daily_df,
             daily_df,
@@ -156,9 +159,9 @@ def _load_advisor_frames(
         "ema_score_leader",
     )
     if is_daily_scanner:
-        daily_df = read_candles(exchange, segment, "1D", symbol)
-        weekly_df = read_candles(exchange, segment, "1W", symbol)
-        monthly_df = read_candles(exchange, segment, "1M", symbol)
+        daily_df = _read("1D")
+        weekly_df = _read("1W")
+        monthly_df = _read("1M")
         return (
             daily_df,
             daily_df,
@@ -170,19 +173,17 @@ def _load_advisor_frames(
         )
 
     tf = STYLE_MATRIX[style]
-    exec_df = read_candles(exchange, segment, tf.exec_tf, symbol)
+    exec_df = _read(tf.exec_tf)
     eod_fallback = False
     if exec_df.empty and tf.exec_tf != "1D":
-        daily_fb = read_candles(exchange, segment, "1D", symbol)
+        daily_fb = _read("1D")
         if not daily_fb.empty:
             exec_df = daily_fb
             eod_fallback = True
-    daily_df = exec_df if tf.exec_tf == "1D" or eod_fallback else read_candles(
-        exchange, segment, "1D", symbol
-    )
-    weekly_df = read_candles(exchange, segment, "1W", symbol)
+    daily_df = exec_df if tf.exec_tf == "1D" or eod_fallback else _read("1D")
+    weekly_df = _read("1W")
     monthly_df = (
-        read_candles(exchange, segment, "1M", symbol)
+        _read("1M")
         if style == StyleProfile.TREND_INVEST or tf.trend_tf == "1M"
         else pd.DataFrame()
     )
@@ -197,11 +198,7 @@ def _load_advisor_frames(
             else (
                 daily_df
                 if tf.momentum_tf == "1D"
-                else (
-                    weekly_df
-                    if tf.momentum_tf == "1W"
-                    else read_candles(exchange, segment, tf.momentum_tf, symbol)
-                )
+                else (weekly_df if tf.momentum_tf == "1W" else _read(tf.momentum_tf))
             )
         )
         trend_df = (
@@ -213,11 +210,7 @@ def _load_advisor_frames(
                 else (
                     weekly_df
                     if tf.trend_tf == "1W"
-                    else (
-                        monthly_df
-                        if tf.trend_tf == "1M"
-                        else read_candles(exchange, segment, tf.trend_tf, symbol)
-                    )
+                    else (monthly_df if tf.trend_tf == "1M" else _read(tf.trend_tf))
                 )
             )
         )
@@ -660,6 +653,7 @@ def evaluate_setup_advisor(
     dirs: tuple[Literal["LONG", "SHORT"], ...] = (
         ("LONG", "SHORT") if direction == "BOTH" else (direction,)
     )
+    precomputed_divs: dict[str, str] = {}
     evaluations: list[dict[str, Any]] = []
     for d in dirs:
         row = evaluate_scanner_strategy(
@@ -676,6 +670,7 @@ def evaluate_setup_advisor(
             daily_df=daily_df,
             sahil_params=cfg,
             nifty_regime_arrays=nifty_regime_arrays,
+            precomputed_divs=precomputed_divs,
         )
         if not bar_close_iso and row.get("bar_close_time_utc"):
             bar_close_iso = str(row["bar_close_time_utc"])

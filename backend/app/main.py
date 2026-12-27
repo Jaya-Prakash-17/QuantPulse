@@ -24,6 +24,7 @@ from backend.app.core.security import (
     LoopbackSecurityMiddleware,
     build_loopback_allowlists,
 )
+from backend.app.core.worker_pool import shutdown_shared_pool
 from backend.app.models.database import ensure_database_schema
 from backend.app.routers import backtest, catalog, paper, risk, screener, system, ws
 from backend.app.services.runtime_state import AppRuntimeState
@@ -68,8 +69,7 @@ def create_app(
                     await task
             if runtime.feed_worker is not None and runtime.feed_worker.is_running:
                 runtime.feed_worker.stop()
-            backtest.shutdown_backtest_pool()
-            screener.shutdown_screener_pool()
+            shutdown_shared_pool()
             if lock is not None:
                 lock.release()
 

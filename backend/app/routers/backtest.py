@@ -13,7 +13,6 @@ import functools
 import gc
 import inspect
 import json
-import os
 import re
 import threading
 import time
@@ -31,6 +30,12 @@ from sqlalchemy import select
 from backend.app.backtest.cost_engine import CostOverrides, IndianCostEngine
 from backend.app.backtest.engine import BacktestEngine, BacktestReport
 from backend.app.backtest.exporter import export_batch_backtest, export_single_backtest
+from backend.app.core.worker_pool import (
+    get_shared_pool,
+    get_shared_pool_max_workers,
+    run_in_shared_pool,
+    shutdown_shared_pool,
+)
 from backend.app.models.database import AsyncSessionLocal, write_session
 from backend.app.models.tables import BacktestRun
 from backend.app.risk.matrix import RiskCapitalMode
@@ -54,35 +59,21 @@ from backend.data.heal_engine import resolve_active_fno_universe
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["backtest"])
 
-# V2.2c: Persistent bounded ProcessPoolExecutor (capped at 3 workers for 8 GB laptops)
-_BATCH_POOL_MAX_WORKERS = min(3, max(1, (os.cpu_count() or 2) - 1))
-_POOL_LOCK = threading.Lock()
-_BACKTEST_POOL: concurrent.futures.ProcessPoolExecutor | None = None
+# V2.5.1: Backtest workers share the single bounded pool in backend.app.core.worker_pool.
 _JOBS_LOCK = threading.Lock()
 _BATCH_JOBS: dict[str, dict[str, Any]] = {}
 _ACTIVE_BATCH_TASKS: set[asyncio.Task[None]] = set()
 _MAX_RETAINED_JOBS = 10
 
 
-def get_backtest_pool() -> concurrent.futures.ProcessPoolExecutor:
-    """Return the persistent bounded ProcessPoolExecutor for backtest workers."""
-    global _BACKTEST_POOL
-    with _POOL_LOCK:
-        if _BACKTEST_POOL is None:
-            _BACKTEST_POOL = concurrent.futures.ProcessPoolExecutor(
-                max_workers=_BATCH_POOL_MAX_WORKERS
-            )
-        return _BACKTEST_POOL
+def get_backtest_pool() -> concurrent.futures.Executor:
+    """Return the shared bounded worker pool (alias kept for backwards compatibility)."""
+    return get_shared_pool()
 
 
 def shutdown_backtest_pool() -> None:
-    """Cleanly terminate the persistent backtest worker pool on shutdown."""
-    global _BACKTEST_POOL
-    with _POOL_LOCK:
-        pool = _BACKTEST_POOL
-        _BACKTEST_POOL = None
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
+    """Shut down the shared worker pool (alias kept for backwards compatibility)."""
+    shutdown_shared_pool()
 
 
 def _prune_old_jobs_locked() -> None:
@@ -469,7 +460,6 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
 
     loop = asyncio.get_running_loop()
     try:
-        pool = get_backtest_pool()
         fn = functools.partial(
             _run_backtest_subprocess,
             symbol=clean_symbol,
@@ -506,7 +496,7 @@ async def run_backtest_endpoint(payload: BacktestRunRequest) -> dict[str, Any]:
             risk_capital_mode=payload.risk_capital_mode,
             nifty_daily_df=nifty_daily_df,
         )
-        report = await loop.run_in_executor(pool, fn)
+        report = await run_in_shared_pool(loop, fn)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -947,35 +937,36 @@ async def _execute_batch_parallel(
         else None
     )
     chunks = _chunk_symbols(targets, chunk_size=8 if len(targets) >= 24 else max(1, len(targets)))
-    pool = get_backtest_pool()
     loop = asyncio.get_running_loop()
     futures: list[asyncio.Future[dict[str, Any]]] = [
-        loop.run_in_executor(
-            pool,
-            functools.partial(
-                _run_batch_chunk_sync,
-                symbols=chunk,
-                exchange=payload.exchange,
-                segment=payload.segment,
-                strategy_key=payload.strategy_key,
-                style=payload.style_profile,
-                initial_capital=payload.initial_capital,
-                start_date=payload.start_date,
-                end_date=payload.end_date,
-                directions=tuple(payload.directions),
-                cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
-                sahil_params=s_params,
-                overrides=overrides,
-                single_lot_exit_mode=payload.single_lot_exit_mode,
-                simulate_circuit_breaker=payload.simulate_circuit_breaker,
-                simulate_fno_rollover=payload.simulate_fno_rollover,
-                rollover_basis_pct=payload.rollover_basis_pct,
-                rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
-                skip_rollover_within_days=payload.skip_rollover_within_days,
-                immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
-                risk_capital_mode=payload.risk_capital_mode,
-                nifty_regime_arrays=nifty_regime_arrays,
-            ),
+        asyncio.create_task(
+            run_in_shared_pool(
+                loop,
+                functools.partial(
+                    _run_batch_chunk_sync,
+                    symbols=chunk,
+                    exchange=payload.exchange,
+                    segment=payload.segment,
+                    strategy_key=payload.strategy_key,
+                    style=payload.style_profile,
+                    initial_capital=payload.initial_capital,
+                    start_date=payload.start_date,
+                    end_date=payload.end_date,
+                    directions=tuple(payload.directions),
+                    cash_fallback_on_oversized=payload.cash_fallback_on_oversized,
+                    sahil_params=s_params,
+                    overrides=overrides,
+                    single_lot_exit_mode=payload.single_lot_exit_mode,
+                    simulate_circuit_breaker=payload.simulate_circuit_breaker,
+                    simulate_fno_rollover=payload.simulate_fno_rollover,
+                    rollover_basis_pct=payload.rollover_basis_pct,
+                    rollover_flat_inr_per_lot=payload.rollover_flat_inr_per_lot,
+                    skip_rollover_within_days=payload.skip_rollover_within_days,
+                    immediate_breakeven_on_lot1=payload.immediate_breakeven_on_lot1,
+                    risk_capital_mode=payload.risk_capital_mode,
+                    nifty_regime_arrays=nifty_regime_arrays,
+                ),
+            )
         )
         for chunk in chunks
     ]
@@ -1105,7 +1096,7 @@ async def start_batch_backtest_job(payload: BatchBacktestRequest) -> dict[str, A
         "job_id": job_id,
         "status": "running",
         "total": len(targets),
-        "workers": _BATCH_POOL_MAX_WORKERS,
+        "workers": get_shared_pool_max_workers(),
     }
 
 

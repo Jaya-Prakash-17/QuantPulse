@@ -380,6 +380,13 @@ export function ScreenerDashboard({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const ticketDrawerRef = useRef<HTMLDivElement | null>(null);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      scanAbortRef.current?.abort();
+    };
+  }, []);
 
   const selectedSourceValue = activeWatchlist || `universe:${universePreset}`;
 
@@ -526,34 +533,39 @@ export function ScreenerDashboard({
     if (!screenerSplitOpen) return;
     const targetSym = selectedRow?.symbol ?? DEFAULT_SCAN_SYMBOLS[segment][0];
     if (!targetSym) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setMiniLoading(true);
     api
-      .fetchChartSeries({
-        exchange,
-        segment: selectedRow?.segment ?? segment,
-        interval: styleMeta.execTf,
-        symbol: targetSym,
-        limit: 120,
-        emaFast: chartFx.emaFastPeriod,
-        emaSlow: chartFx.emaSlowPeriod,
-        smaPeriod: chartFx.smaPeriod,
-        bbPeriod: chartFx.bbPeriod,
-        bbStd: chartFx.bbStd,
-        rsiPeriod: chartFx.rsiPeriod,
-        adxPeriod: chartFx.adxPeriod,
-      })
+      .fetchChartSeries(
+        {
+          exchange,
+          segment: selectedRow?.segment ?? segment,
+          interval: styleMeta.execTf,
+          symbol: targetSym,
+          limit: 120,
+          emaFast: chartFx.emaFastPeriod,
+          emaSlow: chartFx.emaSlowPeriod,
+          smaPeriod: chartFx.smaPeriod,
+          bbPeriod: chartFx.bbPeriod,
+          bbStd: chartFx.bbStd,
+          rsiPeriod: chartFx.rsiPeriod,
+          adxPeriod: chartFx.adxPeriod,
+        },
+        controller.signal,
+      )
       .then((res) => {
-        if (!cancelled) setMiniCandles(res.candles);
+        if (!controller.signal.aborted) setMiniCandles(res.candles);
       })
-      .catch(() => {
-        if (!cancelled) setMiniCandles([]);
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof Error && err.name === "AbortError") return;
+        setMiniCandles([]);
       })
       .finally(() => {
-        if (!cancelled) setMiniLoading(false);
+        if (!controller.signal.aborted) setMiniLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     api,
@@ -582,38 +594,46 @@ export function ScreenerDashboard({
           : DEFAULT_SCAN_SYMBOLS[segment];
     if (scanSymbols.length === 0) return;
 
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setIsScanning(true);
     setScanError(null);
     setSyncMessage(null);
     try {
       const scanSegment: Segment = universePreset === "CASH" && !activeWatchlist ? "CASH" : segment;
-      const result = await api.scanScreener({
-        symbols: scanSymbols,
-        exchange,
-        segment: scanSegment,
-        strategy_key: strategyKey,
-        style_profile: styleProfile,
-        directions: ["LONG", "SHORT"],
-        persist: strategyKey !== "ALL_STRATEGIES",
-        ...(strategyKey === "ALL_STRATEGIES"
-          ? { include_secondary_scanners: includeSecondaryScanners }
-          : {}),
-        ...(strategyKey === "master_mtf_custom"
-          ? {
-              sl_mode: customSlMode,
-              candle_tier_filter: customTierFilter,
-              candle_confirm_mode: customConfirmMode,
-              swing_lookback: customSwingLb,
-              min_sl_pct: customMinSlPct,
-              lot1_rr: customLot1Rr,
-              runner_trail_mode: customRunnerTrailMode,
-              regime_gate_mode: customRegimeGateMode,
-              regime_gate_enabled: customRegimeGateMode !== "off",
-              skip_midday_chop: customSkipMiddayChop,
-              block_opposing_divergence: customBlockOpposingDiv,
-            }
-          : {}),
-      });
+      const result = await api.scanScreener(
+        {
+          symbols: scanSymbols,
+          exchange,
+          segment: scanSegment,
+          strategy_key: strategyKey,
+          style_profile: styleProfile,
+          directions: ["LONG", "SHORT"],
+          persist: strategyKey !== "ALL_STRATEGIES",
+          ...(strategyKey === "ALL_STRATEGIES"
+            ? { include_secondary_scanners: includeSecondaryScanners }
+            : {}),
+          ...(strategyKey === "master_mtf_custom"
+            ? {
+                sl_mode: customSlMode,
+                candle_tier_filter: customTierFilter,
+                candle_confirm_mode: customConfirmMode,
+                swing_lookback: customSwingLb,
+                min_sl_pct: customMinSlPct,
+                lot1_rr: customLot1Rr,
+                runner_trail_mode: customRunnerTrailMode,
+                regime_gate_mode: customRegimeGateMode,
+                regime_gate_enabled: customRegimeGateMode !== "off",
+                skip_midday_chop: customSkipMiddayChop,
+                block_opposing_divergence: customBlockOpposingDiv,
+              }
+            : {}),
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       setScreenerSignals(result.signals, new Date().toISOString());
       if (result.nifty_regime) {
         setNiftyRegime(result.nifty_regime);
@@ -631,9 +651,19 @@ export function ScreenerDashboard({
         onOptionsAlertChange(alertRow?.options_regime_alert ?? null);
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
       setScanError(err instanceof ApiError ? err.detail : "Screener scan failed");
     } finally {
-      setIsScanning(false);
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        setIsScanning(false);
+      }
     }
   }, [
     activeScanSymbols,

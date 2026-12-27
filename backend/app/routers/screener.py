@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import atexit
 import concurrent.futures
 import json
 import logging
-import os
-import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -22,6 +19,12 @@ from sqlalchemy import select
 from backend.app.brokers.nse_bhavcopy_adapter import NSEBhavcopyClient
 from backend.app.core.logging_setup import redact_secrets
 from backend.app.core.time_utils import build_trigger_date_meta
+from backend.app.core.worker_pool import (
+    get_shared_pool,
+    get_shared_pool_max_workers,
+    run_in_shared_pool,
+    shutdown_shared_pool,
+)
 from backend.app.indicators.divergence import detect_rsi_divergences
 from backend.app.indicators.technical import (
     adx_dmi,
@@ -45,7 +48,6 @@ from backend.app.risk.nse_margin import (
 from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
-from backend.app.storage.duckdb_client import shared_live_connection
 from backend.app.storage.parquet_store import (
     SCREENER_TAIL_ROWS,
     parquet_path,
@@ -92,49 +94,17 @@ _IST = ZoneInfo("Asia/Kolkata")
 logger = logging.getLogger(__name__)
 
 
-def _resolve_screener_max_workers() -> int:
-    raw = os.environ.get("QUANTPULSE_SCREENER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(int(raw), 12)
-    return max(1, min((os.cpu_count() or 4) - 1, 6))
-
-
-_SCREENER_MAX_WORKERS = _resolve_screener_max_workers()
-_SCREENER_POOL_LOCK = threading.Lock()
-_SCREENER_POOL: concurrent.futures.Executor | None = None
+_SCREENER_MAX_WORKERS = get_shared_pool_max_workers()
 
 
 def get_screener_pool() -> concurrent.futures.Executor:
-    """Lazy-init bounded multi-core executor for large screener scans."""
-    global _SCREENER_POOL
-    with _SCREENER_POOL_LOCK:
-        if _SCREENER_POOL is None:
-            try:
-                _SCREENER_POOL = concurrent.futures.ProcessPoolExecutor(
-                    max_workers=_SCREENER_MAX_WORKERS
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Screener ProcessPoolExecutor unavailable (%s); using ThreadPoolExecutor",
-                    exc,
-                )
-                _SCREENER_POOL = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=_SCREENER_MAX_WORKERS
-                )
-        return _SCREENER_POOL
+    """Return the shared bounded worker pool (alias kept for backwards compatibility)."""
+    return get_shared_pool()
 
 
 def shutdown_screener_pool() -> None:
-    """Cleanly shut down the screener worker pool on exit / app shutdown."""
-    global _SCREENER_POOL
-    with _SCREENER_POOL_LOCK:
-        pool = _SCREENER_POOL
-        _SCREENER_POOL = None
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
-
-
-atexit.register(shutdown_screener_pool)
+    """Shut down the shared worker pool (alias kept for backwards compatibility)."""
+    shutdown_shared_pool()
 
 _SAFE_SYMBOL_RE = r"^[A-Za-z0-9._&-]{1,64}$"
 _MAX_INTRADAY_LOOKBACK_DAYS: dict[str, int] = {
@@ -585,6 +555,8 @@ def _scan_symbol_all_strategies_sync(
             trend_src = mom_src
 
         for direction in directions:
+            if strat_key in GFS_STRATEGY_KEYS and direction == "SHORT":
+                continue
             row = evaluate_scanner_strategy(
                 strategy_key=strat_key,
                 symbol=symbol,
@@ -938,7 +910,8 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             else ALL_STRATEGIES_PRIMARY_KEYS
         )
         directions_list: list[str] = list(payload.directions)
-        if len(clean_syms) <= 12 or _SCREENER_MAX_WORKERS <= 1:
+        max_workers = get_shared_pool_max_workers()
+        if len(clean_syms) <= 12 or max_workers <= 1:
             workers_used = 1
             all_rows_multi = await asyncio.to_thread(
                 _scan_chunk_all_strategies_worker,
@@ -951,15 +924,14 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
                 nifty_regime_arrays,
             )
         else:
-            workers_used = _SCREENER_MAX_WORKERS
+            workers_used = max_workers
             chunks = [clean_syms[i::workers_used] for i in range(workers_used)]
             chunks = [c for c in chunks if c]
-            pool = get_screener_pool()
             loop = asyncio.get_running_loop()
             chunk_results = await asyncio.gather(
                 *[
-                    loop.run_in_executor(
-                        pool,
+                    run_in_shared_pool(
+                        loop,
                         _scan_chunk_all_strategies_worker,
                         payload.exchange,
                         payload.segment,
@@ -1118,7 +1090,8 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
     nifty_regime_arrays = precompute_regime_arrays(nifty_daily_df)
     nifty_regime_status = get_latest_nifty_regime_status(nifty_daily_df)
     single_dirs: list[str] = list(payload.directions)
-    if len(clean_syms) <= 12 or _SCREENER_MAX_WORKERS <= 1:
+    max_workers = get_shared_pool_max_workers()
+    if len(clean_syms) <= 12 or max_workers <= 1:
         workers_used = 1
         all_rows = await asyncio.to_thread(
             _scan_chunk_single_strategy_worker,
@@ -1133,15 +1106,14 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             nifty_regime_arrays,
         )
     else:
-        workers_used = _SCREENER_MAX_WORKERS
+        workers_used = max_workers
         chunks = [clean_syms[i::workers_used] for i in range(workers_used)]
         chunks = [c for c in chunks if c]
-        pool = get_screener_pool()
         loop = asyncio.get_running_loop()
         chunk_results = await asyncio.gather(
             *[
-                loop.run_in_executor(
-                    pool,
+                run_in_shared_pool(
+                    loop,
                     _scan_chunk_single_strategy_worker,
                     payload.exchange,
                     payload.segment,
@@ -1359,16 +1331,10 @@ def _load_chart_payload_sync(
     adx_period: int = 14,
     atr_period: int = 5,
 ) -> dict[str, Any]:
-    path = parquet_path(exchange, segment, interval, symbol)
-    if not path.is_file():
+    tail_n = None if interval == "1M" else max(int(limit) + 260, 520)
+    df = read_candles(exchange, segment, interval, symbol, tail_rows=tail_n)
+    if df.empty:
         return {"symbol": symbol, "interval": interval, "candles": [], "obv_state": "EMPTY"}
-
-    fetch_limit = int(limit) + 250
-    with shared_live_connection() as conn:
-        df = conn.execute(
-            "SELECT * FROM read_parquet(?) ORDER BY bar_open_time DESC LIMIT ?",
-            [str(path.resolve()), fetch_limit],
-        ).fetchdf()
 
     df = df.sort_values("bar_open_time").reset_index(drop=True)
 

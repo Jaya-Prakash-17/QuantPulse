@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -49,10 +51,32 @@ logger = logging.getLogger(__name__)
 
 _IST = ZoneInfo("Asia/Kolkata")
 _INTRADAY_STYLES = frozenset({"day_trading", "scalping"})
+_SIMULATOR_CACHE_MAX_SIZE = 512
+_SIMULATOR_CACHE_LOCK = threading.Lock()
 # Keyed by (data_dir, exchange, segment, symbol) -> (as_of_date_utc_iso, daily_atr5_floor)
-_DAILY_ATR5_CACHE: dict[tuple[str, str, str, str], tuple[str, float | None]] = {}
+_DAILY_ATR5_CACHE: OrderedDict[tuple[str, str, str, str], tuple[str, float | None]] = (
+    OrderedDict()
+)
 # Keyed by (data_dir, trade_id, exchange, segment, exec_tf, symbol) -> (st_mtime_ns, st_size)
-_EXEC_PARQUET_SIG_CACHE: dict[tuple[str, int | None, str, str, str, str], tuple[int, int]] = {}
+_EXEC_PARQUET_SIG_CACHE: OrderedDict[
+    tuple[str, int | None, str, str, str, str], tuple[int, int]
+] = OrderedDict()
+
+
+def _lru_cache_get(cache: OrderedDict[Any, Any], key: Any) -> Any:
+    with _SIMULATOR_CACHE_LOCK:
+        val = cache.get(key)
+        if val is not None:
+            cache.move_to_end(key)
+        return val
+
+
+def _lru_cache_set(cache: OrderedDict[Any, Any], key: Any, value: Any) -> None:
+    with _SIMULATOR_CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _SIMULATOR_CACHE_MAX_SIZE:
+            cache.popitem(last=False)
 
 SIMULATED_FILLS_BADGE = "PAPER TRADING — SIMULATED FILLS"
 
@@ -1276,7 +1300,7 @@ class PaperTradingSimulator:
                 prev_sig = (
                     exec_sig_cache.get(exec_sig_key_inst)
                     if exec_sig_cache is not None
-                    else _EXEC_PARQUET_SIG_CACHE.get(exec_sig_key_glob)
+                    else _lru_cache_get(_EXEC_PARQUET_SIG_CACHE, exec_sig_key_glob)
                 )
                 if prev_sig is not None and prev_sig == file_sig:
                     return False
@@ -1286,7 +1310,7 @@ class PaperTradingSimulator:
                 if exec_sig_cache is not None:
                     exec_sig_cache[exec_sig_key_inst] = file_sig
                 else:
-                    _EXEC_PARQUET_SIG_CACHE[exec_sig_key_glob] = file_sig
+                    _lru_cache_set(_EXEC_PARQUET_SIG_CACHE, exec_sig_key_glob, file_sig)
         if df.empty:
             return False
         closed = (
@@ -1339,7 +1363,7 @@ class PaperTradingSimulator:
             if daily_atr_cache is not None:
                 cached = daily_atr_cache.get(inst_key)
             elif as_of_utc is None:
-                cached = _DAILY_ATR5_CACHE.get(glob_key)
+                cached = _lru_cache_get(_DAILY_ATR5_CACHE, glob_key)
             else:
                 cached = None
             need_daily_df = runner_mode == "daily_swing_low"
@@ -1376,7 +1400,7 @@ class PaperTradingSimulator:
                 if daily_atr_cache is not None:
                     daily_atr_cache[inst_key] = (as_of_day, daily_atr5_floor)
                 elif as_of_utc is None:
-                    _DAILY_ATR5_CACHE[glob_key] = (as_of_day, daily_atr5_floor)
+                    _lru_cache_set(_DAILY_ATR5_CACHE, glob_key, (as_of_day, daily_atr5_floor))
 
         if trade.lot1_exit_time_utc is not None and "bar_close_time" in closed.columns:
             lot1_ts = pd.Timestamp(trade.lot1_exit_time_utc)

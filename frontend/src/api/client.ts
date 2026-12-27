@@ -169,31 +169,40 @@ export class QuantPulseApiClient {
     return this.requestJson<CatalogIndicatorsResponse>("GET", "/api/catalog/indicators");
   }
 
-  async scanScreener(payload: {
-    symbols: string[];
-    exchange?: Exchange;
-    segment?: Segment;
-    strategy_key?: string;
-    style_profile: StyleProfile;
-    directions?: Direction[];
-    persist?: boolean;
-    include_secondary_scanners?: boolean;
-    sl_mode?: "atr" | "swing_low" | "daily_swing_low";
-    candle_tier_filter?: "OFF" | "TIER_1" | "TIER_1_2" | "ALL";
-    candle_confirm_mode?: "high_break_stop" | "close_above_high";
-    swing_lookback?: number;
-    sl_buffer_atr?: number;
-    min_sl_pct?: number;
-    max_sl_pct?: number;
-    lot1_rr?: number;
-    runner_trail_mode?: "atr_pivot" | "daily_swing_low";
-    skip_last_15m_entries?: boolean;
-    skip_midday_chop?: boolean;
-    regime_gate_enabled?: boolean;
-    regime_gate_mode?: "off" | "ema_50_200" | "ema_20_50_200";
-    block_opposing_divergence?: boolean;
-  }): Promise<ScreenerScanResponse> {
-    return this.requestJson<ScreenerScanResponse>("POST", "/api/v1/screener/scan", payload);
+  async scanScreener(
+    payload: {
+      symbols: string[];
+      exchange?: Exchange;
+      segment?: Segment;
+      strategy_key?: string;
+      style_profile: StyleProfile;
+      directions?: Direction[];
+      persist?: boolean;
+      include_secondary_scanners?: boolean;
+      sl_mode?: "atr" | "swing_low" | "daily_swing_low";
+      candle_tier_filter?: "OFF" | "TIER_1" | "TIER_1_2" | "ALL";
+      candle_confirm_mode?: "high_break_stop" | "close_above_high";
+      swing_lookback?: number;
+      sl_buffer_atr?: number;
+      min_sl_pct?: number;
+      max_sl_pct?: number;
+      lot1_rr?: number;
+      runner_trail_mode?: "atr_pivot" | "daily_swing_low";
+      skip_last_15m_entries?: boolean;
+      skip_midday_chop?: boolean;
+      regime_gate_enabled?: boolean;
+      regime_gate_mode?: "off" | "ema_50_200" | "ema_20_50_200";
+      block_opposing_divergence?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ScreenerScanResponse> {
+    return this.requestJson<ScreenerScanResponse>(
+      "POST",
+      "/api/v1/screener/scan",
+      payload,
+      false,
+      signal,
+    );
   }
 
   async evaluateSetup(
@@ -247,21 +256,24 @@ export class QuantPulseApiClient {
     );
   }
 
-  async fetchChartSeries(params: {
-    exchange: Exchange;
-    segment: Segment;
-    interval: ChartInterval;
-    symbol: string;
-    limit?: number;
-    emaFast?: number;
-    emaSlow?: number;
-    smaPeriod?: number;
-    bbPeriod?: number;
-    bbStd?: number;
-    rsiPeriod?: number;
-    adxPeriod?: number;
-    atrPeriod?: number;
-  }): Promise<ChartSeriesResponse> {
+  async fetchChartSeries(
+    params: {
+      exchange: Exchange;
+      segment: Segment;
+      interval: ChartInterval;
+      symbol: string;
+      limit?: number;
+      emaFast?: number;
+      emaSlow?: number;
+      smaPeriod?: number;
+      bbPeriod?: number;
+      bbStd?: number;
+      rsiPeriod?: number;
+      adxPeriod?: number;
+      atrPeriod?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ChartSeriesResponse> {
     const {
       exchange,
       segment,
@@ -291,7 +303,7 @@ export class QuantPulseApiClient {
       `${encodeURIComponent(segment)}/` +
       `${encodeURIComponent(interval)}/` +
       `${encodeURIComponent(symbol)}?${query.toString()}`;
-    return this.requestJson<ChartSeriesResponse>("GET", path);
+    return this.requestJson<ChartSeriesResponse>("GET", path, undefined, false, signal);
   }
 
   async runBacktest(payload: BacktestRunPayload): Promise<BacktestReportResponse> {
@@ -510,6 +522,7 @@ export class QuantPulseApiClient {
     path: string,
     body?: unknown,
     retriedAuth = false,
+    signal?: AbortSignal,
   ): Promise<T> {
     const isMutation = method !== "GET";
     if (isMutation && !this.csrfToken) {
@@ -530,6 +543,7 @@ export class QuantPulseApiClient {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
 
     if (!response.ok) {
@@ -559,7 +573,7 @@ export class QuantPulseApiClient {
         detail.toLowerCase().includes("csrf")
       ) {
         await this.ensureSession();
-        return this.requestJson<T>(method, path, body, true);
+        return this.requestJson<T>(method, path, body, true, signal);
       }
 
       throw new ApiError(response.status, detail);

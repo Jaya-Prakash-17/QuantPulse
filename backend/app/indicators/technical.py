@@ -49,13 +49,24 @@ def ema(series: pd.Series, period: int) -> pd.Series:
     seed = float(np.mean(vals[first_valid:seed_end]))
     out[seed_end - 1] = seed
     alpha = 2.0 / (period + 1.0)
-    prev = seed
-    for i in range(seed_end, n):
-        if np.isnan(vals[i]):
-            out[i] = np.nan
-        else:
-            prev = alpha * vals[i] + (1.0 - alpha) * prev
-            out[i] = prev
+    if seed_end < n and not np.isnan(vals[seed_end:]).any():
+        work = np.empty(n - seed_end + 1, dtype=np.float64)
+        work[0] = seed
+        work[1:] = vals[seed_end:]
+        out[seed_end - 1 :] = (
+            pd.Series(work)
+            .ewm(alpha=alpha, adjust=False)
+            .mean()
+            .to_numpy(dtype=np.float64, copy=False)
+        )
+    elif seed_end < n:
+        prev = seed
+        for i in range(seed_end, n):
+            if np.isnan(vals[i]):
+                out[i] = np.nan
+            else:
+                prev = alpha * vals[i] + (1.0 - alpha) * prev
+                out[i] = prev
     return pd.Series(out, index=series.index, dtype=float)
 
 
@@ -72,14 +83,26 @@ def wilder_rma(series: pd.Series, period: int) -> pd.Series:
         return pd.Series(out, index=series.index, dtype=float)
 
     seed_end = first_valid + period
-    prev = float(np.mean(vals[first_valid:seed_end]))
-    out[seed_end - 1] = prev
-    for i in range(seed_end, n):
-        if np.isnan(vals[i]):
-            out[i] = np.nan
-        else:
-            prev = (prev * (period - 1) + vals[i]) / period
-            out[i] = prev
+    seed = float(np.mean(vals[first_valid:seed_end]))
+    out[seed_end - 1] = seed
+    if seed_end < n and not np.isnan(vals[seed_end:]).any():
+        work = np.empty(n - seed_end + 1, dtype=np.float64)
+        work[0] = seed
+        work[1:] = vals[seed_end:]
+        out[seed_end - 1 :] = (
+            pd.Series(work)
+            .ewm(alpha=1.0 / period, adjust=False)
+            .mean()
+            .to_numpy(dtype=np.float64, copy=False)
+        )
+    elif seed_end < n:
+        prev = seed
+        for i in range(seed_end, n):
+            if np.isnan(vals[i]):
+                out[i] = np.nan
+            else:
+                prev = (prev * (period - 1) + vals[i]) / period
+                out[i] = prev
     return pd.Series(out, index=series.index, dtype=float)
 
 
@@ -124,16 +147,15 @@ def adx_dmi(df: pd.DataFrame, period: int = 14) -> pd.DataFrame:
     minus_dm = np.full(n, np.nan, dtype=np.float64)
     tr_arr = np.full(n, np.nan, dtype=np.float64)
 
-    for i in range(1, n):
-        up_move = high[i] - high[i - 1]
-        down_move = low[i - 1] - low[i]
-        plus_dm[i] = up_move if (up_move > down_move and up_move > 0.0) else 0.0
-        minus_dm[i] = down_move if (down_move > up_move and down_move > 0.0) else 0.0
-        tr_arr[i] = max(
-            high[i] - low[i],
-            abs(high[i] - close[i - 1]),
-            abs(low[i] - close[i - 1]),
-        )
+    if n > 1:
+        up_move = high[1:] - high[:-1]
+        down_move = low[:-1] - low[1:]
+        plus_dm[1:] = np.where((up_move > down_move) & (up_move > 0.0), up_move, 0.0)
+        minus_dm[1:] = np.where((down_move > up_move) & (down_move > 0.0), down_move, 0.0)
+        hl = high[1:] - low[1:]
+        hc = np.abs(high[1:] - close[:-1])
+        lc = np.abs(low[1:] - close[:-1])
+        tr_arr[1:] = np.maximum(np.maximum(hl, hc), lc)
 
     smooth_tr = wilder_rma(pd.Series(tr_arr, index=df.index), period).to_numpy(dtype=np.float64)
     smooth_plus = wilder_rma(pd.Series(plus_dm, index=df.index), period).to_numpy(
@@ -147,19 +169,19 @@ def adx_dmi(df: pd.DataFrame, period: int = 14) -> pd.DataFrame:
     minus_di = np.full(n, np.nan, dtype=np.float64)
     dx = np.full(n, np.nan, dtype=np.float64)
 
-    for i in range(n):
-        if np.isnan(smooth_tr[i]) or smooth_tr[i] == 0.0:
-            # STRAT-001: Zero TR denominator -> NaN (never divide by zero)
-            continue
-        pdi = 100.0 * smooth_plus[i] / smooth_tr[i]
-        mdi = 100.0 * smooth_minus[i] / smooth_tr[i]
-        plus_di[i] = pdi
-        minus_di[i] = mdi
-        denom = pdi + mdi
-        if denom == 0.0:
-            # STRAT-001: Zero (+DI + -DI) -> NaN
-            continue
-        dx[i] = 100.0 * abs(pdi - mdi) / denom
+    with np.errstate(divide="ignore", invalid="ignore"):
+        # STRAT-001: Zero TR denominator -> NaN (never divide by zero)
+        valid_tr = (~np.isnan(smooth_tr)) & (smooth_tr != 0.0)
+        plus_di[valid_tr] = 100.0 * smooth_plus[valid_tr] / smooth_tr[valid_tr]
+        minus_di[valid_tr] = 100.0 * smooth_minus[valid_tr] / smooth_tr[valid_tr]
+        denom = plus_di + minus_di
+        # STRAT-001: Zero (+DI + -DI) -> NaN
+        valid_denom = valid_tr & (~np.isnan(denom)) & (denom != 0.0)
+        dx[valid_denom] = (
+            100.0
+            * np.abs(plus_di[valid_denom] - minus_di[valid_denom])
+            / denom[valid_denom]
+        )
 
     adx_series = wilder_rma(pd.Series(dx, index=df.index), period)
     # Enforce explicit >= 2*period (28) warm-up bars for ADX(14)
