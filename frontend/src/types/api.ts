@@ -1173,6 +1173,16 @@ export interface OptionCandidateCard {
   sl_trigger_note: string;
 }
 
+export interface HistoricalIvContext {
+  iv_percentile: number;
+  iv_rank: number;
+  iv_regime: "CHEAP" | "FAIR" | "EXPENSIVE";
+  sample_days: number;
+  iv_min_pct: number;
+  iv_max_pct: number;
+  iv_median_pct: number;
+}
+
 export interface TradeSuggesterPayload {
   symbol: string;
   direction: Direction | string;
@@ -1189,6 +1199,7 @@ export interface TradeSuggesterPayload {
   cash: CashComparisonCard | null;
   atm_option: OptionCandidateCard | null;
   otm_option: OptionCandidateCard | null;
+  historical_iv_context?: HistoricalIvContext | null;
   stt_sell_pct_used?: number;
 }
 
@@ -1200,6 +1211,33 @@ export interface OptionsSnapshotSyncResponse {
   row_count: number;
   symbols_count: number;
   file_size_kb: number;
+}
+
+export interface OptionsHistoryCoverageResponse {
+  symbols_count: number;
+  total_rows: number;
+  total_size_mb: number;
+  min_date: string | null;
+  max_date: string | null;
+  latest_snapshot: {
+    exists: boolean;
+    snapshot_date: string | null;
+    row_count: number;
+    symbols_count: number;
+    file_size_kb: number;
+  };
+}
+
+export interface OptionsHistorySyncResponse {
+  status: string;
+  start_date: string;
+  end_date: string;
+  dates_attempted: number;
+  dates_skipped_checkpoint: number;
+  dates_holiday_or_404: number;
+  dates_failed: number;
+  rows_appended: number;
+  coverage: OptionsHistoryCoverageResponse;
 }
 
 export interface SetupEvaluatePayload {

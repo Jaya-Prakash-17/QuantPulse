@@ -16,7 +16,9 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 from calendar import monthrange
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
@@ -26,7 +28,11 @@ import pandas as pd
 import yaml
 
 from backend.app.core.config import REPO_ROOT
-from backend.app.storage.options_store import read_latest_options_snapshot
+from backend.app.storage.options_store import (
+    options_history_path,
+    read_latest_options_snapshot,
+    read_options_history,
+)
 from backend.app.storage.parquet_store import read_candles
 
 logger = logging.getLogger(__name__)
@@ -42,6 +48,8 @@ _CONTRACT_STRIKE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(CE|PE)$", re.IGNORECASE)
 _SQRT_2 = math.sqrt(2.0)
 _SQRT_2PI = math.sqrt(2.0 * math.pi)
 _COST_CACHE: dict[str, dict[str, Any]] | None = None
+_IVP_CACHE_LOCK = threading.Lock()
+_IVP_CACHE: OrderedDict[tuple[str, int, int, int], list[float]] = OrderedDict()
 
 
 def _norm_cdf(x: float) -> float:
@@ -369,6 +377,7 @@ def _build_option_card(
     spot_tp1: float,
     oi_raw: int | None,
     vol_raw: int | None,
+    vol_contracts_raw: int | None = None,
     bid_ask_spread_pct: float | None,
     price_source: PriceSource,
     forced_iv: float | None = None,
@@ -396,17 +405,21 @@ def _build_option_card(
     proj_sl_loss = round(max(0.0, entry_premium - proj_sl_prem) * total_qty, 2)
     est_charges = compute_option_roundtrip_charges(entry_premium, tp1_spot_mapped, total_qty)
 
-    # Bhavcopy/Groww OI & Volume are reported in shares when >= lot_size; normalize to lots.
+    # OI is reported in shares (normalize when >= lot_size). Volume uses explicit
+    # volume_contracts (UDiFF shares // lot_size vs Legacy CONTRACTS) when present (V2.8).
     oi_lots = (
         round(oi_raw / lot_size, 1)
         if (oi_raw is not None and lot_size > 1 and oi_raw >= lot_size)
         else (float(oi_raw) if oi_raw is not None else None)
     )
-    vol_lots = (
-        round(vol_raw / lot_size, 1)
-        if (vol_raw is not None and lot_size > 1 and vol_raw >= lot_size)
-        else (float(vol_raw) if vol_raw is not None else None)
-    )
+    if vol_contracts_raw is not None:
+        vol_lots: float | None = float(vol_contracts_raw)
+    else:
+        vol_lots = (
+            round(vol_raw / lot_size, 1)
+            if (vol_raw is not None and lot_size > 1 and vol_raw >= lot_size)
+            else (float(vol_raw) if vol_raw is not None else None)
+        )
     liq_grade, liq_warn = classify_liquidity(
         oi_lots,
         vol_lots,
@@ -540,6 +553,7 @@ async def _try_tier1_groww_live(
                     "entry_premium": ltp,
                     "oi": getattr(q, "oi", None),
                     "volume": getattr(q, "volume", None),
+                    "volume_contracts": None,
                     "bid_ask_spread_pct": None,
                 }
             )
@@ -559,14 +573,29 @@ def _try_tier2_eod_bhavcopy(
     lot_size: int,
     expiry_preference: ExpiryPreference,
     rollover_dte_days: int,
+    exchange: str = "NSE",
+    segment: str = "FNO",
 ) -> tuple[date, str, int, list[dict[str, Any]]] | None:
     df = read_latest_options_snapshot()
-    if df.empty:
-        return None
-    sub = df[(df["symbol"] == symbol.upper()) & (df["option_type"] == option_type)]
+    sub = (
+        df[(df["symbol"] == symbol.upper()) & (df["option_type"] == option_type)]
+        if not df.empty
+        else pd.DataFrame()
+    )
+    # V2.8: Fall back to latest date in per-symbol historical options lake before Tier 3
+    if sub.empty:
+        hist_tail = read_options_history(
+            symbol, tail_days=5, exchange=exchange, segment=segment
+        )
+        if not hist_tail.empty:
+            latest_dt = str(hist_tail["snapshot_date"].max())
+            sub = hist_tail[
+                (hist_tail["snapshot_date"] == latest_dt)
+                & (hist_tail["option_type"] == option_type)
+            ]
     if sub.empty:
         return None
-    snap_str = str(sub["snapshot_date"].iloc[0])
+    snap_str = str(sub["snapshot_date"].max())
     try:
         snap_dt = date.fromisoformat(snap_str[:10])
     except ValueError:
@@ -602,6 +631,7 @@ def _try_tier2_eod_bhavcopy(
         raw_lot = hit.get("lot_size")
         if pd.notna(raw_lot) and int(raw_lot) > 1:
             eff_lot = int(raw_lot)
+        raw_vc = hit.get("volume_contracts")
         picked.append(
             {
                 "role": role,
@@ -609,12 +639,155 @@ def _try_tier2_eod_bhavcopy(
                 "entry_premium": float(hit["close"]),
                 "oi": None if pd.isna(hit["oi"]) else int(hit["oi"]),
                 "volume": None if pd.isna(hit["volume"]) else int(hit["volume"]),
+                "volume_contracts": (
+                    int(raw_vc) if (raw_vc is not None and pd.notna(raw_vc)) else None
+                ),
                 "bid_ask_spread_pct": None,
             }
         )
     if not picked:
         return None
     return target_exp, snap_dt.isoformat(), eff_lot, picked
+
+
+def _load_historical_atm_ivs(
+    symbol: str,
+    *,
+    lookback_days: int = 252,
+    exchange: str = "NSE",
+    segment: str = "FNO",
+    daily_df: pd.DataFrame | None = None,
+) -> list[float]:
+    """Compute/cache historical nearest-expiry (>5 DTE) ATM CE implied vols."""
+    try:
+        h_path = options_history_path(symbol, exchange=exchange, segment=segment)
+    except ValueError:
+        return []
+    if not h_path.is_file():
+        return []
+    try:
+        st = h_path.stat()
+        cache_key = (
+            str(h_path.resolve()),
+            int(st.st_mtime_ns),
+            int(st.st_size),
+            int(lookback_days),
+        )
+    except OSError:
+        return []
+
+    with _IVP_CACHE_LOCK:
+        cached = _IVP_CACHE.get(cache_key)
+        if cached is not None:
+            _IVP_CACHE.move_to_end(cache_key)
+            return list(cached)
+
+    hist_df = read_options_history(
+        symbol, tail_days=lookback_days, exchange=exchange, segment=segment
+    )
+    if hist_df.empty:
+        return []
+    ce_df = hist_df[hist_df["option_type"] == "CE"]
+    if ce_df.empty:
+        return []
+
+    spot_df = daily_df if daily_df is not None else read_candles(exchange, segment, "1D", symbol)
+    spot_by_day: dict[str, float] = {}
+    if spot_df is not None and not spot_df.empty and "bar_open_time" in spot_df.columns:
+        closed_s = (
+            spot_df[spot_df["is_closed"].astype(bool)]
+            if "is_closed" in spot_df.columns
+            else spot_df
+        )
+        dates_s = pd.to_datetime(closed_s["bar_open_time"], utc=True).dt.strftime("%Y-%m-%d")
+        for d_iso, cl_v in zip(dates_s.tolist(), closed_s["close"].tolist(), strict=True):
+            if cl_v is not None and math.isfinite(float(cl_v)) and float(cl_v) > 0:
+                spot_by_day[str(d_iso)] = float(cl_v)
+
+    ivs: list[float] = []
+    for snap_str, day_grp in ce_df.groupby("snapshot_date", sort=True):
+        try:
+            snap_dt = date.fromisoformat(str(snap_str)[:10])
+        except ValueError:
+            continue
+        spot = spot_by_day.get(snap_dt.isoformat())
+        if spot is None or spot <= 0:
+            continue
+        exps: list[date] = []
+        for e_s in day_grp["expiry_date"].unique().tolist():
+            try:
+                e_dt = date.fromisoformat(str(e_s)[:10])
+                if (e_dt - snap_dt).days > 5:
+                    exps.append(e_dt)
+            except ValueError:
+                continue
+        if not exps:
+            continue
+        target_exp = min(exps)
+        dte = (target_exp - snap_dt).days
+        chain = day_grp[day_grp["expiry_date"] == target_exp.isoformat()]
+        if chain.empty:
+            continue
+        strikes = chain["strike_price"].astype(float).tolist()
+        atm_k = min(strikes, key=lambda k: abs(k - spot))
+        hit = chain[chain["strike_price"].astype(float) == atm_k].iloc[0]
+        prem = float(hit["close"])
+        if prem <= 0:
+            continue
+        iv = solve_implied_volatility(prem, spot, atm_k, dte / 365.0, "CE")
+        if math.isfinite(iv):
+            ivs.append(iv * 100.0)
+
+    with _IVP_CACHE_LOCK:
+        _IVP_CACHE[cache_key] = list(ivs)
+        _IVP_CACHE.move_to_end(cache_key)
+        while len(_IVP_CACHE) > 64:
+            _IVP_CACHE.popitem(last=False)
+    return ivs
+
+
+def compute_historical_iv_context(
+    symbol: str,
+    current_iv_pct: float,
+    *,
+    lookback_days: int = 252,
+    exchange: str = "NSE",
+    segment: str = "FNO",
+    daily_df: pd.DataFrame | None = None,
+) -> dict[str, Any] | None:
+    """Compute real Historical IV Percentile, IV Rank & regime (>= 15 days required)."""
+    hist_ivs = _load_historical_atm_ivs(
+        symbol,
+        lookback_days=lookback_days,
+        exchange=exchange,
+        segment=segment,
+        daily_df=daily_df,
+    )
+    if len(hist_ivs) < 15:
+        return None
+    arr = np.asarray(hist_ivs, dtype=np.float64)
+    iv_min = float(np.min(arr))
+    iv_max = float(np.max(arr))
+    iv_med = float(np.median(arr))
+    ivp = float(np.sum(arr < float(current_iv_pct)) / len(arr) * 100.0)
+    span = iv_max - iv_min
+    ivr = float(((float(current_iv_pct) - iv_min) / span) * 100.0) if span > 1e-6 else 50.0
+    ivr = max(0.0, min(100.0, ivr))
+    if ivp <= 30.0:
+        regime: Literal["CHEAP", "FAIR", "EXPENSIVE"] = "CHEAP"
+    elif ivp >= 70.0:
+        regime = "EXPENSIVE"
+    else:
+        regime = "FAIR"
+    return {
+        "iv_percentile": round(ivp, 1),
+        "iv_rank": round(ivr, 1),
+        "iv_regime": regime,
+        "sample_days": int(len(arr)),
+        "iv_min_pct": round(iv_min, 2),
+        "iv_max_pct": round(iv_max, 2),
+        "iv_median_pct": round(iv_med, 2),
+    }
 
 
 def _build_tier3_hv_bs(
@@ -649,6 +822,7 @@ def _build_tier3_hv_bs(
                 "entry_premium": round(max(0.05, bs.price), 2),
                 "oi": None,
                 "volume": None,
+                "volume_contracts": None,
                 "bid_ask_spread_pct": None,
             }
         )
@@ -826,7 +1000,7 @@ async def build_trade_suggester(
             snapshot_date = as_of.isoformat()
             dte_days = max((target_exp - as_of).days, 1)
         else:
-            # Tier 2: EOD_BHAVCOPY
+            # Tier 2: EOD_BHAVCOPY (latest snapshot, else latest date in options history)
             t2 = _try_tier2_eod_bhavcopy(
                 symbol=clean_sym,
                 option_type=opt_type,
@@ -834,6 +1008,7 @@ async def build_trade_suggester(
                 lot_size=lot_size,
                 expiry_preference=expiry_preference,
                 rollover_dte_days=rollover_dte_days,
+                exchange=exchange,
             )
             if t2 is not None:
                 target_exp, snapshot_date, eff_lot, raw_picked = t2
@@ -873,6 +1048,7 @@ async def build_trade_suggester(
                     spot_tp1=eff_tp1,
                     oi_raw=item["oi"],
                     vol_raw=item["volume"],
+                    vol_contracts_raw=item.get("volume_contracts"),
                     bid_ask_spread_pct=item["bid_ask_spread_pct"],
                     price_source=price_source,
                     forced_iv=forced_iv,
@@ -892,6 +1068,15 @@ async def build_trade_suggester(
         option_type=opt_type,
         option_lots=option_lots,
     )
+    hist_iv_ctx: dict[str, Any] | None = None
+    if atm_card is not None:
+        hist_iv_ctx = compute_historical_iv_context(
+            clean_sym,
+            float(atm_card["iv_pct"]),
+            lookback_days=252,
+            exchange=exchange,
+            daily_df=daily_df,
+        )
     stt_rate = float(
         _load_cost_segments().get("equity_options", {}).get("stt", {}).get("sell_pct", 0.0015)
     )
@@ -911,5 +1096,6 @@ async def build_trade_suggester(
         "cash": cash_card,
         "atm_option": atm_card,
         "otm_option": otm_card,
+        "historical_iv_context": hist_iv_ctx,
         "stt_sell_pct_used": stt_rate,
     }

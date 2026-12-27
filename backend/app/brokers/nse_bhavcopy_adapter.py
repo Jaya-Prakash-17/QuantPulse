@@ -29,7 +29,10 @@ from backend.app.core.config import REPO_ROOT, settings
 from backend.app.storage.csv_importer import resample_1d_to_htf
 from backend.app.storage.options_store import (
     OPTIONS_SCHEMA,
+    append_options_history,
+    filter_near_atm_options,
     get_latest_options_snapshot_meta,
+    get_options_history_coverage,
     write_latest_options_snapshot,
 )
 from backend.app.storage.parquet_store import (
@@ -311,6 +314,12 @@ def parse_fo_options_bhavcopy_zip(
             oi = _parse_int(row.get("OpnIntrst"))
             vol = _parse_int(row.get("TtlTradgVol"))
             lot_sz = _parse_int(row.get("NewBrdLotQty"))
+            # UDiFF TtlTradgVol is in shares; normalize explicitly to contract lots
+            vol_contracts = (
+                int(vol // lot_sz)
+                if (vol is not None and lot_sz is not None and lot_sz > 1)
+                else vol
+            )
         else:
             inst_type = row.get("INSTRUMENT", "").upper()
             if inst_type not in _FO_OPT_TYPES_LEGACY:
@@ -327,6 +336,8 @@ def parse_fo_options_bhavcopy_zip(
             oi = _parse_int(row.get("OPEN_INT"))
             vol = _parse_int(row.get("CONTRACTS"))
             lot_sz = None
+            # Legacy CONTRACTS is already reported in lots
+            vol_contracts = vol
 
         if not sym or exp_dt is None or exp_dt < trade_date:
             continue
@@ -354,6 +365,7 @@ def parse_fo_options_bhavcopy_zip(
                 "settle_price": settle,
                 "oi": oi,
                 "volume": vol,
+                "volume_contracts": vol_contracts,
                 "lot_size": lot_sz,
             }
         )
@@ -380,15 +392,20 @@ class BhavcopyCheckpointStore:
 
     def load(self) -> dict[str, set[str]]:
         if not self._path.is_file():
-            return {"CM": set(), "FO": set()}
+            return {"CM": set(), "FO": set(), "FO_OPTIONS": set()}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            return {
+            out: dict[str, set[str]] = {
                 "CM": set(raw.get("CM", [])),
                 "FO": set(raw.get("FO", [])),
+                "FO_OPTIONS": set(raw.get("FO_OPTIONS", [])),
             }
+            for k, v in raw.items():
+                if k not in out and isinstance(v, list):
+                    out[k] = set(v)
+            return out
         except (OSError, json.JSONDecodeError):
-            return {"CM": set(), "FO": set()}
+            return {"CM": set(), "FO": set(), "FO_OPTIONS": set()}
 
     def save(self, state: dict[str, set[str]]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -477,6 +494,22 @@ class NSEBhavcopyClient:
                 if not df_htf.empty:
                     write_candles(df_htf, "NSE", segment, target_iv, sym)
 
+    @staticmethod
+    def _flush_options_history_batches(
+        opt_batches: dict[str, list[pd.DataFrame]],
+    ) -> int:
+        rows_saved = 0
+        for sym, parts in opt_batches.items():
+            if not parts:
+                continue
+            combined = pd.concat(parts, ignore_index=True)
+            try:
+                append_options_history(sym, combined, exchange="NSE", segment="FNO")
+                rows_saved += int(len(combined))
+            except ValueError as exc:
+                logger.warning("Skipping invalid options history symbol %r: %s", sym, exc)
+        return rows_saved
+
     async def sync_date_range(
         self,
         *,
@@ -493,6 +526,7 @@ class NSEBhavcopyClient:
         norm_filter = {s.strip().upper() for s in symbols_filter} if symbols_filter else None
         cm_batches: dict[str, list[dict[str, object]]] = {}
         fo_batches: dict[str, list[dict[str, object]]] = {}
+        opt_batches: dict[str, list[pd.DataFrame]] = {}
         latest_fo_zip: tuple[date, bytes] | None = None
 
         owns_client = self._http_client is None
@@ -528,9 +562,29 @@ class NSEBhavcopyClient:
                             parsed_fo = parse_fo_bhavcopy_zip(
                                 raw_zip, trade_dt, symbols_filter=norm_filter
                             )
+                            spot_map: dict[str, float] = {}
                             for sym, row in parsed_fo.items():
                                 fo_batches.setdefault(sym, []).append(row)
                                 report.symbols_touched_fo.add(sym)
+                                cl_v = row.get("close")
+                                if isinstance(cl_v, int | float) and cl_v > 0:
+                                    spot_map[sym] = float(cl_v)
+                            # V2.8: Auto-append ATM +/- 5 options history (0 extra HTTP calls)
+                            try:
+                                opt_df = parse_fo_options_bhavcopy_zip(raw_zip, trade_dt)
+                                if norm_filter is not None and not opt_df.empty:
+                                    opt_df = opt_df[opt_df["symbol"].isin(norm_filter)]
+                                if not opt_df.empty:
+                                    pruned = filter_near_atm_options(
+                                        opt_df, spot_map, strikes_each_side=5
+                                    )
+                                    for sym, grp in pruned.groupby("symbol", sort=False):
+                                        opt_batches.setdefault(str(sym), []).append(grp)
+                                    state.setdefault("FO_OPTIONS", set()).add(iso)
+                            except Exception as exc:
+                                logger.warning(
+                                    "Options extraction failed for %s: %s", iso, exc
+                                )
                             if latest_fo_zip is None or trade_dt >= latest_fo_zip[0]:
                                 latest_fo_zip = (trade_dt, raw_zip)
                             state.setdefault("FO", set()).add(iso)
@@ -544,12 +598,15 @@ class NSEBhavcopyClient:
                 if idx % max(1, flush_every_days) == 0:
                     report.rows_written_cm += self._flush_batch(cm_batches, segment="CASH")
                     report.rows_written_fo += self._flush_batch(fo_batches, segment="FNO")
+                    self._flush_options_history_batches(opt_batches)
                     cm_batches.clear()
                     fo_batches.clear()
+                    opt_batches.clear()
                     self._checkpoints.save(state)
 
             report.rows_written_cm += self._flush_batch(cm_batches, segment="CASH")
             report.rows_written_fo += self._flush_batch(fo_batches, segment="FNO")
+            self._flush_options_history_batches(opt_batches)
             self._checkpoints.save(state)
         finally:
             if owns_client:
@@ -571,6 +628,116 @@ class NSEBhavcopyClient:
                 self.rebuild_htf_for_symbols(report.symbols_touched_fo, segment="FNO")
 
         return report
+
+    async def sync_options_history(
+        self,
+        *,
+        start_date: date,
+        end_date: date,
+        symbols_filter: set[str] | None = None,
+        strikes_each_side: int = 5,
+        flush_every_days: int = 20,
+        progress_cb: object | None = None,
+    ) -> dict[str, object]:
+        """Resumable historical options backfill using isolated ``FO_OPTIONS`` checkpoint.
+
+        Never touches existing Cash/Futures Parquet files or ``CM``/``FO`` checkpoints.
+        """
+        state = self._checkpoints.load()
+        done_opt = state.setdefault("FO_OPTIONS", set())
+        norm_filter = {s.strip().upper() for s in symbols_filter} if symbols_filter else None
+        opt_batches: dict[str, list[pd.DataFrame]] = {}
+        cur_latest_meta = get_latest_options_snapshot_meta()
+        cur_latest_date = str(cur_latest_meta.get("snapshot_date") or "")
+        newest_zip: tuple[date, bytes] | None = None
+
+        attempted = 0
+        skipped = 0
+        holidays = 0
+        failed = 0
+        rows_queued = 0
+
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(timeout=20.0)
+        try:
+            days = _iter_weekdays(start_date, end_date)
+            for idx, trade_dt in enumerate(days, start=1):
+                iso = trade_dt.isoformat()
+                if iso in done_opt:
+                    skipped += 1
+                    continue
+                attempted += 1
+                url = build_fo_bhavcopy_url(trade_dt)
+                try:
+                    raw_zip = await self._fetch_zip(client, url)
+                    if raw_zip is None:
+                        holidays += 1
+                        done_opt.add(iso)
+                    else:
+                        parsed_fo = parse_fo_bhavcopy_zip(
+                            raw_zip, trade_dt, symbols_filter=norm_filter
+                        )
+                        spot_map = {
+                            sym: float(row["close"])  # type: ignore[arg-type]
+                            for sym, row in parsed_fo.items()
+                            if isinstance(row.get("close"), int | float)
+                        }
+                        opt_df = parse_fo_options_bhavcopy_zip(raw_zip, trade_dt)
+                        if norm_filter is not None and not opt_df.empty:
+                            opt_df = opt_df[opt_df["symbol"].isin(norm_filter)]
+                        if not opt_df.empty:
+                            pruned = filter_near_atm_options(
+                                opt_df, spot_map, strikes_each_side=strikes_each_side
+                            )
+                            rows_queued += int(len(pruned))
+                            for sym, grp in pruned.groupby("symbol", sort=False):
+                                opt_batches.setdefault(str(sym), []).append(grp)
+                        if newest_zip is None or trade_dt >= newest_zip[0]:
+                            newest_zip = (trade_dt, raw_zip)
+                        done_opt.add(iso)
+                except Exception as exc:
+                    failed += 1
+                    logger.warning("Options history sync failed for %s: %s", iso, exc)
+
+                if callable(progress_cb):
+                    progress_cb(idx, len(days), iso, rows_queued)
+
+                if self._delay_sec > 0:
+                    await asyncio.sleep(self._delay_sec)
+
+                if idx % max(1, flush_every_days) == 0 and opt_batches:
+                    self._flush_options_history_batches(opt_batches)
+                    opt_batches.clear()
+                    self._checkpoints.save(state)
+
+            if opt_batches:
+                self._flush_options_history_batches(opt_batches)
+                opt_batches.clear()
+            self._checkpoints.save(state)
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        if newest_zip is not None and newest_zip[0].isoformat() >= cur_latest_date:
+            try:
+                latest_opt = parse_fo_options_bhavcopy_zip(newest_zip[1], newest_zip[0])
+                if not latest_opt.empty:
+                    write_latest_options_snapshot(latest_opt)
+            except Exception as exc:
+                logger.warning("Failed updating latest options snapshot during backfill: %s", exc)
+
+        coverage = get_options_history_coverage()
+        return {
+            "status": "ok",
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "dates_attempted": attempted,
+            "dates_skipped_checkpoint": skipped,
+            "dates_holiday_or_404": holidays,
+            "dates_failed": failed,
+            "rows_appended": rows_queued,
+            "coverage": coverage,
+        }
 
     async def sync_latest_options_snapshot(
         self,

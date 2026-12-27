@@ -207,11 +207,14 @@ export class QuantPulseApiClient {
 
   async evaluateSetup(
     payload: import("../types/api").SetupEvaluatePayload,
+    signal?: AbortSignal,
   ): Promise<import("../types/api").SetupEvaluateResponse> {
     return this.requestJson<import("../types/api").SetupEvaluateResponse>(
       "POST",
       "/api/v1/screener/evaluate",
       payload,
+      false,
+      signal,
     );
   }
 
@@ -219,6 +222,26 @@ export class QuantPulseApiClient {
     return this.requestJson<import("../types/api").OptionsSnapshotSyncResponse>(
       "POST",
       "/api/v1/screener/sync-options-snapshot",
+    );
+  }
+
+  async fetchOptionsCoverage(): Promise<import("../types/api").OptionsHistoryCoverageResponse> {
+    return this.requestJson<import("../types/api").OptionsHistoryCoverageResponse>(
+      "GET",
+      "/api/v1/screener/options-coverage",
+    );
+  }
+
+  async syncOptionsHistory(payload?: {
+    days_back?: number;
+    start_date?: string;
+    end_date?: string;
+    symbols?: string[];
+  }): Promise<import("../types/api").OptionsHistorySyncResponse> {
+    return this.requestJson<import("../types/api").OptionsHistorySyncResponse>(
+      "POST",
+      "/api/v1/screener/sync-options-history",
+      payload ?? { days_back: 90 },
     );
   }
 

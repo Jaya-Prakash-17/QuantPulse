@@ -5,7 +5,11 @@ import { Bell, Cpu, Database, HardDrive, KeyRound, Lock, Wifi } from "lucide-rea
 import type { QuantPulseApiClient } from "../api/client";
 import { ApiError } from "../api/client";
 import { formatNum } from "../constants/styles";
-import type { SystemHealthResponse, SystemSettingsResponse } from "../types/api";
+import type {
+  OptionsHistoryCoverageResponse,
+  SystemHealthResponse,
+  SystemSettingsResponse,
+} from "../types/api";
 
 interface DataLakeHealthScreenProps {
   api: QuantPulseApiClient;
@@ -27,6 +31,9 @@ export function DataLakeHealthScreen({
   const [isConnectingGroww, setIsConnectingGroww] = useState<boolean>(false);
   const [isSyncingLots, setIsSyncingLots] = useState<boolean>(false);
   const [isSyncingMargins, setIsSyncingMargins] = useState<boolean>(false);
+  const [optionsCoverage, setOptionsCoverage] =
+    useState<OptionsHistoryCoverageResponse | null>(null);
+  const [isSyncingOptions, setIsSyncingOptions] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -45,6 +52,12 @@ export function DataLakeHealthScreen({
       setSettingsView(s);
       setCapSliderGb(s.data_storage_cap_gb);
       onHealthUpdate?.(h);
+      if (typeof api.fetchOptionsCoverage === "function") {
+        api
+          .fetchOptionsCoverage()
+          .then((cov) => setOptionsCoverage(cov))
+          .catch(() => {});
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Failed to load system telemetry");
     } finally {
@@ -69,6 +82,43 @@ export function DataLakeHealthScreen({
       setStatusMsg("Runtime setting saved.");
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Failed to update settings");
+    }
+  }
+
+  async function handleRefreshLatestOptions() {
+    setIsSyncingOptions(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.syncOptionsSnapshot();
+      const cov = await api.fetchOptionsCoverage();
+      setOptionsCoverage(cov);
+      setStatusMsg(
+        res.exists
+          ? `Latest options snapshot synced (${res.snapshot_date} • ${res.symbols_count} syms • ${res.file_size_kb} KB).`
+          : "No recent NSE F&O Bhavcopy option snapshot found.",
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Failed refreshing options snapshot");
+    } finally {
+      setIsSyncingOptions(false);
+    }
+  }
+
+  async function handleBackfillOptions(daysBack: number) {
+    setIsSyncingOptions(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.syncOptionsHistory({ days_back: daysBack });
+      setOptionsCoverage(res.coverage);
+      setStatusMsg(
+        `Options history backfill (${daysBack}d) complete: ${res.rows_appended.toLocaleString("en-IN")} rows (${res.coverage.total_size_mb} MB).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Options history backfill failed");
+    } finally {
+      setIsSyncingOptions(false);
     }
   }
 
@@ -449,6 +499,68 @@ export function DataLakeHealthScreen({
                   >
                     {isSyncingMargins ? "Syncing…" : "Sync NSE Margins"}
                   </button>
+                </div>
+
+                {/* V2.8 Compact NSE F&O Options Data Lake Card */}
+                <div
+                  data-testid="options-datalake-card"
+                  className="space-y-2 rounded border border-[#1F2937] bg-[#0B0F17] p-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-slate-200">
+                    <span className="font-semibold">NSE F&amp;O Options Data Lake</span>
+                    <span className="tabular-mono text-[10px] text-cyan-300">
+                      {optionsCoverage
+                        ? `${optionsCoverage.symbols_count} syms • ${optionsCoverage.total_size_mb} MB`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="tabular-mono flex flex-wrap justify-between gap-2 text-[10px] text-slate-400">
+                    <span>
+                      Latest EOD:{" "}
+                      <strong className="text-slate-200">
+                        {optionsCoverage?.latest_snapshot.exists
+                          ? `${optionsCoverage.latest_snapshot.snapshot_date ?? "—"} (${optionsCoverage.latest_snapshot.symbols_count} syms)`
+                          : "Not synced"}
+                      </strong>
+                    </span>
+                    <span>
+                      History:{" "}
+                      <strong className="text-slate-200">
+                        {optionsCoverage?.min_date && optionsCoverage?.max_date
+                          ? `${optionsCoverage.min_date} → ${optionsCoverage.max_date}`
+                          : "Empty"}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isSyncingOptions}
+                      data-testid="options-refresh-latest-btn"
+                      onClick={() => void handleRefreshLatestOptions()}
+                      className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
+                    >
+                      {isSyncingOptions ? "Syncing…" : "Refresh Latest (2s)"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingOptions}
+                      data-testid="options-backfill-90d-btn"
+                      onClick={() => void handleBackfillOptions(90)}
+                      className="rounded border border-[#2A3142] bg-[#111827] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:border-cyan-400 disabled:opacity-60"
+                    >
+                      Backfill 90D Options
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingOptions}
+                      data-testid="options-backfill-1y-btn"
+                      onClick={() => void handleBackfillOptions(365)}
+                      className="rounded border border-[#2A3142] bg-[#111827] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:border-cyan-400 disabled:opacity-60"
+                    >
+                      Backfill 1Y Options
+                    </button>
+                  </div>
                 </div>
               </div>
 

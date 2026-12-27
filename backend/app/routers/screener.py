@@ -48,6 +48,7 @@ from backend.app.risk.nse_margin import (
 from backend.app.services.reconciler import HistoricalBackfillService
 from backend.app.services.runtime_state import AppRuntimeState
 from backend.app.storage.corporate_actions import summarize_recent_corporate_action_warning
+from backend.app.storage.options_store import get_options_history_coverage
 from backend.app.storage.parquet_store import (
     SCREENER_TAIL_ROWS,
     parquet_path,
@@ -926,6 +927,47 @@ async def sync_options_snapshot_endpoint() -> dict[str, Any]:
         raise HTTPException(
             status_code=502,
             detail=f"Failed refreshing NSE F&O options snapshot: {redact_secrets(str(exc))[:200]}",
+        ) from exc
+
+
+class OptionsHistorySyncRequest(BaseModel):
+    days_back: int = Field(default=90, ge=1, le=1825)
+    start_date: date | None = None
+    end_date: date | None = None
+    symbols: list[str] | None = None
+    strikes_each_side: int = Field(default=5, ge=1, le=15)
+
+
+@router.get("/screener/options-coverage")
+async def get_options_coverage_endpoint() -> dict[str, Any]:
+    """Return compact disk & date-range coverage of the options Parquet lake."""
+    return await asyncio.to_thread(get_options_history_coverage)
+
+
+@router.post("/screener/sync-options-history")
+async def sync_options_history_endpoint(payload: OptionsHistorySyncRequest) -> dict[str, Any]:
+    """Resumable ATM +/- 5 historical NSE F&O options backfill (isolated checkpoint)."""
+    end_dt = payload.end_date or date.today()
+    start_dt = payload.start_date or (end_dt - timedelta(days=payload.days_back))
+    if start_dt > end_dt:
+        raise HTTPException(status_code=422, detail="start_date must be <= end_date.")
+    sym_filter = (
+        {s.strip().upper() for s in payload.symbols if s.strip()}
+        if payload.symbols
+        else None
+    )
+    client = NSEBhavcopyClient(delay_sec=0.35)
+    try:
+        return await client.sync_options_history(
+            start_date=start_dt,
+            end_date=end_dt,
+            symbols_filter=sym_filter,
+            strikes_each_side=payload.strikes_each_side,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Options history backfill failed: {redact_secrets(str(exc))[:200]}",
         ) from exc
 
 

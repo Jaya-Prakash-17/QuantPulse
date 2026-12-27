@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -255,6 +255,13 @@ export function SetupAdvisor({
   const [syncingOptions, setSyncingOptions] = useState<boolean>(false);
   const [optionsSyncMsg, setOptionsSyncMsg] = useState<string | null>(null);
   const [universeList, setUniverseList] = useState<string[]>([]);
+  const evalAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      evalAbortRef.current?.abort();
+    };
+  }, []);
   const [result, setResult] = useState<SetupEvaluateResponse | null>(null);
   const [activeDir, setActiveDir] = useState<Direction>("LONG");
   const [loading, setLoading] = useState<boolean>(false);
@@ -299,24 +306,33 @@ export function SetupAdvisor({
     const nextDir = overrides?.direction ?? direction;
     const nextLots = overrides?.optionLots ?? optionLots;
     const nextExp = overrides?.expiryPref ?? expiryPref;
+
+    evalAbortRef.current?.abort();
+    const controller = new AbortController();
+    evalAbortRef.current = controller;
+
     setLoading(true);
     setError(null);
     setWatchlistMsg(null);
     try {
       const cap = Math.max(10_000, Number.parseFloat(capitalStr) || 1_000_000);
-      const res = await api.evaluateSetup({
-        symbol: cleanSym,
-        exchange,
-        segment: nextSeg,
-        strategy_key: nextStrat,
-        style_profile: nextStyle,
-        direction: nextDir,
-        capital: cap,
-        risk_capital_mode: riskMode,
-        option_lots: nextLots,
-        expiry_preference: nextExp,
-        rollover_dte_days: 7,
-      });
+      const res = await api.evaluateSetup(
+        {
+          symbol: cleanSym,
+          exchange,
+          segment: nextSeg,
+          strategy_key: nextStrat,
+          style_profile: nextStyle,
+          direction: nextDir,
+          capital: cap,
+          risk_capital_mode: riskMode,
+          option_lots: nextLots,
+          expiry_preference: nextExp,
+          rollover_dte_days: 7,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       setResult(res);
       if (res.recommended_direction === "SHORT") {
         setActiveDir("SHORT");
@@ -324,9 +340,19 @@ export function SetupAdvisor({
         setActiveDir(res.evaluations[0].direction);
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
       setError(err instanceof ApiError ? err.detail : "Setup evaluation failed");
     } finally {
-      setLoading(false);
+      if (evalAbortRef.current === controller) {
+        evalAbortRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -902,6 +928,24 @@ export function SetupAdvisor({
                       {srcBadge.label}
                       {sg.snapshot_date ? ` • ${sg.snapshot_date}` : ""}
                     </span>
+                    {sg.historical_iv_context && (() => {
+                      const hiv = sg.historical_iv_context;
+                      const cls =
+                        hiv.iv_regime === "CHEAP"
+                          ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200"
+                          : hiv.iv_regime === "EXPENSIVE"
+                            ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
+                            : "border-slate-500/45 bg-slate-700/35 text-slate-200";
+                      return (
+                        <span
+                          data-testid="suggester-iv-regime-badge"
+                          title={`IVR ${hiv.iv_rank}% • Range ${hiv.iv_min_pct}%–${hiv.iv_max_pct}% (${hiv.sample_days}d, median ${hiv.iv_median_pct}%)`}
+                          className={`rounded border px-2 py-0.5 text-[10px] font-bold tabular-mono ${cls}`}
+                        >
+                          IV {hiv.iv_regime} (IVP {Math.round(hiv.iv_percentile)}%)
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
                     <label className="inline-flex items-center gap-1 text-slate-400">
@@ -958,6 +1002,19 @@ export function SetupAdvisor({
                 </div>
 
                 <p className="text-[11px] text-slate-300">{sg.recommendation_reason}</p>
+                {sg.historical_iv_context?.iv_regime === "EXPENSIVE" && (
+                  <div
+                    data-testid="suggester-iv-expensive-warning"
+                    className="flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-950/25 px-2.5 py-1 text-[10px] text-amber-200"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      High IV (IVP {Math.round(sg.historical_iv_context.iv_percentile)}%, IVR{" "}
+                      {Math.round(sg.historical_iv_context.iv_rank)}%) — consider 1-OTM or CASH to
+                      reduce vega/crush risk.
+                    </span>
+                  </div>
+                )}
                 {optionsSyncMsg && (
                   <p className="text-[10px] text-cyan-300">{optionsSyncMsg}</p>
                 )}
