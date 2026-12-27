@@ -42,7 +42,8 @@ export interface DivergencePrimitiveOptions {
   showHidden: boolean;
   bullColor: string;
   bearColor: string;
-  lineWidth: 1 | 2 | 3;
+  bullLineWidth: 1 | 2 | 3;
+  bearLineWidth: 1 | 2 | 3;
   events: ChartRsiDivergenceEvent[];
 }
 
@@ -205,7 +206,8 @@ export class RsiDivergencePrimitive implements ISeriesPrimitive<Time> {
     showHidden: true,
     bullColor: "#22C55E",
     bearColor: "#EF4444",
-    lineWidth: 2,
+    bullLineWidth: 2,
+    bearLineWidth: 2,
     events: [],
   };
   private readonly _paneViews: readonly IPrimitivePaneView[];
@@ -287,7 +289,7 @@ export class RsiDivergencePrimitive implements ISeriesPrimitive<Time> {
         // Crisp divergence trendline
         ctx.save();
         ctx.strokeStyle = color;
-        ctx.lineWidth = opts.lineWidth;
+        ctx.lineWidth = isBull ? opts.bullLineWidth : opts.bearLineWidth;
         ctx.lineCap = "round";
         ctx.setLineDash(isHidden ? [4, 3] : []);
         ctx.beginPath();
@@ -339,7 +341,8 @@ export class PriceDivergencePrimitive implements ISeriesPrimitive<Time> {
     showHidden: true,
     bullColor: "#22C55E",
     bearColor: "#EF4444",
-    lineWidth: 2,
+    bullLineWidth: 2,
+    bearLineWidth: 2,
     events: [],
   };
   private readonly _paneViews: readonly IPrimitivePaneView[];
@@ -405,7 +408,7 @@ export class PriceDivergencePrimitive implements ISeriesPrimitive<Time> {
 
         ctx.save();
         ctx.strokeStyle = isBull ? opts.bullColor : opts.bearColor;
-        ctx.lineWidth = opts.lineWidth;
+        ctx.lineWidth = isBull ? opts.bullLineWidth : opts.bearLineWidth;
         ctx.lineCap = "round";
         ctx.globalAlpha = 0.85;
         ctx.setLineDash(isHidden ? [4, 3] : []);

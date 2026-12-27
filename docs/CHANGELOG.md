@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.59] - 2026-12-27
+### Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.6.1** (off `5050f4b`, Audit #29 fixes) — removed outer `overflow-hidden` so `IndicatorSettingsPopover` floats outside compact split-view charts, split `DivergencePrimitiveOptions` into independent `bullLineWidth` / `bearLineWidth`, added `AbortController` to `ChartInspector.fetchChartSeries`, and split style-only `applyOptions`/primitive updates into a dedicated `useEffect` (zero `setData()` churn on color drags). Verified `tsc` `0`, `27/27` Vitest, `vite build` `435ms`, `362/362` pytest (`live_db_count_after_suite: 2`).
+
 ## [2.0.58] - 2026-12-27
 ### Added, Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.6** (off `74d8be5`) — Chart API `rsi_ma_period` (`rsi_ma` per candle) & `div_rsi_source` (`active` vs `rsi14`, adding `tag` & `rsi_period_used`), fixed microsecond Parquet timestamp bug in `detect_rsi_divergences()` (`.dt.as_unit("s").astype("int64")`), Lightweight Charts v5 canvas `ISeriesPrimitive` suite (`RsiBandShadePrimitive`, `RsiDivergencePrimitive`, `PriceDivergencePrimitive`), RSI-MA line + shaded `40–60` band + OB/OS tints + clamped `"Bull"`/`"Bear"`/`"H-Bull"`/`"H-Bear"` pill badges, inline legend eye/gear controls + debounced `IndicatorSettingsPopover`, and backwards-compatible `ChartFxConfig` `localStorage` migration (`indicatorStyles` deep merge). Verified `362/362` pytest (`live_db_count_after_suite: 2`), `RELIANCE 1D` (`RSI5`: `13` divs, `RSI14`: `7` divs), `26/26` Vitest, `tsc` `0`, `mypy` `77` files clean, `ruff` clean, `vite build` `579ms`.

@@ -137,42 +137,50 @@ export function ChartInspector({
   }, [styleMeta.execTf]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     setIsLoading(true);
     setError(null);
 
     api
-      .fetchChartSeries({
-        exchange,
-        segment,
-        interval,
-        symbol,
-        limit: 300,
-        emaFast: chartFx.emaFastPeriod,
-        emaSlow: chartFx.emaSlowPeriod,
-        smaPeriod: chartFx.smaPeriod,
-        bbPeriod: chartFx.bbPeriod,
-        bbStd: chartFx.bbStd,
-        rsiPeriod: chartFx.rsiPeriod,
-        rsiMaPeriod: chartFx.rsiMaPeriod ?? 14,
-        divRsiSource: chartFx.divRsiSource ?? "active",
-        adxPeriod: chartFx.adxPeriod,
-        atrPeriod: chartFx.atrPeriod ?? 5,
-      })
+      .fetchChartSeries(
+        {
+          exchange,
+          segment,
+          interval,
+          symbol,
+          limit: 300,
+          emaFast: chartFx.emaFastPeriod,
+          emaSlow: chartFx.emaSlowPeriod,
+          smaPeriod: chartFx.smaPeriod,
+          bbPeriod: chartFx.bbPeriod,
+          bbStd: chartFx.bbStd,
+          rsiPeriod: chartFx.rsiPeriod,
+          rsiMaPeriod: chartFx.rsiMaPeriod ?? 14,
+          divRsiSource: chartFx.divRsiSource ?? "active",
+          adxPeriod: chartFx.adxPeriod,
+          atrPeriod: chartFx.atrPeriod ?? 5,
+        },
+        controller.signal,
+      )
       .then((res) => {
-        if (!cancelled) setChartData(res);
+        if (!controller.signal.aborted) setChartData(res);
       })
       .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof ApiError ? err.detail : "Failed to load chart candles");
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
         }
+        setError(err instanceof ApiError ? err.detail : "Failed to load chart candles");
       })
       .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        if (!controller.signal.aborted) setIsLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     api,

@@ -512,7 +512,26 @@ export function LightweightChartPanel({
     };
   }, [hasCandles, height, multiPane]);
 
-  // Lifecycle Effect 2: Synchronize candles, fx toggles & trade price lines without recreating canvas
+  const rsiPoints = useMemo(
+    () =>
+      fxConfig.rsi
+        ? candles
+            .filter((c): c is ChartCandlePoint & { rsi5: number } => c.rsi5 !== null)
+            .map((c) => ({ time: c.time, value: c.rsi5 }))
+        : [],
+    [candles, fxConfig.rsi],
+  );
+
+  const filteredDivs = useMemo(() => {
+    if (candles.length === 0) return [];
+    const minT = candles[0].time;
+    const maxT = candles[candles.length - 1].time;
+    return rsiDivergences.filter(
+      (ev) => ev.start_time >= minT && ev.end_time <= maxT && ev.start_time < ev.end_time,
+    );
+  }, [candles, rsiDivergences]);
+
+  // Lifecycle Effect 2: Synchronize series data, visibility toggles & trade price lines (no style churn)
   useEffect(() => {
     const bundle = seriesRef.current;
     const chart = chartRef.current;
@@ -545,25 +564,7 @@ export function LightweightChartPanel({
         : [],
     );
 
-    const emaFastStyle = getIndicatorStyle(fxConfig, "emaFast");
-    const emaSlowStyle = getIndicatorStyle(fxConfig, "emaSlow");
-    const ema200Style = getIndicatorStyle(fxConfig, "ema200");
-    const smaStyle = getIndicatorStyle(fxConfig, "sma");
-    const bbStyle = getIndicatorStyle(fxConfig, "bb");
-    const rsiStyle = getIndicatorStyle(fxConfig, "rsi");
-    const rsiMaStyle = getIndicatorStyle(fxConfig, "rsiMa");
-    const divBullStyle = getIndicatorStyle(fxConfig, "divBull");
-    const divBearStyle = getIndicatorStyle(fxConfig, "divBear");
-    const adxStyle = getIndicatorStyle(fxConfig, "adx");
-    const plusDiStyle = getIndicatorStyle(fxConfig, "plusDi");
-    const minusDiStyle = getIndicatorStyle(fxConfig, "minusDi");
-    const atrStyle = getIndicatorStyle(fxConfig, "atr");
-
-    bundle.ema20.applyOptions({
-      visible: fxConfig.ema20,
-      color: emaFastStyle.color,
-      lineWidth: emaFastStyle.lineWidth,
-    });
+    bundle.ema20.applyOptions({ visible: fxConfig.ema20 });
     bundle.ema20.setData(
       fxConfig.ema20
         ? candles
@@ -572,11 +573,7 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.ema50.applyOptions({
-      visible: fxConfig.ema50,
-      color: emaSlowStyle.color,
-      lineWidth: emaSlowStyle.lineWidth,
-    });
+    bundle.ema50.applyOptions({ visible: fxConfig.ema50 });
     bundle.ema50.setData(
       fxConfig.ema50
         ? candles
@@ -585,11 +582,7 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.ema200.applyOptions({
-      visible: fxConfig.ema200,
-      color: ema200Style.color,
-      lineWidth: ema200Style.lineWidth,
-    });
+    bundle.ema200.applyOptions({ visible: fxConfig.ema200 });
     bundle.ema200.setData(
       fxConfig.ema200
         ? candles
@@ -601,11 +594,7 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.sma20.applyOptions({
-      visible: fxConfig.sma20,
-      color: smaStyle.color,
-      lineWidth: smaStyle.lineWidth,
-    });
+    bundle.sma20.applyOptions({ visible: fxConfig.sma20 });
     bundle.sma20.setData(
       fxConfig.sma20
         ? candles
@@ -617,16 +606,8 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.bbUp.applyOptions({
-      visible: fxConfig.bbMod,
-      color: bbStyle.color,
-      lineWidth: bbStyle.lineWidth,
-    });
-    bundle.bbLow.applyOptions({
-      visible: fxConfig.bbMod,
-      color: bbStyle.color,
-      lineWidth: bbStyle.lineWidth,
-    });
+    bundle.bbUp.applyOptions({ visible: fxConfig.bbMod });
+    bundle.bbLow.applyOptions({ visible: fxConfig.bbMod });
     bundle.bbUp.setData(
       fxConfig.bbMod
         ? candles
@@ -776,36 +757,10 @@ export function LightweightChartPanel({
       }
     }
 
-    const minT = candles[0].time;
-    const maxT = candles[candles.length - 1].time;
-    const filteredDivs = rsiDivergences.filter(
-      (ev) => ev.start_time >= minT && ev.end_time <= maxT && ev.start_time < ev.end_time,
-    );
     const showDiv = fxConfig.rsiDivergence !== false;
-    const showHiddenDivs = fxConfig.showHiddenDivergences !== false;
-    const divLineWidth: 1 | 2 | 3 = divBearStyle.lineWidth;
-
-    priceDivPrimRef.current?.setOptions({
-      visible: showDiv && Boolean(fxConfig.showPriceDivLines),
-      showHidden: showHiddenDivs,
-      bullColor: divBullStyle.color,
-      bearColor: divBearStyle.color,
-      lineWidth: divLineWidth,
-      events: filteredDivs,
-    });
-
-    const rsiPoints = fxConfig.rsi
-      ? candles
-          .filter((c): c is ChartCandlePoint & { rsi5: number } => c.rsi5 !== null)
-          .map((c) => ({ time: c.time, value: c.rsi5 }))
-      : [];
 
     if (bundle.rsi) {
-      bundle.rsi.applyOptions({
-        visible: fxConfig.rsi,
-        color: rsiStyle.color,
-        lineWidth: rsiStyle.lineWidth,
-      });
+      bundle.rsi.applyOptions({ visible: fxConfig.rsi });
       bundle.rsi.setData(
         rsiPoints.map((pt) => ({ time: pt.time as UTCTimestamp, value: pt.value })),
       );
@@ -813,11 +768,7 @@ export function LightweightChartPanel({
 
     if (bundle.rsiMa) {
       const showRsiMa = fxConfig.rsi && fxConfig.showRsiMa !== false;
-      bundle.rsiMa.applyOptions({
-        visible: showRsiMa,
-        color: rsiMaStyle.color,
-        lineWidth: rsiMaStyle.lineWidth,
-      });
+      bundle.rsiMa.applyOptions({ visible: showRsiMa });
       bundle.rsiMa.setData(
         showRsiMa
           ? candles
@@ -829,17 +780,6 @@ export function LightweightChartPanel({
           : [],
       );
     }
-
-    const upperBand = fxConfig.rsiUpperBand ?? 60;
-    const lowerBand = fxConfig.rsiLowerBand ?? 40;
-    rsiBandPrimRef.current?.setOptions({
-      visible: multiPane && fxConfig.rsi,
-      showBands: fxConfig.showRsiBands !== false,
-      showShading: fxConfig.rsiShading !== false,
-      upperBand,
-      lowerBand,
-      points: rsiPoints,
-    });
 
     const useRsi14Ref =
       multiPane &&
@@ -860,16 +800,6 @@ export function LightweightChartPanel({
           : [],
       );
     }
-
-    // TradingView-style RSI Divergence trendlines + clamped rounded pill badges on canvas
-    rsiDivPrimRef.current?.setOptions({
-      visible: multiPane && showDiv && fxConfig.rsi,
-      showHidden: showHiddenDivs,
-      bullColor: divBullStyle.color,
-      bearColor: divBearStyle.color,
-      lineWidth: divLineWidth,
-      events: filteredDivs,
-    });
     if (bundle.stoch) {
       const showStoch = Boolean(fxConfig.stoch);
       bundle.stoch.applyOptions({ visible: showStoch });
@@ -889,21 +819,9 @@ export function LightweightChartPanel({
     const showObv = pane2Indicator === "obv" && fxConfig.obv && !showAdx;
     const showAtr = Boolean(fxConfig.atr);
     if (bundle.adx && bundle.plusDi && bundle.minusDi) {
-      bundle.adx.applyOptions({
-        visible: showAdx,
-        color: adxStyle.color,
-        lineWidth: adxStyle.lineWidth,
-      });
-      bundle.plusDi.applyOptions({
-        visible: showAdx,
-        color: plusDiStyle.color,
-        lineWidth: plusDiStyle.lineWidth,
-      });
-      bundle.minusDi.applyOptions({
-        visible: showAdx,
-        color: minusDiStyle.color,
-        lineWidth: minusDiStyle.lineWidth,
-      });
+      bundle.adx.applyOptions({ visible: showAdx });
+      bundle.plusDi.applyOptions({ visible: showAdx });
+      bundle.minusDi.applyOptions({ visible: showAdx });
       bundle.adx.setData(
         showAdx
           ? candles
@@ -943,11 +861,7 @@ export function LightweightChartPanel({
       );
     }
     if (bundle.atr) {
-      bundle.atr.applyOptions({
-        visible: showAtr,
-        color: atrStyle.color,
-        lineWidth: atrStyle.lineWidth,
-      });
+      bundle.atr.applyOptions({ visible: showAtr });
       bundle.atr.setData(
         showAtr
           ? candles
@@ -968,15 +882,107 @@ export function LightweightChartPanel({
   }, [
     candles,
     candleMarkers,
-    rsiDivergences,
-    fxConfig,
+    rsiPoints,
     multiPane,
     pane2Indicator,
+    fxConfig.volume,
+    fxConfig.ema20,
+    fxConfig.ema50,
+    fxConfig.ema200,
+    fxConfig.sma20,
+    fxConfig.bbMod,
+    fxConfig.fib,
+    fxConfig.candlePatterns,
+    fxConfig.rsi,
+    fxConfig.showRsiMa,
+    fxConfig.rsiDivergence,
+    fxConfig.divRsiSource,
+    fxConfig.rsiPeriod,
+    fxConfig.stoch,
+    fxConfig.adxDmi,
+    fxConfig.obv,
+    fxConfig.atr,
     levels?.direction,
     levels?.entryPrice,
     levels?.stopLoss,
     levels?.lot1Target,
     levels?.breakevenTrail,
+  ]);
+
+  // Lifecycle Effect 3: Lightweight style-only & primitive updates (60fps color/width edits, zero setData)
+  useEffect(() => {
+    const bundle = seriesRef.current;
+    if (!bundle) return;
+
+    const emaFastStyle = getIndicatorStyle(fxConfig, "emaFast");
+    const emaSlowStyle = getIndicatorStyle(fxConfig, "emaSlow");
+    const ema200Style = getIndicatorStyle(fxConfig, "ema200");
+    const smaStyle = getIndicatorStyle(fxConfig, "sma");
+    const bbStyle = getIndicatorStyle(fxConfig, "bb");
+    const rsiStyle = getIndicatorStyle(fxConfig, "rsi");
+    const rsiMaStyle = getIndicatorStyle(fxConfig, "rsiMa");
+    const divBullStyle = getIndicatorStyle(fxConfig, "divBull");
+    const divBearStyle = getIndicatorStyle(fxConfig, "divBear");
+    const adxStyle = getIndicatorStyle(fxConfig, "adx");
+    const plusDiStyle = getIndicatorStyle(fxConfig, "plusDi");
+    const minusDiStyle = getIndicatorStyle(fxConfig, "minusDi");
+    const atrStyle = getIndicatorStyle(fxConfig, "atr");
+
+    bundle.ema20.applyOptions({ color: emaFastStyle.color, lineWidth: emaFastStyle.lineWidth });
+    bundle.ema50.applyOptions({ color: emaSlowStyle.color, lineWidth: emaSlowStyle.lineWidth });
+    bundle.ema200.applyOptions({ color: ema200Style.color, lineWidth: ema200Style.lineWidth });
+    bundle.sma20.applyOptions({ color: smaStyle.color, lineWidth: smaStyle.lineWidth });
+    bundle.bbUp.applyOptions({ color: bbStyle.color, lineWidth: bbStyle.lineWidth });
+    bundle.bbLow.applyOptions({ color: bbStyle.color, lineWidth: bbStyle.lineWidth });
+    bundle.rsi?.applyOptions({ color: rsiStyle.color, lineWidth: rsiStyle.lineWidth });
+    bundle.rsiMa?.applyOptions({ color: rsiMaStyle.color, lineWidth: rsiMaStyle.lineWidth });
+    bundle.adx?.applyOptions({ color: adxStyle.color, lineWidth: adxStyle.lineWidth });
+    bundle.plusDi?.applyOptions({ color: plusDiStyle.color, lineWidth: plusDiStyle.lineWidth });
+    bundle.minusDi?.applyOptions({ color: minusDiStyle.color, lineWidth: minusDiStyle.lineWidth });
+    bundle.atr?.applyOptions({ color: atrStyle.color, lineWidth: atrStyle.lineWidth });
+
+    const showDiv = fxConfig.rsiDivergence !== false;
+    const showHiddenDivs = fxConfig.showHiddenDivergences !== false;
+    priceDivPrimRef.current?.setOptions({
+      visible: showDiv && Boolean(fxConfig.showPriceDivLines),
+      showHidden: showHiddenDivs,
+      bullColor: divBullStyle.color,
+      bearColor: divBearStyle.color,
+      bullLineWidth: divBullStyle.lineWidth,
+      bearLineWidth: divBearStyle.lineWidth,
+      events: filteredDivs,
+    });
+    rsiBandPrimRef.current?.setOptions({
+      visible: multiPane && fxConfig.rsi,
+      showBands: fxConfig.showRsiBands !== false,
+      showShading: fxConfig.rsiShading !== false,
+      upperBand: fxConfig.rsiUpperBand ?? 60,
+      lowerBand: fxConfig.rsiLowerBand ?? 40,
+      points: rsiPoints,
+    });
+    rsiDivPrimRef.current?.setOptions({
+      visible: multiPane && showDiv && fxConfig.rsi,
+      showHidden: showHiddenDivs,
+      bullColor: divBullStyle.color,
+      bearColor: divBearStyle.color,
+      bullLineWidth: divBullStyle.lineWidth,
+      bearLineWidth: divBearStyle.lineWidth,
+      events: filteredDivs,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    multiPane,
+    rsiPoints,
+    filteredDivs,
+    fxConfig.rsi,
+    fxConfig.rsiDivergence,
+    fxConfig.indicatorStyles,
+    fxConfig.rsiUpperBand,
+    fxConfig.rsiLowerBand,
+    fxConfig.showRsiBands,
+    fxConfig.rsiShading,
+    fxConfig.showHiddenDivergences,
+    fxConfig.showPriceDivLines,
   ]);
 
   if (isLoading && candles.length === 0) {
@@ -1036,7 +1042,7 @@ export function LightweightChartPanel({
   };
 
   return (
-    <div className="relative w-full overflow-hidden rounded-lg border border-[#1E2430] bg-[#0B0F17]">
+    <div className="relative w-full rounded-lg border border-[#1E2430] bg-[#0B0F17]">
       {/* Pinned Top-Left Live Crosshair OHLC + Interactive Indicator Legend */}
       <div
         data-testid="chart-crosshair-legend"
@@ -1244,7 +1250,7 @@ export function LightweightChartPanel({
           </div>
         </div>
       ) : (
-        <div className="relative" style={{ height, width: "100%" }}>
+        <div className="relative overflow-hidden rounded-b-lg" style={{ height, width: "100%" }}>
           <div ref={containerRef} style={{ height, width: "100%" }} />
           <ChartZoomControls
             className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2"

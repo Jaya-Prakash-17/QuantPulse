@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -17,6 +17,7 @@ describe("ChartFxConfig persistence & IndicatorSettingsPopover (V2.6)", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 
@@ -145,6 +146,29 @@ describe("ChartFxConfig persistence & IndicatorSettingsPopover (V2.6)", () => {
           rsiMa: DEFAULT_INDICATOR_STYLES.rsiMa,
         }),
       }),
+    );
+  });
+
+  it("updates divBull.lineWidth independently of divBear.lineWidth", () => {
+    useQuantStore.getState().resetChartFx();
+    const onClose = vi.fn();
+
+    render(
+      <IndicatorSettingsPopover
+        indicatorId="rsiDivergence"
+        fxConfig={useQuantStore.getState().chartFx}
+        onUpdate={(patch) => useQuantStore.getState().updateChartFx(patch)}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Style" }));
+    fireEvent.click(screen.getByTestId("style-width-divBull-3"));
+
+    const updated = useQuantStore.getState().chartFx;
+    expect(updated.indicatorStyles?.divBull?.lineWidth).toBe(3);
+    expect(updated.indicatorStyles?.divBear?.lineWidth).toBe(
+      DEFAULT_INDICATOR_STYLES.divBear.lineWidth,
     );
   });
 });
