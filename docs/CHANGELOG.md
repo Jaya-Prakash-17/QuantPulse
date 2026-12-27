@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.60] - 2026-12-27
+### Documentation
+- **[Antigravity]** `docs/USER_GUIDE.md`, `README.md`, `assets/screenshots/`, `scripts/capture_docs_screenshots.py`: Added V2.6.1 GitHub Visual User Guide with 2 real `2026-12-24` NSE F&O walkthroughs (`HDFCBANK` `ENTER / CONFIRMED` vs `CUB` `IGNORE / AVOID`), RSI divergence cheat sheet (`Bull`/`Bear`/`H-Bull`/`H-Bear`, `pivot + 5`, `+2..-2`), badge/indicator/risk glossary, refreshed `README.md` (`v2.6.1`), and 9 verified `1440×900` live screenshots (`110.6–213.6 KB`, zero secrets, `PAPER_ONLY`). Replaced 5 obsolete `v2.2a` screenshots.
+
 ## [2.0.59] - 2026-12-27
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.6.1** (off `5050f4b`, Audit #29 fixes) — removed outer `overflow-hidden` so `IndicatorSettingsPopover` floats outside compact split-view charts, split `DivergencePrimitiveOptions` into independent `bullLineWidth` / `bearLineWidth`, added `AbortController` to `ChartInspector.fetchChartSeries`, and split style-only `applyOptions`/primitive updates into a dedicated `useEffect` (zero `setData()` churn on color drags). Verified `tsc` `0`, `27/27` Vitest, `vite build` `435ms`, `362/362` pytest (`live_db_count_after_suite: 2`).
