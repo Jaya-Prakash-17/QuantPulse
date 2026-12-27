@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Eye, EyeOff, Settings2 } from "lucide-react";
 import {
   CandlestickSeries,
   ColorType,
@@ -31,6 +32,16 @@ import {
   resetChartView,
   zoomChartLogicalRange,
 } from "./ChartZoomControls";
+import {
+  IndicatorSettingsPopover,
+  getIndicatorStyle,
+  type EditableIndicatorId,
+} from "./IndicatorSettingsPopover";
+import {
+  PriceDivergencePrimitive,
+  RsiBandShadePrimitive,
+  RsiDivergencePrimitive,
+} from "./chartPrimitives";
 
 export interface ChartPriceLevels {
   entryPrice?: number | null;
@@ -51,6 +62,7 @@ interface LightweightChartPanelProps {
   obvState?: string;
   isLoading?: boolean;
   fxConfig?: ChartFxConfig;
+  onUpdateFx?: (patch: Partial<ChartFxConfig>) => void;
 }
 
 interface ChartSeriesBundle {
@@ -63,6 +75,7 @@ interface ChartSeriesBundle {
   bbUp: ISeriesApi<"Line">;
   bbLow: ISeriesApi<"Line">;
   rsi: ISeriesApi<"Line"> | null;
+  rsiMa: ISeriesApi<"Line"> | null;
   rsi14: ISeriesApi<"Line"> | null;
   adx: ISeriesApi<"Line"> | null;
   plusDi: ISeriesApi<"Line"> | null;
@@ -70,6 +83,78 @@ interface ChartSeriesBundle {
   obv: ISeriesApi<"Line"> | null;
   atr: ISeriesApi<"Line"> | null;
   stoch: ISeriesApi<"Line"> | null;
+}
+
+interface LegendChipProps {
+  label: string;
+  valueText?: string;
+  color: string;
+  visible: boolean;
+  editableId?: EditableIndicatorId;
+  interactive: boolean;
+  onToggle?: () => void;
+  onOpenSettings?: () => void;
+}
+
+function LegendChip({
+  label,
+  valueText,
+  color,
+  visible,
+  editableId,
+  interactive,
+  onToggle,
+  onOpenSettings,
+}: LegendChipProps) {
+  return (
+    <span
+      className={`pointer-events-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 transition-colors ${
+        visible
+          ? "border-[#1E2430] bg-[#0E131D]/90"
+          : "border-[#1E2430]/70 bg-[#0B0F17]/60 opacity-55 line-through"
+      }`}
+    >
+      {interactive && onOpenSettings && editableId ? (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          data-testid={`legend-open-${editableId}`}
+          className="inline-flex items-center gap-1 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"
+          style={{ color }}
+        >
+          <span>{label}</span>
+          {valueText && <span className="tabular-mono">{valueText}</span>}
+        </button>
+      ) : (
+        <span className="inline-flex items-center gap-1" style={{ color }}>
+          <span>{label}</span>
+          {valueText && <span className="tabular-mono">{valueText}</span>}
+        </span>
+      )}
+      {interactive && onToggle && (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-label={`${visible ? "Hide" : "Show"} ${label}`}
+          data-testid={`legend-eye-${editableId ?? label}`}
+          className="rounded p-0.5 text-slate-400 hover:bg-[#1E2430] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"
+        >
+          {visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+        </button>
+      )}
+      {interactive && onOpenSettings && editableId && (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label={`${label} settings`}
+          data-testid={`legend-gear-${editableId}`}
+          className="rounded p-0.5 text-slate-400 hover:bg-[#1E2430] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"
+        >
+          <Settings2 className="h-3 w-3" />
+        </button>
+      )}
+    </span>
+  );
 }
 
 function canCreate2dCanvas(): boolean {
@@ -100,17 +185,21 @@ export function LightweightChartPanel({
   obvState = "CLOSED",
   isLoading = false,
   fxConfig = DEFAULT_CHART_FX,
+  onUpdateFx,
 }: LightweightChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ChartSeriesBundle | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const candleMarkersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
-  const rsiMarkersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
-  const divLinesRef = useRef<ISeriesApi<"Line">[]>([]);
+  const rsiBandPrimRef = useRef<RsiBandShadePrimitive | null>(null);
+  const rsiDivPrimRef = useRef<RsiDivergencePrimitive | null>(null);
+  const priceDivPrimRef = useRef<PriceDivergencePrimitive | null>(null);
+  const lastFitKeyRef = useRef<string>("");
   const candlesByTimeRef = useRef<Map<number, ChartCandlePoint>>(new Map());
   const [canvasUnavailable, setCanvasUnavailable] = useState(false);
   const [hoveredCandle, setHoveredCandle] = useState<ChartCandlePoint | null>(null);
+  const [openSettingsId, setOpenSettingsId] = useState<EditableIndicatorId | null>(null);
 
   const hasCandles = candles.length > 0;
 
@@ -253,6 +342,7 @@ export function LightweightChartPanel({
     );
 
     let rsiSeries: ISeriesApi<"Line"> | null = null;
+    let rsiMaSeries: ISeriesApi<"Line"> | null = null;
     let rsi14Series: ISeriesApi<"Line"> | null = null;
     let adxSeries: ISeriesApi<"Line"> | null = null;
     let plusDiSeries: ISeriesApi<"Line"> | null = null;
@@ -260,13 +350,32 @@ export function LightweightChartPanel({
     let obvSeries: ISeriesApi<"Line"> | null = null;
     let atrSeries: ISeriesApi<"Line"> | null = null;
     let stochSeries: ISeriesApi<"Line"> | null = null;
+    let rsiBandPrim: RsiBandShadePrimitive | null = null;
+    let rsiDivPrim: RsiDivergencePrimitive | null = null;
+    const priceDivPrim = new PriceDivergencePrimitive();
+    candleSeries.attachPrimitive(priceDivPrim);
 
     if (multiPane) {
       rsiSeries = chart.addSeries(
         LineSeries,
-        { color: "#10B981", lineWidth: 2, priceLineVisible: false },
+        { color: "#A855F7", lineWidth: 2, priceLineVisible: false },
         1,
       );
+      rsiMaSeries = chart.addSeries(
+        LineSeries,
+        {
+          color: "#EAB308",
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        },
+        1,
+      );
+      rsiBandPrim = new RsiBandShadePrimitive();
+      rsiDivPrim = new RsiDivergencePrimitive();
+      rsiSeries.attachPrimitive(rsiBandPrim);
+      rsiSeries.attachPrimitive(rsiDivPrim);
+
       rsi14Series = chart.addSeries(
         LineSeries,
         {
@@ -279,25 +388,9 @@ export function LightweightChartPanel({
         },
         1,
       );
-      rsiSeries.createPriceLine({
-        price: 70,
-        color: "#EF4444",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "70",
-      });
-      rsiSeries.createPriceLine({
-        price: 30,
-        color: "#06B6D4",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "30",
-      });
       stochSeries = chart.addSeries(
         LineSeries,
-        { color: "#A855F7", lineWidth: 1, priceLineVisible: false, visible: false },
+        { color: "#38BDF8", lineWidth: 1, priceLineVisible: false, visible: false },
         1,
       );
 
@@ -347,10 +440,10 @@ export function LightweightChartPanel({
 
     chartRef.current = chart;
     candleMarkersApiRef.current = createSeriesMarkers(candleSeries, []);
-    rsiMarkersApiRef.current = rsi14Series
-      ? createSeriesMarkers(rsi14Series, [])
-      : null;
-    divLinesRef.current = [];
+    rsiBandPrimRef.current = rsiBandPrim;
+    rsiDivPrimRef.current = rsiDivPrim;
+    priceDivPrimRef.current = priceDivPrim;
+    lastFitKeyRef.current = "";
     seriesRef.current = {
       candles: candleSeries,
       volume: volumeSeries,
@@ -361,6 +454,7 @@ export function LightweightChartPanel({
       bbUp: bbUpSeries,
       bbLow: bbLowSeries,
       rsi: rsiSeries,
+      rsiMa: rsiMaSeries,
       rsi14: rsi14Series,
       adx: adxSeries,
       plusDi: plusDiSeries,
@@ -408,8 +502,10 @@ export function LightweightChartPanel({
       }
       seriesRef.current = null;
       candleMarkersApiRef.current = null;
-      rsiMarkersApiRef.current = null;
-      divLinesRef.current = [];
+      rsiBandPrimRef.current = null;
+      rsiDivPrimRef.current = null;
+      priceDivPrimRef.current = null;
+      lastFitKeyRef.current = "";
       priceLinesRef.current = [];
       chartRef.current = null;
       chart.remove();
@@ -449,7 +545,25 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.ema20.applyOptions({ visible: fxConfig.ema20 });
+    const emaFastStyle = getIndicatorStyle(fxConfig, "emaFast");
+    const emaSlowStyle = getIndicatorStyle(fxConfig, "emaSlow");
+    const ema200Style = getIndicatorStyle(fxConfig, "ema200");
+    const smaStyle = getIndicatorStyle(fxConfig, "sma");
+    const bbStyle = getIndicatorStyle(fxConfig, "bb");
+    const rsiStyle = getIndicatorStyle(fxConfig, "rsi");
+    const rsiMaStyle = getIndicatorStyle(fxConfig, "rsiMa");
+    const divBullStyle = getIndicatorStyle(fxConfig, "divBull");
+    const divBearStyle = getIndicatorStyle(fxConfig, "divBear");
+    const adxStyle = getIndicatorStyle(fxConfig, "adx");
+    const plusDiStyle = getIndicatorStyle(fxConfig, "plusDi");
+    const minusDiStyle = getIndicatorStyle(fxConfig, "minusDi");
+    const atrStyle = getIndicatorStyle(fxConfig, "atr");
+
+    bundle.ema20.applyOptions({
+      visible: fxConfig.ema20,
+      color: emaFastStyle.color,
+      lineWidth: emaFastStyle.lineWidth,
+    });
     bundle.ema20.setData(
       fxConfig.ema20
         ? candles
@@ -458,7 +572,11 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.ema50.applyOptions({ visible: fxConfig.ema50 });
+    bundle.ema50.applyOptions({
+      visible: fxConfig.ema50,
+      color: emaSlowStyle.color,
+      lineWidth: emaSlowStyle.lineWidth,
+    });
     bundle.ema50.setData(
       fxConfig.ema50
         ? candles
@@ -467,7 +585,11 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.ema200.applyOptions({ visible: fxConfig.ema200 });
+    bundle.ema200.applyOptions({
+      visible: fxConfig.ema200,
+      color: ema200Style.color,
+      lineWidth: ema200Style.lineWidth,
+    });
     bundle.ema200.setData(
       fxConfig.ema200
         ? candles
@@ -479,7 +601,11 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.sma20.applyOptions({ visible: fxConfig.sma20 });
+    bundle.sma20.applyOptions({
+      visible: fxConfig.sma20,
+      color: smaStyle.color,
+      lineWidth: smaStyle.lineWidth,
+    });
     bundle.sma20.setData(
       fxConfig.sma20
         ? candles
@@ -491,8 +617,16 @@ export function LightweightChartPanel({
         : [],
     );
 
-    bundle.bbUp.applyOptions({ visible: fxConfig.bbMod });
-    bundle.bbLow.applyOptions({ visible: fxConfig.bbMod });
+    bundle.bbUp.applyOptions({
+      visible: fxConfig.bbMod,
+      color: bbStyle.color,
+      lineWidth: bbStyle.lineWidth,
+    });
+    bundle.bbLow.applyOptions({
+      visible: fxConfig.bbMod,
+      color: bbStyle.color,
+      lineWidth: bbStyle.lineWidth,
+    });
     bundle.bbUp.setData(
       fxConfig.bbMod
         ? candles
@@ -642,32 +776,81 @@ export function LightweightChartPanel({
       }
     }
 
+    const minT = candles[0].time;
+    const maxT = candles[candles.length - 1].time;
+    const filteredDivs = rsiDivergences.filter(
+      (ev) => ev.start_time >= minT && ev.end_time <= maxT && ev.start_time < ev.end_time,
+    );
+    const showDiv = fxConfig.rsiDivergence !== false;
+    const showHiddenDivs = fxConfig.showHiddenDivergences !== false;
+    const divLineWidth: 1 | 2 | 3 = divBearStyle.lineWidth;
+
+    priceDivPrimRef.current?.setOptions({
+      visible: showDiv && Boolean(fxConfig.showPriceDivLines),
+      showHidden: showHiddenDivs,
+      bullColor: divBullStyle.color,
+      bearColor: divBearStyle.color,
+      lineWidth: divLineWidth,
+      events: filteredDivs,
+    });
+
+    const rsiPoints = fxConfig.rsi
+      ? candles
+          .filter((c): c is ChartCandlePoint & { rsi5: number } => c.rsi5 !== null)
+          .map((c) => ({ time: c.time, value: c.rsi5 }))
+      : [];
+
     if (bundle.rsi) {
-      bundle.rsi.applyOptions({ visible: fxConfig.rsi });
+      bundle.rsi.applyOptions({
+        visible: fxConfig.rsi,
+        color: rsiStyle.color,
+        lineWidth: rsiStyle.lineWidth,
+      });
       bundle.rsi.setData(
-        fxConfig.rsi
+        rsiPoints.map((pt) => ({ time: pt.time as UTCTimestamp, value: pt.value })),
+      );
+    }
+
+    if (bundle.rsiMa) {
+      const showRsiMa = fxConfig.rsi && fxConfig.showRsiMa !== false;
+      bundle.rsiMa.applyOptions({
+        visible: showRsiMa,
+        color: rsiMaStyle.color,
+        lineWidth: rsiMaStyle.lineWidth,
+      });
+      bundle.rsiMa.setData(
+        showRsiMa
           ? candles
-              .filter((c): c is ChartCandlePoint & { rsi5: number } => c.rsi5 !== null)
-              .map((c) => ({ time: c.time as UTCTimestamp, value: c.rsi5 }))
+              .filter(
+                (c): c is ChartCandlePoint & { rsi_ma: number } =>
+                  c.rsi_ma !== null && c.rsi_ma !== undefined,
+              )
+              .map((c) => ({ time: c.time as UTCTimestamp, value: c.rsi_ma }))
           : [],
       );
     }
 
-    // TradingView-style RSI(14) Divergence trendlines & labels on sub-pane 1
-    for (const oldDiv of divLinesRef.current) {
-      try {
-        chart.removeSeries(oldDiv);
-      } catch {
-        // Ignore stale series removal
-      }
-    }
-    divLinesRef.current = [];
-    const showDiv = multiPane && fxConfig.rsiDivergence !== false;
+    const upperBand = fxConfig.rsiUpperBand ?? 60;
+    const lowerBand = fxConfig.rsiLowerBand ?? 40;
+    rsiBandPrimRef.current?.setOptions({
+      visible: multiPane && fxConfig.rsi,
+      showBands: fxConfig.showRsiBands !== false,
+      showShading: fxConfig.rsiShading !== false,
+      upperBand,
+      lowerBand,
+      points: rsiPoints,
+    });
+
+    const useRsi14Ref =
+      multiPane &&
+      showDiv &&
+      fxConfig.divRsiSource === "rsi14" &&
+      fxConfig.rsiPeriod !== 14;
     if (bundle.rsi14) {
       const hasRsi14 = candles.some((c) => c.rsi14 !== null && c.rsi14 !== undefined);
-      bundle.rsi14.applyOptions({ visible: showDiv && hasRsi14 });
+      bundle.rsi14.applyOptions({ visible: useRsi14Ref && hasRsi14 });
       bundle.rsi14.setData(
-        showDiv && hasRsi14
+        useRsi14Ref && hasRsi14
           ? candles
               .filter(
                 (c): c is ChartCandlePoint & { rsi14: number } =>
@@ -677,55 +860,16 @@ export function LightweightChartPanel({
           : [],
       );
     }
-    if (showDiv && rsiDivergences.length > 0 && bundle.rsi14) {
-      const minT = candles[0].time;
-      const maxT = candles[candles.length - 1].time;
-      const rMarkers: SeriesMarker<Time>[] = [];
-      const created: ISeriesApi<"Line">[] = [];
-      for (const ev of rsiDivergences.slice(-12)) {
-        if (ev.start_time < minT || ev.end_time > maxT || ev.start_time >= ev.end_time) {
-          continue;
-        }
-        const isBull = ev.div_type === "REG_BULL" || ev.div_type === "HID_BULL";
-        const isHidden = ev.div_type === "HID_BULL" || ev.div_type === "HID_BEAR";
-        const seg = chart.addSeries(
-          LineSeries,
-          {
-            color: isBull ? "#10B981" : "#EF4444",
-            lineWidth: 2,
-            lineStyle: isHidden ? LineStyle.Dashed : LineStyle.Solid,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false,
-          },
-          1,
-        );
-        seg.setData([
-          { time: ev.start_time as UTCTimestamp, value: ev.start_rsi },
-          { time: ev.end_time as UTCTimestamp, value: ev.end_rsi },
-        ]);
-        created.push(seg);
-        const lbl =
-          ev.div_type === "REG_BULL"
-            ? "Bull"
-            : ev.div_type === "REG_BEAR"
-              ? "Bear"
-              : ev.div_type === "HID_BULL"
-                ? "H.Bull"
-                : "H.Bear";
-        rMarkers.push({
-          time: ev.end_time as UTCTimestamp,
-          position: isBull ? "belowBar" : "aboveBar",
-          shape: "circle",
-          color: isBull ? "#10B981" : "#EF4444",
-          text: lbl,
-        });
-      }
-      divLinesRef.current = created;
-      rsiMarkersApiRef.current?.setMarkers(rMarkers.sort((a, b) => Number(a.time) - Number(b.time)));
-    } else {
-      rsiMarkersApiRef.current?.setMarkers([]);
-    }
+
+    // TradingView-style RSI Divergence trendlines + clamped rounded pill badges on canvas
+    rsiDivPrimRef.current?.setOptions({
+      visible: multiPane && showDiv && fxConfig.rsi,
+      showHidden: showHiddenDivs,
+      bullColor: divBullStyle.color,
+      bearColor: divBearStyle.color,
+      lineWidth: divLineWidth,
+      events: filteredDivs,
+    });
     if (bundle.stoch) {
       const showStoch = Boolean(fxConfig.stoch);
       bundle.stoch.applyOptions({ visible: showStoch });
@@ -745,9 +889,21 @@ export function LightweightChartPanel({
     const showObv = pane2Indicator === "obv" && fxConfig.obv && !showAdx;
     const showAtr = Boolean(fxConfig.atr);
     if (bundle.adx && bundle.plusDi && bundle.minusDi) {
-      bundle.adx.applyOptions({ visible: showAdx });
-      bundle.plusDi.applyOptions({ visible: showAdx });
-      bundle.minusDi.applyOptions({ visible: showAdx });
+      bundle.adx.applyOptions({
+        visible: showAdx,
+        color: adxStyle.color,
+        lineWidth: adxStyle.lineWidth,
+      });
+      bundle.plusDi.applyOptions({
+        visible: showAdx,
+        color: plusDiStyle.color,
+        lineWidth: plusDiStyle.lineWidth,
+      });
+      bundle.minusDi.applyOptions({
+        visible: showAdx,
+        color: minusDiStyle.color,
+        lineWidth: minusDiStyle.lineWidth,
+      });
       bundle.adx.setData(
         showAdx
           ? candles
@@ -787,7 +943,11 @@ export function LightweightChartPanel({
       );
     }
     if (bundle.atr) {
-      bundle.atr.applyOptions({ visible: showAtr });
+      bundle.atr.applyOptions({
+        visible: showAtr,
+        color: atrStyle.color,
+        lineWidth: atrStyle.lineWidth,
+      });
       bundle.atr.setData(
         showAtr
           ? candles
@@ -800,7 +960,11 @@ export function LightweightChartPanel({
       );
     }
 
-    chart.timeScale().fitContent();
+    const fitKey = `${candles.length}:${candles[0].time}:${candles[candles.length - 1].time}`;
+    if (lastFitKeyRef.current !== fitKey) {
+      lastFitKeyRef.current = fitKey;
+      chart.timeScale().fitContent();
+    }
   }, [
     candles,
     candleMarkers,
@@ -853,15 +1017,33 @@ export function LightweightChartPanel({
       })
     : null;
 
+  const interactive = Boolean(onUpdateFx);
+  const emaFastCol = getIndicatorStyle(fxConfig, "emaFast").color;
+  const emaSlowCol = getIndicatorStyle(fxConfig, "emaSlow").color;
+  const ema200Col = getIndicatorStyle(fxConfig, "ema200").color;
+  const smaCol = getIndicatorStyle(fxConfig, "sma").color;
+  const bbCol = getIndicatorStyle(fxConfig, "bb").color;
+  const rsiCol = getIndicatorStyle(fxConfig, "rsi").color;
+  const rsiMaCol = getIndicatorStyle(fxConfig, "rsiMa").color;
+  const adxCol = getIndicatorStyle(fxConfig, "adx").color;
+  const plusDiCol = getIndicatorStyle(fxConfig, "plusDi").color;
+  const minusDiCol = getIndicatorStyle(fxConfig, "minusDi").color;
+  const atrCol = getIndicatorStyle(fxConfig, "atr").color;
+  const bullDivCol = getIndicatorStyle(fxConfig, "divBull").color;
+  const bearDivCol = getIndicatorStyle(fxConfig, "divBear").color;
+  const toggleOpenSettings = (id: EditableIndicatorId) => {
+    setOpenSettingsId((prev) => (prev === id ? null : id));
+  };
+
   return (
     <div className="relative w-full overflow-hidden rounded-lg border border-[#1E2430] bg-[#0B0F17]">
-      {/* Pinned Top-Left Live Crosshair OHLC + Indicator Legend */}
+      {/* Pinned Top-Left Live Crosshair OHLC + Interactive Indicator Legend */}
       <div
         data-testid="chart-crosshair-legend"
-        className="pointer-events-none flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430] bg-[#0B0F17]/95 px-3 py-1.5 text-[11px]"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430] bg-[#0B0F17]/95 px-3 py-1.5 text-[11px]"
       >
-        <div className="flex flex-wrap items-center gap-2.5 text-slate-300 tabular-mono">
-          <span className="font-sans font-semibold text-slate-100">
+        <div className="flex flex-wrap items-center gap-1.5 text-slate-300 tabular-mono">
+          <span className="mr-1 font-sans font-semibold text-slate-100">
             Lightweight Charts v5
           </span>
           {activeBarMeta && (
@@ -883,53 +1065,98 @@ export function LightweightChartPanel({
               Vol {activeLegendBar.volume.toLocaleString("en-IN")}
             </span>
           )}
-          {fxConfig.ema20 && (
-            <span className="text-[#06B6D4]">
-              EMA({fxConfig.emaFastPeriod}) {fmtLegend(activeLegendBar?.ema20)}
-            </span>
+          <LegendChip
+            label={`EMA(${fxConfig.emaFastPeriod})`}
+            valueText={fmtLegend(activeLegendBar?.ema20)}
+            color={emaFastCol}
+            visible={fxConfig.ema20}
+            editableId="emaFast"
+            interactive={interactive}
+            onToggle={() => onUpdateFx?.({ ema20: !fxConfig.ema20 })}
+            onOpenSettings={() => toggleOpenSettings("emaFast")}
+          />
+          <LegendChip
+            label={`EMA(${fxConfig.emaSlowPeriod})`}
+            valueText={fmtLegend(activeLegendBar?.ema50)}
+            color={emaSlowCol}
+            visible={fxConfig.ema50}
+            editableId="emaSlow"
+            interactive={interactive}
+            onToggle={() => onUpdateFx?.({ ema50: !fxConfig.ema50 })}
+            onOpenSettings={() => toggleOpenSettings("emaSlow")}
+          />
+          {(fxConfig.ema200 || interactive) && (
+            <LegendChip
+              label="EMA(200)"
+              valueText={fmtLegend(activeLegendBar?.ema200)}
+              color={ema200Col}
+              visible={fxConfig.ema200}
+              editableId="ema200"
+              interactive={interactive}
+              onToggle={() => onUpdateFx?.({ ema200: !fxConfig.ema200 })}
+              onOpenSettings={() => toggleOpenSettings("ema200")}
+            />
           )}
-          {fxConfig.ema50 && (
-            <span className="text-[#F59E0B]">
-              EMA({fxConfig.emaSlowPeriod}) {fmtLegend(activeLegendBar?.ema50)}
-            </span>
+          {(fxConfig.sma20 || interactive) && (
+            <LegendChip
+              label={`SMA(${fxConfig.smaPeriod})`}
+              valueText={fmtLegend(activeLegendBar?.sma20)}
+              color={smaCol}
+              visible={fxConfig.sma20}
+              editableId="sma"
+              interactive={interactive}
+              onToggle={() => onUpdateFx?.({ sma20: !fxConfig.sma20 })}
+              onOpenSettings={() => toggleOpenSettings("sma")}
+            />
           )}
-          {fxConfig.ema200 && (
-            <span className="text-[#A855F7]">EMA(200) {fmtLegend(activeLegendBar?.ema200)}</span>
-          )}
-          {fxConfig.sma20 && (
-            <span className="text-slate-200">
-              SMA({fxConfig.smaPeriod}) {fmtLegend(activeLegendBar?.sma20)}
-            </span>
-          )}
-          {fxConfig.bbMod && (
-            <span className="text-slate-400">
-              BB({fxConfig.bbPeriod},{fxConfig.bbStd}) {fmtLegend(activeLegendBar?.bb_upper)}/
-              {fmtLegend(activeLegendBar?.bb_lower)}
-            </span>
-          )}
-          {multiPane && fxConfig.rsi && (
-            <span className="text-[#10B981]">
-              RSI({fxConfig.rsiPeriod}) {fmtLegend(activeLegendBar?.rsi5, 1)}
-            </span>
-          )}
+          <LegendChip
+            label={`BB(${fxConfig.bbPeriod},${fxConfig.bbStd})`}
+            valueText={`${fmtLegend(activeLegendBar?.bb_upper)}/${fmtLegend(activeLegendBar?.bb_lower)}`}
+            color={bbCol}
+            visible={fxConfig.bbMod}
+            editableId="bb"
+            interactive={interactive}
+            onToggle={() => onUpdateFx?.({ bbMod: !fxConfig.bbMod })}
+            onOpenSettings={() => toggleOpenSettings("bb")}
+          />
           {multiPane && fxConfig.stoch && (
-            <span className="text-[#A855F7]">
+            <span className="text-sky-300">
               Stoch(5) {fmtLegend(activeLegendBar?.stoch5, 1)}
             </span>
           )}
+          {multiPane && (
+            <LegendChip
+              label={`ADX(${fxConfig.adxPeriod})`}
+              valueText={fmtLegend(activeLegendBar?.adx14, 1)}
+              color={adxCol}
+              visible={fxConfig.adxDmi}
+              editableId="adxDmi"
+              interactive={interactive}
+              onToggle={() => onUpdateFx?.({ adxDmi: !fxConfig.adxDmi })}
+              onOpenSettings={() => toggleOpenSettings("adxDmi")}
+            />
+          )}
           {multiPane && fxConfig.adxDmi && (
             <span className="inline-flex items-center gap-1.5">
-              <span className="text-[#F59E0B]">
-                ADX({fxConfig.adxPeriod}) {fmtLegend(activeLegendBar?.adx14, 1)}
+              <span style={{ color: plusDiCol }}>
+                +DI {fmtLegend(activeLegendBar?.plus_di, 1)}
               </span>
-              <span className="text-[#10B981]">+DI {fmtLegend(activeLegendBar?.plus_di, 1)}</span>
-              <span className="text-[#EF4444]">-DI {fmtLegend(activeLegendBar?.minus_di, 1)}</span>
+              <span style={{ color: minusDiCol }}>
+                -DI {fmtLegend(activeLegendBar?.minus_di, 1)}
+              </span>
             </span>
           )}
-          {multiPane && fxConfig.atr && (
-            <span className="text-sky-300">
-              ATR({fxConfig.atrPeriod ?? 5}) {fmtLegend(activeLegendBar?.atr_val)}
-            </span>
+          {multiPane && (fxConfig.atr || interactive) && (
+            <LegendChip
+              label={`ATR(${fxConfig.atrPeriod ?? 5})`}
+              valueText={fmtLegend(activeLegendBar?.atr_val)}
+              color={atrCol}
+              visible={Boolean(fxConfig.atr)}
+              editableId="atr"
+              interactive={interactive}
+              onToggle={() => onUpdateFx?.({ atr: !fxConfig.atr })}
+              onOpenSettings={() => toggleOpenSettings("atr")}
+            />
           )}
           {multiPane && !fxConfig.adxDmi && fxConfig.obv && (
             <span className="text-[#06B6D4]">OBV {obvState}</span>
@@ -944,6 +1171,61 @@ export function LightweightChartPanel({
           </span>
         )}
       </div>
+
+      {/* Dedicated RSI Sub-Pane Legend Bar (TradingView-style inline controls) */}
+      {multiPane && (
+        <div
+          data-testid="chart-rsi-legend"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430]/80 bg-[#0B0F17] px-3 py-1 text-[11px]"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <LegendChip
+              label={`RSI ${fxConfig.rsiPeriod} close`}
+              valueText={fmtLegend(activeLegendBar?.rsi5, 2)}
+              color={rsiCol}
+              visible={fxConfig.rsi}
+              editableId="rsi"
+              interactive={interactive}
+              onToggle={() => onUpdateFx?.({ rsi: !fxConfig.rsi })}
+              onOpenSettings={() => toggleOpenSettings("rsi")}
+            />
+            {fxConfig.rsi && fxConfig.showRsiMa !== false && (
+              <span className="tabular-mono text-[11px]" style={{ color: rsiMaCol }}>
+                SMA({fxConfig.rsiMaPeriod ?? 14}) {fmtLegend(activeLegendBar?.rsi_ma, 2)}
+              </span>
+            )}
+            <span className="text-[10px] text-slate-500">
+              Band {fxConfig.rsiLowerBand ?? 40}–{fxConfig.rsiUpperBand ?? 60}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[10px]">
+            <span
+              className="rounded px-1.5 py-0.5 font-bold text-white"
+              style={{ backgroundColor: bullDivCol }}
+            >
+              Bull
+            </span>
+            <span
+              className="rounded px-1.5 py-0.5 font-bold text-white"
+              style={{ backgroundColor: bearDivCol }}
+            >
+              Bear
+            </span>
+            <span className="text-slate-400">
+              ({fxConfig.divRsiSource === "rsi14" ? "RSI 14" : `RSI ${fxConfig.rsiPeriod}`})
+            </span>
+          </div>
+        </div>
+      )}
+
+      {openSettingsId && onUpdateFx && (
+        <IndicatorSettingsPopover
+          indicatorId={openSettingsId}
+          fxConfig={fxConfig}
+          onUpdate={onUpdateFx}
+          onClose={() => setOpenSettingsId(null)}
+        />
+      )}
 
       {canvasUnavailable ? (
         <div

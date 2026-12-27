@@ -1328,6 +1328,8 @@ def _load_chart_payload_sync(
     bb_period: int = 20,
     bb_std: float = 1.0,
     rsi_period: int = 5,
+    rsi_ma_period: int = 14,
+    div_rsi_source: Literal["active", "rsi14"] = "active",
     adx_period: int = 14,
     atr_period: int = 5,
 ) -> dict[str, Any]:
@@ -1378,9 +1380,16 @@ def _load_chart_payload_sync(
     ema200 = ema(df["close"], 200) if len(df) >= 20 else pd.Series(float("nan"), index=df.index)
     sma20 = sma(df["close"], max(2, sma_period))
     bb = modified_bollinger(df["close"], max(2, bb_period), max(0.2, bb_std))
-    rsi_s = rsi(df["close"], max(2, rsi_period))
-    rsi14_s = rsi(df["close"], 14)
-    div_scan = detect_rsi_divergences(df, rsi_period=14, precomputed_rsi=rsi14_s)
+    safe_rsi_p = max(2, min(rsi_period, 50))
+    safe_rsi_ma_p = max(2, min(rsi_ma_period, 50))
+    rsi_s = rsi(df["close"], safe_rsi_p)
+    rsi_ma_s = sma(rsi_s, safe_rsi_ma_p)
+    rsi14_s = rsi(df["close"], 14) if safe_rsi_p != 14 else rsi_s
+    div_rsi_used = safe_rsi_p if div_rsi_source == "active" else 14
+    div_rsi_series = rsi_s if div_rsi_source == "active" else rsi14_s
+    div_scan = detect_rsi_divergences(
+        df, rsi_period=div_rsi_used, precomputed_rsi=div_rsi_series
+    )
     obv_s = obv(df, closed_only=True)
     adx_p = max(5, adx_period)
     adx_df = (
@@ -1409,6 +1418,7 @@ def _load_chart_payload_sync(
         sma20 = sma20.iloc[cut:]
         bb = bb.iloc[cut:]
         rsi_s = rsi_s.iloc[cut:]
+        rsi_ma_s = rsi_ma_s.iloc[cut:]
         rsi14_s = rsi14_s.iloc[cut:]
         obv_s = obv_s.iloc[cut:]
         adx_df = adx_df.iloc[cut:]
@@ -1432,6 +1442,7 @@ def _load_chart_payload_sync(
     bb_up_vals = _opt_floats(bb["upper"])
     bb_low_vals = _opt_floats(bb["lower"])
     rsi5_vals = _opt_floats(rsi_s)
+    rsi_ma_vals = _opt_floats(rsi_ma_s)
     rsi14_vals = _opt_floats(rsi14_s)
     obv_vals = _opt_floats(obv_s)
     adx14_vals = _opt_floats(adx_df["adx"])
@@ -1478,6 +1489,7 @@ def _load_chart_payload_sync(
             "bb_upper": bb_up_vals[i],
             "bb_lower": bb_low_vals[i],
             "rsi5": rsi5_vals[i],
+            "rsi_ma": rsi_ma_vals[i],
             "rsi14": rsi14_vals[i],
             "obv": obv_vals[i],
             "adx14": adx14_vals[i],
@@ -1498,11 +1510,13 @@ def _load_chart_payload_sync(
     )
 
     first_visible_time = times_sec[0] if times_sec else 0
-    rsi_divergences = [
-        ev.to_dict()
-        for ev in div_scan.events
-        if ev.end_time >= first_visible_time
-    ]
+    rsi_divergences = []
+    for ev in div_scan.events:
+        if ev.end_time >= first_visible_time:
+            item = ev.to_dict()
+            item["tag"] = ev.badge_tag
+            item["rsi_period_used"] = div_rsi_used
+            rsi_divergences.append(item)
     candle_markers = scan_candle_patterns_for_chart(df, max_markers=40)
 
     obv_state = "PENDING_CLOSE" if has_forming else "CLOSED"
@@ -1523,7 +1537,9 @@ def _load_chart_payload_sync(
             "sma_period": sma_period,
             "bb_period": bb_period,
             "bb_std": bb_std,
-            "rsi_period": rsi_period,
+            "rsi_period": safe_rsi_p,
+            "rsi_ma_period": safe_rsi_ma_p,
+            "div_rsi_source": div_rsi_source,
             "adx_period": adx_period,
             "atr_period": atr_period,
         },
@@ -1547,6 +1563,8 @@ async def get_chart_series(
     bb_period: int = 20,
     bb_std: float = 1.0,
     rsi_period: int = 5,
+    rsi_ma_period: int = 14,
+    div_rsi_source: Literal["active", "rsi14"] = "active",
     adx_period: int = 14,
     atr_period: int = 5,
 ) -> dict[str, Any]:
@@ -1573,6 +1591,8 @@ async def get_chart_series(
         bb_period=max(2, min(bb_period, 100)),
         bb_std=max(0.2, min(bb_std, 4.0)),
         rsi_period=max(2, min(rsi_period, 50)),
+        rsi_ma_period=max(2, min(rsi_ma_period, 50)),
+        div_rsi_source=div_rsi_source,
         adx_period=max(5, min(adx_period, 50)),
         atr_period=max(2, min(atr_period, 50)),
     )

@@ -154,6 +154,8 @@ export function ChartInspector({
         bbPeriod: chartFx.bbPeriod,
         bbStd: chartFx.bbStd,
         rsiPeriod: chartFx.rsiPeriod,
+        rsiMaPeriod: chartFx.rsiMaPeriod ?? 14,
+        divRsiSource: chartFx.divRsiSource ?? "active",
         adxPeriod: chartFx.adxPeriod,
         atrPeriod: chartFx.atrPeriod ?? 5,
       })
@@ -184,6 +186,8 @@ export function ChartInspector({
     chartFx.bbPeriod,
     chartFx.bbStd,
     chartFx.rsiPeriod,
+    chartFx.rsiMaPeriod,
+    chartFx.divRsiSource,
     chartFx.adxPeriod,
     chartFx.atrPeriod,
   ]);
@@ -336,6 +340,8 @@ export function ChartInspector({
                     bbPeriod: chartFx.bbPeriod,
                     bbStd: chartFx.bbStd,
                     rsiPeriod: chartFx.rsiPeriod,
+                    rsiMaPeriod: chartFx.rsiMaPeriod ?? 14,
+                    divRsiSource: chartFx.divRsiSource ?? "active",
                     adxPeriod: chartFx.adxPeriod,
                     atrPeriod: chartFx.atrPeriod ?? 5,
                   });
@@ -509,6 +515,7 @@ export function ChartInspector({
                 height={560}
                 obvState={chartData?.obv_state ?? "CLOSED"}
                 fxConfig={chartFx}
+                onUpdateFx={updateChartFx}
                 levels={{
                   direction: effectiveDirection,
                   entryPrice: selectedSignal?.entry_price ?? lastCandle?.close ?? null,

@@ -337,6 +337,7 @@ export interface ChartCandlePoint {
   bb_upper: number | null;
   bb_lower: number | null;
   rsi5: number | null;
+  rsi_ma?: number | null;
   rsi14?: number | null;
   obv: number | null;
   adx14: number | null;
@@ -362,6 +363,8 @@ export interface ChartCandleMarker {
 export interface ChartRsiDivergenceEvent {
   div_type: "REG_BULL" | "REG_BEAR" | "HID_BULL" | "HID_BEAR" | string;
   badge_tag: "BULL_DIV" | "BEAR_DIV" | "HID_BULL" | "HID_BEAR" | string;
+  tag?: string;
+  rsi_period_used?: number;
   start_idx: number;
   end_idx: number;
   confirmed_idx: number;
@@ -385,11 +388,18 @@ export interface ChartSeriesResponse {
   latest_trigger_time_ist?: string | null;
   next_session_date_ist?: string | null;
   entry_window_label?: string | null;
-  params?: Record<string, number>;
+  params?: Record<string, number | string>;
   candles: ChartCandlePoint[];
   candle_markers?: ChartCandleMarker[];
   rsi_divergences?: ChartRsiDivergenceEvent[];
 }
+
+export interface IndicatorStyleOverride {
+  color: string;
+  lineWidth?: 1 | 2 | 3;
+}
+
+export type DivRsiSource = "active" | "rsi14";
 
 export interface ChartFxConfig {
   ema20: boolean;
@@ -412,8 +422,18 @@ export interface ChartFxConfig {
   bbPeriod: number;
   bbStd: number;
   rsiPeriod: number;
+  rsiMaPeriod?: number;
+  rsiUpperBand?: number;
+  rsiLowerBand?: number;
+  divRsiSource?: DivRsiSource;
+  showRsiMa?: boolean;
+  showRsiBands?: boolean;
+  rsiShading?: boolean;
+  showHiddenDivergences?: boolean;
+  showPriceDivLines?: boolean;
   adxPeriod: number;
   atrPeriod?: number;
+  indicatorStyles?: Record<string, IndicatorStyleOverride>;
 }
 
 export interface CatalogStrategyMode {

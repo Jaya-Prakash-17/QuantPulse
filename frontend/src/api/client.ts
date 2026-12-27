@@ -269,6 +269,8 @@ export class QuantPulseApiClient {
       bbPeriod?: number;
       bbStd?: number;
       rsiPeriod?: number;
+      rsiMaPeriod?: number;
+      divRsiSource?: "active" | "rsi14";
       adxPeriod?: number;
       atrPeriod?: number;
     },
@@ -286,6 +288,8 @@ export class QuantPulseApiClient {
       bbPeriod,
       bbStd,
       rsiPeriod,
+      rsiMaPeriod,
+      divRsiSource,
       adxPeriod,
       atrPeriod,
     } = params;
@@ -296,6 +300,8 @@ export class QuantPulseApiClient {
     if (bbPeriod !== undefined) query.set("bb_period", String(bbPeriod));
     if (bbStd !== undefined) query.set("bb_std", String(bbStd));
     if (rsiPeriod !== undefined) query.set("rsi_period", String(rsiPeriod));
+    if (rsiMaPeriod !== undefined) query.set("rsi_ma_period", String(rsiMaPeriod));
+    if (divRsiSource !== undefined) query.set("div_rsi_source", divRsiSource);
     if (adxPeriod !== undefined) query.set("adx_period", String(adxPeriod));
     if (atrPeriod !== undefined) query.set("atr_period", String(atrPeriod));
     const path =

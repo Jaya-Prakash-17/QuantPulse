@@ -342,6 +342,7 @@ export function ScreenerDashboard({
     openSetupAdvisor,
     lastScanTimestamp,
     chartFx,
+    updateChartFx,
     setFxDrawerOpen,
   } = useQuantStore();
 
@@ -549,6 +550,8 @@ export function ScreenerDashboard({
           bbPeriod: chartFx.bbPeriod,
           bbStd: chartFx.bbStd,
           rsiPeriod: chartFx.rsiPeriod,
+          rsiMaPeriod: chartFx.rsiMaPeriod ?? 14,
+          divRsiSource: chartFx.divRsiSource ?? "active",
           adxPeriod: chartFx.adxPeriod,
         },
         controller.signal,
@@ -572,8 +575,10 @@ export function ScreenerDashboard({
     chartFx.adxPeriod,
     chartFx.bbPeriod,
     chartFx.bbStd,
+    chartFx.divRsiSource,
     chartFx.emaFastPeriod,
     chartFx.emaSlowPeriod,
+    chartFx.rsiMaPeriod,
     chartFx.rsiPeriod,
     chartFx.smaPeriod,
     exchange,
@@ -1904,6 +1909,7 @@ export function ScreenerDashboard({
           height={250}
           isLoading={miniLoading}
           fxConfig={chartFx}
+          onUpdateFx={updateChartFx}
           levels={{
             direction: selectedRow?.direction ?? "LONG",
             entryPrice: selectedRow?.entry_price ?? null,

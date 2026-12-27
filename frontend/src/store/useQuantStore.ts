@@ -6,12 +6,29 @@ import type {
   ChartFxConfig,
   Direction,
   Exchange,
+  IndicatorStyleOverride,
   NavScreenId,
   ScreenerSignalRow,
   Segment,
   StyleProfile,
   UniversePreset,
 } from "../types/api";
+
+export const DEFAULT_INDICATOR_STYLES: Record<string, IndicatorStyleOverride> = {
+  emaFast: { color: "#06B6D4", lineWidth: 2 },
+  emaSlow: { color: "#F59E0B", lineWidth: 2 },
+  ema200: { color: "#A855F7", lineWidth: 2 },
+  sma: { color: "#E2E8F0", lineWidth: 1 },
+  bb: { color: "#64748B", lineWidth: 1 },
+  rsi: { color: "#A855F7", lineWidth: 2 },
+  rsiMa: { color: "#EAB308", lineWidth: 1 },
+  divBull: { color: "#22C55E", lineWidth: 2 },
+  divBear: { color: "#EF4444", lineWidth: 2 },
+  adx: { color: "#F59E0B", lineWidth: 2 },
+  plusDi: { color: "#10B981", lineWidth: 1 },
+  minusDi: { color: "#EF4444", lineWidth: 1 },
+  atr: { color: "#06B6D4", lineWidth: 1 },
+};
 
 export const DEFAULT_CHART_FX: ChartFxConfig = {
   ema20: true,
@@ -34,22 +51,83 @@ export const DEFAULT_CHART_FX: ChartFxConfig = {
   bbPeriod: 20,
   bbStd: 1.0,
   rsiPeriod: 5,
+  rsiMaPeriod: 14,
+  rsiUpperBand: 60,
+  rsiLowerBand: 40,
+  divRsiSource: "active",
+  showRsiMa: true,
+  showRsiBands: true,
+  rsiShading: true,
+  showHiddenDivergences: true,
+  showPriceDivLines: false,
   adxPeriod: 14,
   atrPeriod: 5,
+  indicatorStyles: DEFAULT_INDICATOR_STYLES,
 };
 
-function loadPersistedFx(): ChartFxConfig {
+export function mergeChartFx(
+  raw: Partial<ChartFxConfig> | null | undefined,
+  base: ChartFxConfig = DEFAULT_CHART_FX,
+): ChartFxConfig {
+  if (!raw || typeof raw !== "object") {
+    return {
+      ...base,
+      indicatorStyles: { ...DEFAULT_INDICATOR_STYLES, ...(base.indicatorStyles ?? {}) },
+    };
+  }
+  const mergedStyles: Record<string, IndicatorStyleOverride> = {
+    ...DEFAULT_INDICATOR_STYLES,
+    ...(base.indicatorStyles ?? {}),
+  };
+  if (raw.indicatorStyles && typeof raw.indicatorStyles === "object") {
+    for (const [key, val] of Object.entries(raw.indicatorStyles)) {
+      if (val && typeof val === "object" && typeof val.color === "string" && val.color.trim()) {
+        const lw = val.lineWidth;
+        const safeWidth: 1 | 2 | 3 =
+          lw === 1 || lw === 2 || lw === 3
+            ? lw
+            : (mergedStyles[key]?.lineWidth ?? 2);
+        mergedStyles[key] = { color: val.color, lineWidth: safeWidth };
+      }
+    }
+  }
+  const upper =
+    typeof raw.rsiUpperBand === "number" && Number.isFinite(raw.rsiUpperBand)
+      ? Math.max(50, Math.min(95, raw.rsiUpperBand))
+      : (base.rsiUpperBand ?? 60);
+  const lower =
+    typeof raw.rsiLowerBand === "number" && Number.isFinite(raw.rsiLowerBand)
+      ? Math.max(5, Math.min(50, raw.rsiLowerBand))
+      : (base.rsiLowerBand ?? 40);
+  return {
+    ...base,
+    ...raw,
+    rsiMaPeriod:
+      typeof raw.rsiMaPeriod === "number" && Number.isFinite(raw.rsiMaPeriod)
+        ? Math.max(2, Math.min(50, Math.round(raw.rsiMaPeriod)))
+        : (base.rsiMaPeriod ?? 14),
+    rsiUpperBand: Math.max(upper, lower + 1),
+    rsiLowerBand: Math.min(lower, upper - 1),
+    divRsiSource:
+      raw.divRsiSource === "rsi14" || raw.divRsiSource === "active"
+        ? raw.divRsiSource
+        : (base.divRsiSource ?? "active"),
+    indicatorStyles: mergedStyles,
+  };
+}
+
+export function loadPersistedFx(): ChartFxConfig {
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       const raw = window.localStorage.getItem("quantpulse-fx-v2");
       if (raw) {
-        return { ...DEFAULT_CHART_FX, ...(JSON.parse(raw) as Partial<ChartFxConfig>) };
+        return mergeChartFx(JSON.parse(raw) as Partial<ChartFxConfig>, DEFAULT_CHART_FX);
       }
     }
   } catch {
     // Ignore storage read failure
   }
-  return DEFAULT_CHART_FX;
+  return mergeChartFx(null, DEFAULT_CHART_FX);
 }
 
 function savePersistedFx(cfg: ChartFxConfig): void {
@@ -337,14 +415,15 @@ export const useQuantStore = create<QuantStoreState>()(
 
       updateChartFx: (patch) =>
         set((state) => {
-          const next = { ...state.chartFx, ...patch };
+          const next = mergeChartFx(patch, state.chartFx);
           savePersistedFx(next);
           return { chartFx: next };
         }),
 
       resetChartFx: () => {
-        savePersistedFx(DEFAULT_CHART_FX);
-        set({ chartFx: DEFAULT_CHART_FX });
+        const fresh = mergeChartFx(null, DEFAULT_CHART_FX);
+        savePersistedFx(fresh);
+        set({ chartFx: fresh });
       },
     }),
     {

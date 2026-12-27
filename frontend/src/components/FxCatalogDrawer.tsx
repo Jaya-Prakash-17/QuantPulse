@@ -423,6 +423,41 @@ export function FxCatalogDrawer({ api, open, onClose, onOpenStrategiesTab }: FxC
                     </label>
 
                     <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">RSI-MA / Div Source</span>
+                      <div className="flex gap-1">
+                        <input
+                          type="number"
+                          min={2}
+                          max={50}
+                          aria-label="RSI-MA Period"
+                          value={chartFx.rsiMaPeriod ?? 14}
+                          onChange={(e) =>
+                            updateChartFx({
+                              rsiMaPeriod: Math.max(
+                                2,
+                                Math.min(50, Number(e.target.value) || 14),
+                              ),
+                            })
+                          }
+                          className="w-1/3 rounded border border-[#2a3142] bg-[#0b0f17] px-1.5 py-1 text-xs tabular-mono text-white"
+                        />
+                        <select
+                          aria-label="Divergence RSI Source"
+                          value={chartFx.divRsiSource ?? "active"}
+                          onChange={(e) =>
+                            updateChartFx({
+                              divRsiSource: e.target.value as "active" | "rsi14",
+                            })
+                          }
+                          className="w-2/3 rounded border border-[#2a3142] bg-[#0b0f17] px-1 py-1 text-xs text-white"
+                        >
+                          <option value="active">Active RSI</option>
+                          <option value="rsi14">RSI (14)</option>
+                        </select>
+                      </div>
+                    </label>
+
+                    <label className="space-y-1">
                       <span className="text-[11px] text-slate-400">ATR Period (5 vs 14)</span>
                       <select
                         aria-label="ATR Period"

@@ -306,8 +306,11 @@ def detect_rsi_divergences(
     lows = closed["low"].to_numpy(dtype=float)
     highs = closed["high"].to_numpy(dtype=float)
     times = (
-        pd.to_datetime(closed["bar_open_time"], utc=True).astype("int64") // 10**9
-    ).to_numpy(dtype=np.int64)
+        pd.to_datetime(closed["bar_open_time"], utc=True)
+        .dt.as_unit("s")
+        .astype("int64")
+        .to_numpy(dtype=np.int64)
+    )
 
     events: list[DivergenceEvent] = []
     prev_low_p: int | None = None
