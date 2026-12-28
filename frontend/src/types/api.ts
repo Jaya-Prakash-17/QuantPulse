@@ -227,6 +227,22 @@ export interface RankAuditItem {
   detail: string;
 }
 
+export interface ConfluenceMatchSummary {
+  strategy_key: string;
+  strategy_label: string;
+  preset_name: string;
+  audit_tier: "TIER_S" | "TIER_A" | "TIER_B" | "TIER_C" | "TIER_F" | string;
+  style_profile: string;
+  exec_tf: string;
+  timeframe_stack: string;
+  direction: Direction | string;
+  suitability_verdict: "BUY_NOW" | "WAIT_BREAKOUT" | "WATCHLIST" | string;
+  entry_price: number | null;
+  stop_loss: number | null;
+  tp1_price: number | null;
+  rr_ratio: number | null;
+}
+
 export interface ScreenerSignalRow {
   id?: number;
   symbol: string;
@@ -293,6 +309,8 @@ export interface ScreenerSignalRow {
   candle_pattern?: string;
   reason_summary?: string;
   multi_strategy_confluence_count?: number;
+  confluence_matches?: ConfluenceMatchSummary[];
+  opposing_strategy_matches?: ConfluenceMatchSummary[];
 }
 
 export interface NiftyRegimeStatus {

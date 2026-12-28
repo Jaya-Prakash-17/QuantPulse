@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.70] - 2026-12-28
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.5** (off `9f2bbe2`) — zero-latency `ALL_STRATEGIES` multi-strategy confluence breakdown (`_resolve_confluence_timeframes()`, `_attach_confluence_metadata()` in `backend/app/routers/screener.py`, `ConfluenceMatchSummary`, clickable `{confCount}×` badge tooltip, interactive `confluence-breakdown-card` with Tier-S/A vs `Secondary Only` badge, timeframe stack, `Entry / SL / TP1 / R:R`, row-switching into Split Inspector/Ticket, and `opposing-confluence-warning`). Verified `ruff` clean, `mypy` `80` files clean, `396/396` pytest (`live_db_count_after_suite: 2`), `tsc` `0`, `35/35` Vitest (`8/8` files), `vite build` `6.46s`.
+
 ## [2.0.69] - 2026-12-28
 ### Added, Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.4** (off `ffe470f`) — manual `OPEN`/`CLOSED` Trade Book entries (`POST /api/v1/paper/trades/manual`, `RiskJournalScreen` modal w/ auto F&O lot snapping), startup (`reconcile_paper_on_startup=True` in `create_app()`) & post-sync (`_run_post_sync_reconcile()`) TP/SL auto-reconciliation + `last-reconcile-pill` + `stage-lifecycle-hint`, `NSE/FNO` data lake hygiene (`MIDCPNIFTY`/`NIFTYFPI` purged, `NIFTYFPI` `QUARANTINED`, all 8 overnight jumps healed + `config/corporate_actions_overrides.csv` + `_scan_lake_hygiene()` permanent guard), `options_backtest.py` skipped-snapshot bonus range fix, and tightened `opposing_divergence_blocked > 0` parity test. Verified `ruff` clean (repo scripts/backend), `mypy` `80` files clean, `395/395` pytest (`live_db_count_after_suite: 2`), `audit_db_consistency.py` (`FNO bad_ohlc=0`, `CASH bad_ohlc=0`, `FNO >45% unhealed_gaps=0`, `11/11` golden PASS, `201/223`), `tsc` `0`, `34/34` Vitest, `vite build` `1.21s`.

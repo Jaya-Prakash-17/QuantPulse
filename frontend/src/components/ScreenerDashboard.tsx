@@ -37,6 +37,7 @@ import { useQuantStore } from "../store/useQuantStore";
 import type {
   ChartCandlePoint,
   CircuitState,
+  ConfluenceMatchSummary,
   Direction,
   Exchange,
   LiveTickItem,
@@ -76,6 +77,83 @@ const STRATEGY_LABELS: Record<string, string> = {
   range_retest: "Range Breakout Retest",
   ema_score_leader: "3-TF EMA Score (0-3)",
 };
+
+function auditTierBadgeClass(tier: string): string {
+  switch (tier) {
+    case "TIER_S":
+      return "border-emerald-500/50 bg-emerald-500/20 text-emerald-200";
+    case "TIER_A":
+      return "border-cyan-500/50 bg-cyan-500/20 text-cyan-200";
+    case "TIER_B":
+      return "border-amber-500/50 bg-amber-500/20 text-amber-200";
+    case "TIER_F":
+      return "border-rose-500/50 bg-rose-500/20 text-rose-200";
+    default:
+      return "border-slate-500/40 bg-slate-500/15 text-slate-300";
+  }
+}
+
+function verdictBadgeClass(verdict: string): string {
+  if (verdict === "BUY_NOW") return "border-emerald-500/50 bg-emerald-500/20 text-emerald-200";
+  if (verdict === "WAIT_BREAKOUT") return "border-amber-500/50 bg-amber-500/20 text-amber-200";
+  return "border-cyan-500/40 bg-cyan-500/15 text-cyan-200";
+}
+
+function fallbackTimeframePair(strategyKey: string, styleProfile: string): [string, string] {
+  if (
+    strategyKey === "gfs_standard" ||
+    strategyKey === "gfs_advance" ||
+    strategyKey === "ema_score_leader"
+  ) {
+    return ["1D", "1M → 1W → 1D"];
+  }
+  if (styleProfile === "swing_core") return ["1H", "1D → 1H → 1H"];
+  if (styleProfile === "trend_invest") return ["1D", "1M → 1W → 1D"];
+  if (styleProfile === "positional") return ["1D", "1W → 1D → 1D"];
+  if (styleProfile === "day_trading") return ["3m", "1H → 15m → 3m"];
+  if (styleProfile === "scalping") return ["1m", "15m → 5m → 1m"];
+  return ["1D", "1M → 1W → 1D"];
+}
+
+function resolveConfluenceMatches(
+  row: ScreenerSignalRow | null,
+  allSignals: ScreenerSignalRow[],
+): ConfluenceMatchSummary[] {
+  if (!row) return [];
+  if (row.confluence_matches && row.confluence_matches.length > 0) {
+    return row.confluence_matches;
+  }
+  const byKey = new Map<string, ConfluenceMatchSummary>();
+  for (const s of allSignals) {
+    if (s.symbol !== row.symbol || s.direction !== row.direction) continue;
+    const sk = s.strategy_key ?? "";
+    if (!sk || byKey.has(sk)) continue;
+    const [execTf, tfStack] = fallbackTimeframePair(sk, String(s.style_profile ?? ""));
+    byKey.set(sk, {
+      strategy_key: sk,
+      strategy_label: s.strategy_label ?? STRATEGY_LABELS[sk] ?? sk,
+      preset_name: s.preset_name ?? "Audit Default",
+      audit_tier: s.audit_tier ?? "",
+      style_profile: String(s.style_profile ?? ""),
+      exec_tf: execTf,
+      timeframe_stack: tfStack,
+      direction: s.direction,
+      suitability_verdict:
+        s.suitability_verdict ?? (s.status === "SIGNAL_FIRED" ? "BUY_NOW" : "WATCHLIST"),
+      entry_price: s.entry_price,
+      stop_loss: s.stop_loss,
+      tp1_price: s.tp1_price ?? s.lot1_target,
+      rr_ratio: s.rr_ratio ?? null,
+    });
+  }
+  return Array.from(byKey.values());
+}
+
+function formatConfluenceTooltip(matches: ConfluenceMatchSummary[], direction: string): string {
+  if (matches.length === 0) return "";
+  const list = matches.map((m) => `${m.strategy_label} [${m.exec_tf}]`).join(", ");
+  return `${matches.length}× ${direction}: ${list}`;
+}
 
 function renderRsiDivBadge(tag?: string) {
   if (!tag || tag === "NONE") return null;
@@ -380,6 +458,7 @@ export function ScreenerDashboard({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const ticketDrawerRef = useRef<HTMLDivElement | null>(null);
+  const confluenceCardRef = useRef<HTMLDivElement | null>(null);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
 
@@ -1584,6 +1663,12 @@ export function ScreenerDashboard({
                         ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
                         : "border-cyan-500/40 bg-cyan-500/15 text-cyan-200";
                   const confCount = item.multi_strategy_confluence_count ?? 1;
+                  const rowConfMatches =
+                    confCount >= 2 ? resolveConfluenceMatches(item, screenerSignals) : [];
+                  const confTooltip =
+                    rowConfMatches.length >= 2
+                      ? formatConfluenceTooltip(rowConfMatches, item.direction)
+                      : `Matches ${confCount} strategies in the same direction`;
                   const tp1 = item.tp1_price ?? item.lot1_target;
                   const tp2 = item.tp2_price ?? null;
                   return (
@@ -1614,12 +1699,24 @@ export function ScreenerDashboard({
                             {item.direction}
                           </span>
                           {confCount >= 2 && (
-                            <span
-                              title={`Matches ${confCount} strategies in the same direction`}
-                              className="rounded border border-purple-400/50 bg-purple-500/20 px-1 py-0.5 text-[9px] font-bold text-purple-200"
+                            <button
+                              type="button"
+                              data-testid={`confluence-badge-${item.symbol}-${item.direction}`}
+                              title={confTooltip}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedRowKey(rowKey);
+                                setScreenerSelectedSymbol(item.symbol);
+                                setTicketDirectionOverride(null);
+                                confluenceCardRef.current?.scrollIntoView?.({
+                                  behavior: "smooth",
+                                  block: "nearest",
+                                });
+                              }}
+                              className="rounded border border-purple-400/50 bg-purple-500/20 px-1 py-0.5 text-[9px] font-bold text-purple-200 transition hover:border-purple-300 hover:bg-purple-500/35"
                             >
                               {confCount}×
-                            </span>
+                            </button>
                           )}
                         </div>
                       </td>
@@ -1825,6 +1922,26 @@ export function ScreenerDashboard({
         triggerTimeIst: miniCandles[miniCandles.length - 1]?.trigger_time_ist ?? null,
       });
 
+  const activeConfluenceMatches = useMemo(
+    () => (isAllStrategies ? resolveConfluenceMatches(selectedRow, screenerSignals) : []),
+    [isAllStrategies, selectedRow, screenerSignals],
+  );
+  const activeOpposingMatches = useMemo(
+    () => (isAllStrategies ? (selectedRow?.opposing_strategy_matches ?? []) : []),
+    [isAllStrategies, selectedRow],
+  );
+  const showConfluenceCard =
+    isAllStrategies &&
+    selectedRow !== null &&
+    (activeConfluenceMatches.length >= 2 || activeOpposingMatches.length > 0);
+  const tier1ConfluenceCount = useMemo(
+    () =>
+      activeConfluenceMatches.filter(
+        (m) => m.audit_tier === "TIER_S" || m.audit_tier === "TIER_A",
+      ).length,
+    [activeConfluenceMatches],
+  );
+
   const splitChartPane = (
     <aside className="flex h-full flex-col gap-3">
       <div className="bento-card p-3">
@@ -1901,6 +2018,116 @@ export function ScreenerDashboard({
             <span className="tabular-mono font-medium text-emerald-300">
               {splitTriggerMeta.nextSessionLabel}
             </span>
+          </div>
+        )}
+        {showConfluenceCard && selectedRow && (
+          <div
+            ref={confluenceCardRef}
+            data-testid="confluence-breakdown-card"
+            className="mb-2 rounded-lg border border-purple-500/35 bg-[#0B0F17] p-2.5 text-[11px]"
+          >
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-semibold text-purple-100">
+                {selectedRow.symbol} • {activeConfluenceMatches.length}× {selectedRow.direction}{" "}
+                Confluence
+              </span>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${
+                  tier1ConfluenceCount > 0
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                    : "border-amber-500/50 bg-amber-500/15 text-amber-200"
+                }`}
+              >
+                {tier1ConfluenceCount > 0
+                  ? `${tier1ConfluenceCount} Tier-S/A`
+                  : "Secondary Only"}
+              </span>
+            </div>
+            {activeConfluenceMatches.length >= 2 && (
+              <div className="space-y-1">
+                {activeConfluenceMatches.map((m) => {
+                  const isActiveMatch =
+                    m.strategy_key === selectedRow.strategy_key &&
+                    m.direction === selectedRow.direction;
+                  const matchKey = `${selectedRow.symbol}|${m.strategy_key}|${m.direction}`;
+                  return (
+                    <button
+                      key={matchKey}
+                      type="button"
+                      data-testid={`confluence-row-${m.strategy_key}`}
+                      onClick={() => {
+                        setSelectedRowKey(matchKey);
+                        setScreenerSelectedSymbol(selectedRow.symbol);
+                        setTicketDirectionOverride(null);
+                      }}
+                      className={`flex w-full flex-col gap-1 rounded border px-2 py-1.5 text-left transition ${
+                        isActiveMatch
+                          ? "border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/30"
+                          : "border-[#1E2430] bg-[#111827]/70 hover:border-purple-400/50"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="flex flex-wrap items-center gap-1.5 font-medium text-slate-100">
+                          <span>{m.strategy_label}</span>
+                          {m.audit_tier && (
+                            <span
+                              className={`rounded border px-1 py-0.5 text-[9px] font-bold ${auditTierBadgeClass(m.audit_tier)}`}
+                            >
+                              {m.audit_tier.replace("_", " ")}
+                            </span>
+                          )}
+                          <span className="tabular-mono rounded border border-slate-600/50 bg-slate-800/70 px-1 py-0.5 text-[9px] text-cyan-200">
+                            {m.exec_tf} • {m.timeframe_stack.replace(/\s*→\s*/g, "→")}
+                          </span>
+                        </span>
+                        <span
+                          className={`rounded border px-1 py-0.5 text-[9px] font-bold ${verdictBadgeClass(m.suitability_verdict)}`}
+                        >
+                          {m.suitability_verdict}
+                        </span>
+                      </div>
+                      <div className="tabular-mono flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-300">
+                        <span>
+                          E:{" "}
+                          <strong className="text-white">
+                            {m.entry_price !== null ? `₹${formatNum(m.entry_price)}` : "—"}
+                          </strong>
+                        </span>
+                        <span>
+                          SL:{" "}
+                          <strong className="text-rose-300">
+                            {m.stop_loss !== null ? `₹${formatNum(m.stop_loss)}` : "—"}
+                          </strong>
+                        </span>
+                        <span>
+                          TP1:{" "}
+                          <strong className="text-emerald-300">
+                            {m.tp1_price !== null ? `₹${formatNum(m.tp1_price)}` : "—"}
+                          </strong>
+                        </span>
+                        <span>
+                          R:R:{" "}
+                          <strong className="text-cyan-300">
+                            {m.rr_ratio != null ? `${m.rr_ratio.toFixed(2)}R` : "—"}
+                          </strong>
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {activeOpposingMatches.length > 0 && (
+              <div
+                data-testid="opposing-confluence-warning"
+                className="mt-1.5 rounded border border-amber-500/40 bg-amber-950/35 px-2 py-1 text-[10px] text-amber-200"
+              >
+                Opposing signal:{" "}
+                {activeOpposingMatches
+                  .map((op) => `${op.strategy_label} (${op.direction} [${op.exec_tf}])`)
+                  .join(", ")}
+              </div>
+            )}
           </div>
         )}
         <LightweightChartPanel

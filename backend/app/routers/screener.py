@@ -658,6 +658,81 @@ def _scan_chunk_single_strategy_worker(
     return out
 
 
+def _resolve_confluence_timeframes(strategy_key: str, style_profile: str) -> tuple[str, str]:
+    """Return (exec_tf, timeframe_stack) safely for ALL_STRATEGIES confluence summaries."""
+    if strategy_key in GFS_STRATEGY_KEYS or strategy_key == "ema_score_leader":
+        return "1D", "1M → 1W → 1D"
+    try:
+        tf = STYLE_MATRIX[StyleProfile(style_profile)]
+        return tf.exec_tf, f"{tf.trend_tf} → {tf.momentum_tf} → {tf.exec_tf}"
+    except ValueError:
+        return "1D", "1M → 1W → 1D"
+
+
+def _attach_confluence_metadata(all_rows_multi: list[dict[str, Any]]) -> None:
+    """Attach same-direction and opposing-direction match summaries in O(N) time."""
+    by_sym_dir: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for r in all_rows_multi:
+        sym = str(r["symbol"])
+        direction = str(r["direction"])
+        strat_key = str(r["strategy_key"])
+        style_str = str(r.get("style_profile") or "")
+        exec_tf, tf_stack = _resolve_confluence_timeframes(strat_key, style_str)
+        summary: dict[str, Any] = {
+            "strategy_key": strat_key,
+            "strategy_label": str(r.get("strategy_label") or strat_key),
+            "preset_name": str(r.get("preset_name") or "Audit Default"),
+            "audit_tier": str(r.get("audit_tier") or ""),
+            "style_profile": style_str,
+            "exec_tf": exec_tf,
+            "timeframe_stack": tf_stack,
+            "direction": direction,
+            "suitability_verdict": str(r.get("suitability_verdict") or ""),
+            "entry_price": r.get("entry_price"),
+            "stop_loss": r.get("stop_loss"),
+            "tp1_price": r.get("tp1_price") or r.get("lot1_target"),
+            "rr_ratio": r.get("rr_ratio"),
+        }
+        bucket = by_sym_dir.setdefault((sym, direction), {})
+        prev = bucket.get(strat_key)
+        rank_new = (
+            AUDIT_TIER_RANK.get(summary["audit_tier"], 9),
+            _SUITABILITY_RANK.get(summary["suitability_verdict"], 9),
+            strat_key,
+        )
+        if prev is None:
+            bucket[strat_key] = summary
+        else:
+            rank_prev = (
+                AUDIT_TIER_RANK.get(str(prev["audit_tier"]), 9),
+                _SUITABILITY_RANK.get(str(prev["suitability_verdict"]), 9),
+                strat_key,
+            )
+            if rank_new < rank_prev:
+                bucket[strat_key] = summary
+
+    sorted_by_sym_dir: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for key, strat_map in by_sym_dir.items():
+        sorted_by_sym_dir[key] = sorted(
+            strat_map.values(),
+            key=lambda m: (
+                AUDIT_TIER_RANK.get(str(m["audit_tier"]), 9),
+                _SUITABILITY_RANK.get(str(m["suitability_verdict"]), 9),
+                str(m["strategy_key"]),
+            ),
+        )
+
+    for r in all_rows_multi:
+        sym = str(r["symbol"])
+        direction = str(r["direction"])
+        opp_dir = "SHORT" if direction == "LONG" else "LONG"
+        same_dir_matches = list(sorted_by_sym_dir.get((sym, direction), []))
+        opp_dir_matches = list(sorted_by_sym_dir.get((sym, opp_dir), []))
+        r["multi_strategy_confluence_count"] = len(same_dir_matches)
+        r["confluence_matches"] = same_dir_matches
+        r["opposing_strategy_matches"] = opp_dir_matches
+
+
 def _attach_lot_metadata(
     rows: list[dict[str, Any]],
     *,
@@ -1038,15 +1113,7 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
             )
             all_rows_multi = [r for batch in chunk_results for r in batch]
         _attach_lot_metadata(all_rows_multi, segment=payload.segment, lot_map=lot_map)
-
-        # Compute multi-strategy confluence count per (symbol, direction)
-        confluence: dict[tuple[str, str], set[str]] = {}
-        for r in all_rows_multi:
-            ck = (str(r["symbol"]), str(r["direction"]))
-            confluence.setdefault(ck, set()).add(str(r["strategy_key"]))
-        for r in all_rows_multi:
-            ck = (str(r["symbol"]), str(r["direction"]))
-            r["multi_strategy_confluence_count"] = len(confluence.get(ck, set()))
+        _attach_confluence_metadata(all_rows_multi)
 
         all_rows_multi.sort(
             key=lambda r: (

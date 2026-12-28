@@ -220,3 +220,146 @@ def test_all_strategies_scan_loads_each_interval_once_per_symbol(
     assert [order_map[v] for v in verdicts] == sorted(order_map[v] for v in verdicts)
     # Rejected gfs_standard must be omitted from ALL-Strategies opportunity rows
     assert all(r["strategy_key"] != "gfs_standard" for r in rows)
+
+
+def test_all_strategies_attaches_confluence_and_opposing_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2.9.5: ALL_STRATEGIES attaches sorted confluence_matches & opposing_strategy_matches."""
+    sample = _synth_bars(35)
+
+    def _fake_read(
+        exchange: str,
+        segment: str,
+        interval: str,
+        symbol: str,
+        *,
+        tail_rows: int | None = None,
+    ) -> pd.DataFrame:
+        return sample
+
+    def _fake_eval(**kwargs: Any) -> dict[str, Any]:
+        sk = kwargs["strategy_key"]
+        d = kwargs["direction"]
+        # 3 LONG primary strategies + 1 SHORT secondary conflict
+        if d == "LONG" and sk in ("master_mtf_custom", "sahil_5param", "gfs_standard"):
+            status = "SIGNAL_FIRED" if sk != "gfs_standard" else "WATCHING"
+            conf = "CONFIRMED" if sk == "master_mtf_custom" else "NONE"
+            return {
+                "symbol": kwargs["symbol"],
+                "segment": kwargs["segment"],
+                "strategy_key": sk,
+                "style_profile": kwargs["style"].value,
+                "direction": d,
+                "bar_state": "CONFIRMED",
+                "is_confirmed_entry": status == "SIGNAL_FIRED",
+                "status": status,
+                "rejection_reason": None,
+                "tf_score": 3,
+                "adx_14": 31.0,
+                "rsi_5": 25.0,
+                "atr_value": 2.0,
+                "obv_status": "PASS",
+                "price_action_tag": "MORNING_STAR",
+                "confirm_status": conf,
+                "entry_price": 100.0,
+                "stop_loss": 95.0,
+                "lot1_target": 110.0,
+                "bar_close_time_utc": datetime(
+                    date.today().year, 12, 22, 10, 0, tzinfo=UTC
+                ).isoformat(),
+                "divergence_priority": 1,
+                "regime_status": "REGIME_OK",
+            }
+        if d == "SHORT" and sk == "adx_3atr_swing":
+            return {
+                "symbol": kwargs["symbol"],
+                "segment": kwargs["segment"],
+                "strategy_key": sk,
+                "style_profile": kwargs["style"].value,
+                "direction": d,
+                "bar_state": "CONFIRMED",
+                "is_confirmed_entry": True,
+                "status": "SIGNAL_FIRED",
+                "rejection_reason": None,
+                "tf_score": 0,
+                "adx_14": 34.0,
+                "rsi_5": 78.0,
+                "atr_value": 2.0,
+                "obv_status": "PASS",
+                "price_action_tag": "EVENING_STAR",
+                "confirm_status": "CONFIRMED",
+                "entry_price": 100.0,
+                "stop_loss": 105.0,
+                "lot1_target": 90.0,
+                "bar_close_time_utc": datetime(
+                    date.today().year, 12, 22, 10, 0, tzinfo=UTC
+                ).isoformat(),
+                "divergence_priority": 0,
+                "regime_status": "REGIME_OK",
+            }
+        return {
+            "symbol": kwargs["symbol"],
+            "segment": kwargs["segment"],
+            "strategy_key": sk,
+            "style_profile": kwargs["style"].value,
+            "direction": d,
+            "bar_state": "CONFIRMED",
+            "status": "REJECTED",
+            "bar_close_time_utc": datetime(
+                date.today().year, 12, 22, 10, 0, tzinfo=UTC
+            ).isoformat(),
+        }
+
+    monkeypatch.setattr(scr_mod, "read_candles", _fake_read)
+    monkeypatch.setattr(scr_mod, "evaluate_scanner_strategy", _fake_eval)
+    monkeypatch.setattr(scr_mod, "get_split_suspect_symbols", lambda: set())
+    monkeypatch.setattr(scr_mod, "load_nifty_daily_regime_df", lambda _ex: pd.DataFrame())
+    monkeypatch.setattr(scr_mod, "get_fno_lot_map", lambda **_kw: {})
+
+    app = create_app(enable_lockfile=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        token = client.get("/api/v1/system/session").json()["csrf_token"]
+        resp = client.post(
+            "/api/v1/screener/scan",
+            headers={"X-QuantPulse-Token": token},
+            json={
+                "symbols": ["TCS"],
+                "segment": "FNO",
+                "strategy_key": "ALL_STRATEGIES",
+                "style_profile": "positional",
+                "directions": ["LONG", "SHORT"],
+                "include_secondary_scanners": True,
+            },
+        )
+        assert resp.status_code == 200
+        rows = resp.json()["signals"]
+
+    long_rows = [r for r in rows if r["direction"] == "LONG"]
+    short_rows = [r for r in rows if r["direction"] == "SHORT"]
+    assert len(long_rows) == 3
+    assert len(short_rows) == 1
+
+    sample_long = long_rows[0]
+    assert sample_long["multi_strategy_confluence_count"] == 3
+    matches = sample_long["confluence_matches"]
+    assert len(matches) == 3
+    assert [m["strategy_key"] for m in matches] == [
+        "master_mtf_custom",
+        "sahil_5param",
+        "gfs_standard",
+    ]
+    by_k = {m["strategy_key"]: m for m in matches}
+    assert by_k["master_mtf_custom"]["exec_tf"] == "1D"
+    assert by_k["master_mtf_custom"]["timeframe_stack"] == "1W → 1D → 1D"
+    assert by_k["master_mtf_custom"]["audit_tier"] == "TIER_S"
+    assert by_k["gfs_standard"]["exec_tf"] == "1D"
+    assert by_k["gfs_standard"]["timeframe_stack"] == "1M → 1W → 1D"
+    assert by_k["master_mtf_custom"]["tp1_price"] == 110.0
+    assert by_k["master_mtf_custom"]["rr_ratio"] == 2.0
+
+    # Opposing SHORT match surfaced cleanly on LONG rows and vice-versa
+    assert len(sample_long["opposing_strategy_matches"]) == 1
+    assert sample_long["opposing_strategy_matches"][0]["strategy_key"] == "adx_3atr_swing"
+    assert sample_long["opposing_strategy_matches"][0]["direction"] == "SHORT"
+    assert len(short_rows[0]["opposing_strategy_matches"]) == 3
