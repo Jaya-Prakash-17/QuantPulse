@@ -148,13 +148,26 @@ def test_parquet_lru_cache_mtime_invalidation_and_eviction(
     assert len(parquet_store._PARQUET_CACHE) == 0
 
 
+def _slice_v22a2_window(df: pd.DataFrame | None) -> pd.DataFrame | None:
+    """Slice Parquet frames to the frozen V2.2a.2 baseline span (2020-01-01..2026-12-24)."""
+    if df is None or df.empty:
+        return df
+    ts = pd.to_datetime(df["bar_open_time"], utc=True)
+    mask = (ts >= pd.Timestamp("2020-01-01T00:00:00Z")) & (
+        ts < pd.Timestamp("2026-12-25T00:00:00Z")
+    )
+    return df.loc[mask].reset_index(drop=True)
+
+
 def test_five_symbol_bit_for_bit_parity_against_v22a2_baseline() -> None:
     if not parquet_path("NSE", "FNO", "1H", "NIFTY").is_file():
         pytest.skip("Local F&O Parquet lake not present in this environment.")
 
     clear_parquet_cache()
     eng = BacktestEngine()
-    nifty_reg = precompute_regime_arrays(load_nifty_daily_regime_df("NSE"))
+    nifty_raw = _slice_v22a2_window(load_nifty_daily_regime_df("NSE"))
+    assert nifty_raw is not None
+    nifty_reg = precompute_regime_arrays(nifty_raw)
     symbols = ("NIFTY", "BANKNIFTY", "RELIANCE", "FORCEMOT", "INDIGO")
 
     for sym in symbols:
@@ -166,25 +179,30 @@ def test_five_symbol_bit_for_bit_parity_against_v22a2_baseline() -> None:
             t_df, m_df, e_df, eod_fb, d_df, w_df, mo_df = _load_mtf_frames(
                 "NSE", "FNO", sym, StyleProfile.SWING_CORE, strategy_key=skey
             )
+            t_win = _slice_v22a2_window(t_df)
+            m_win = _slice_v22a2_window(m_df)
+            e_win = _slice_v22a2_window(e_df)
+            assert t_win is not None and m_win is not None and e_win is not None
             rep = eng.run(
                 symbol=sym,
                 segment="FNO",
                 exchange="NSE",
                 strategy_key=skey,
                 style=StyleProfile.SWING_CORE,
-                trend_df=t_df,
-                momentum_df=m_df,
-                exec_df=e_df,
+                trend_df=t_win,
+                momentum_df=m_win,
+                exec_df=e_win,
                 initial_capital=1_000_000,
                 lot_size=lot,
                 directions=("LONG", "SHORT"),
                 run_mc=False,
                 start_date=date(2020, 1, 1),
+                end_date=date(2026, 12, 24),
                 eod_fallback_used=eod_fb,
                 sahil_params=params,
-                daily_df=d_df,
-                weekly_df=w_df,
-                monthly_df=mo_df,
+                daily_df=_slice_v22a2_window(d_df),
+                weekly_df=_slice_v22a2_window(w_df),
+                monthly_df=_slice_v22a2_window(mo_df),
                 nifty_regime_arrays=nifty_reg if skey == "master_mtf_custom" else None,
             )
             key = f"{sym}|{skey}"

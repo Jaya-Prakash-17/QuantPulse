@@ -196,6 +196,8 @@ def parse_cm_bhavcopy_zip(
             continue
         if op is None or hi is None or lo is None or cl is None:
             continue
+        if op <= 0 or hi <= 0 or lo <= 0 or cl <= 0:
+            continue
 
         parsed[sym] = {
             "bar_open_time": open_utc,
@@ -255,6 +257,8 @@ def parse_fo_bhavcopy_zip(
         if symbols_filter is not None and sym not in symbols_filter:
             continue
         if op is None or hi is None or lo is None or cl is None:
+            continue
+        if op <= 0 or hi <= 0 or lo <= 0 or cl <= 0:
             continue
 
         row_dict: dict[str, object] = {

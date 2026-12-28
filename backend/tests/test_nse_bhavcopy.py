@@ -104,6 +104,25 @@ class TestBhavcopyParsingAndSync:
         assert parsed_fo_u["SBIN"]["close"] == 864.0
         assert parsed_fo_u["SBIN"]["oi"] == 2_600_000
 
+    def test_parse_cm_and_fo_drops_nonpositive_ohlc_settlement_rows(self) -> None:
+        udiff_cm = _make_zip(
+            "BhavCopy_NSE_CM_0_0_0_20261224_F_0000.csv",
+            "TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
+            "2026-12-24,DEADSTK,EQ,0,0,0,100.0,0\n"
+            "2026-12-24,LIVESTK,EQ,100,102,99,101,50000\n",
+        )
+        parsed_cm = parse_cm_bhavcopy_zip(udiff_cm, date(2026, 12, 24))
+        assert set(parsed_cm.keys()) == {"LIVESTK"}
+
+        udiff_fo = _make_zip(
+            "BhavCopy_NSE_FO_0_0_0_20261224_F_0000.csv",
+            "TradDt,FinInstrmTp,TckrSymb,XpryDt,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol,OpnIntrst\n"
+            "2026-12-24,IDF,NIFTYFPI,2026-12-29,0,0,0,1606.9,0,100\n"
+            "2026-12-24,IDF,NIFTY,2026-12-29,25500,25600,25400,25550,12000,900000\n",
+        )
+        parsed_fo = parse_fo_bhavcopy_zip(udiff_fo, date(2026, 12, 24))
+        assert set(parsed_fo.keys()) == {"NIFTY"}
+
     async def test_sync_date_range_handles_holidays_checkpoints_and_htf_rebuild(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

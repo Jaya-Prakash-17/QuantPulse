@@ -17,3 +17,5 @@ INDIAMART,2023-06-21,BONUS,1:1 Bonus Issue,2.0,V2.9.4 healed pre-ex NSE/FNO & NS
 IPCALAB,2022-01-10,SPLIT,2:1 Split,2.0,V2.9.4 healed pre-ex NSE/FNO & NSE/CASH OHLCV
 PEL,2022-08-30,DEMERGER,Piramal Pharma Demerger,1.849131,V2.9.4 SPOS back-adjusted pre-demerger OHLC (no vol scale)
 PATANJALI,2020-01-27,MANUAL_OVERRIDE,IBC Relisting (pre-2020-01-27 vol=0 purged),1.0,Ruchi Soya 18 suspended zero-volume bars before relisting removed
+ADANIENT,2015-06-03,DEMERGER,Ports/Power/Trans Demerger,1.632633,June 2015 composite demerger (no NSE pre-open); pre-ex OHLC SPOS-adjusted & 2015-06-03 cum-entitlement open/high clamped to close 59.8029
+CDSL,2017-06-30,BONUS,1:1 Bonus (listing-day Yahoo lag),2.0,Listing-day 2017-06-30 unadjusted OHLC halved & vol doubled to match 2017-07-03
