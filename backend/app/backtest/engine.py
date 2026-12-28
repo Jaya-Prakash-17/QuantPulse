@@ -18,6 +18,7 @@ from __future__ import annotations
 import calendar
 import copy
 import hashlib
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -179,6 +180,8 @@ class SimulatedBacktestTrade:
     rollover_slippage: float = 0.0
     actual_risk_rupees: float = 0.0
     trade_r: float = 0.0
+    lot_size: int = 1
+    lot_source: str = "STATIC"
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +260,8 @@ class _OpenPosition:
     rollover_slippage: float = 0.0
     actual_risk_rupees: float = 0.0
     trade_r: float = 0.0
+    lot_size: int = 1
+    lot_source: str = "STATIC"
     rolled_expiries: set[date] = field(default_factory=set)
 
 
@@ -329,6 +334,8 @@ class BacktestEngine:
         risk_capital_mode: RiskCapitalMode = RiskCapitalMode.CONSERVATIVE,
         nifty_daily_df: pd.DataFrame | None = None,
         nifty_regime_arrays: RegimeArrays | None = None,
+        historical_lot_mode: Literal["static", "historical"] = "static",
+        lot_size_resolver: Callable[[date, float], tuple[int, str]] | None = None,
     ) -> BacktestReport:
         """Execute full historical replay over closed execution bars."""
         if sahil_params is not None:
@@ -757,7 +764,7 @@ class BacktestEngine:
                             price=b_close,
                             quantity=open_qty,
                             trade_date=trade_dt,
-                            lot_size=lot_size,
+                            lot_size=position.lot_size,
                             tick_size=tick_size,
                             exchange=exchange,
                             basis_pct=rollover_basis_pct,
@@ -910,6 +917,19 @@ class BacktestEngine:
                             risk_capital_mode=risk_capital_mode,
                         )
                         eff_mult = cb_size_mult if simulate_circuit_breaker else 1.0
+                        if (
+                            segment == "FNO"
+                            and historical_lot_mode == "historical"
+                            and lot_size_resolver is not None
+                        ):
+                            raw_res_lot, raw_res_src = lot_size_resolver(trade_dt, filled_px)
+                            entry_lot_size = max(1, int(raw_res_lot))
+                            entry_lot_source = str(raw_res_src)
+                        else:
+                            entry_lot_size = lot_size
+                            entry_lot_source = (
+                                "STATIC_OVERRIDE" if segment == "FNO" else "CASH_EQUITY"
+                            )
                         sized = calculate_position_size(
                             segment=segment,
                             total_capital=equity,
@@ -917,13 +937,15 @@ class BacktestEngine:
                             size_multiplier=eff_mult,
                             entry_price=filled_px,
                             stop_loss=pending.initial_sl,
-                            lot_size=lot_size,
+                            lot_size=entry_lot_size,
                             symbol=symbol,
                             fno_margin_pct=margin_rate.fno_margin_pct,
                             cash_upfront_margin_pct=margin_rate.cash_upfront_pct,
                             margin_source=margin_rate.source,
                         )
                         eff_segment = segment
+                        eff_lot_size = entry_lot_size
+                        eff_lot_source = entry_lot_source
                         if (
                             not sized.approved
                             and sized.rejection_reason
@@ -946,6 +968,8 @@ class BacktestEngine:
                                 if sized.approved and sized.total_qty > 0:
                                     cash_fallback_used_count += 1
                                     eff_segment = "CASH"
+                                    eff_lot_size = 1
+                                    eff_lot_source = "CASH_EQUITY"
                         if sized.approved and sized.total_qty > 0:
                             trade_seq += 1
                             position = _OpenPosition(
@@ -978,6 +1002,8 @@ class BacktestEngine:
                                 divergence_priority=pending.divergence_priority,
                                 divergence_suggestion=pending.divergence_suggestion,
                                 divergence_note=pending.divergence_note,
+                                lot_size=eff_lot_size,
+                                lot_source=eff_lot_source,
                             )
                             # Conservative intra-bar check on entry bar (BT-001)
                             entry_daily_slice = (
@@ -1225,6 +1251,12 @@ class BacktestEngine:
             else ("STRICT_FNO_LOT" if segment == "FNO" else "CASH_EQUITY")
         )
         first_avail_iso = first_available_date.isoformat() if first_available_date else None
+        exact_hist_lot_trades = sum(
+            1 for t in closed_trades if t.lot_source == "EXACT_OPTIONS_CA_LOT"
+        )
+        sebi_fallback_lot_trades = sum(
+            1 for t in closed_trades if t.lot_source == "SEBI_REGIME_FALLBACK"
+        )
         diagnostic = {
             "bars_evaluated": max(0, (sim_end_idx - sim_start_idx + 1)),
             "warmup_bars": start_idx,
@@ -1240,6 +1272,9 @@ class BacktestEngine:
             "gap_chase_rejected_count": gap_chase_rejected_count,
             "circuit_breaker_events": cb_events,
             "sizing_mode": sizing_mode,
+            "lot_mode": historical_lot_mode,
+            "exact_hist_lot_trades": exact_hist_lot_trades,
+            "sebi_fallback_lot_trades": sebi_fallback_lot_trades,
             "eod_fallback_used": eod_fallback_used,
             "regime_gate_blocked": blocked_counts["regime_gate_blocked"],
             "opposing_divergence_blocked": blocked_counts["opposing_divergence_blocked"],
@@ -1327,6 +1362,7 @@ class BacktestEngine:
             "end_date": end_date_str,
             "tick_size": tick_size,
             "lot_size": lot_size,
+            "lot_mode": historical_lot_mode,
             "sizing_mode": sizing_mode,
             "directions": list(directions),
             "cost_overrides": asdict(cost_overrides) if cost_overrides else None,
@@ -1658,6 +1694,8 @@ class BacktestEngine:
             rollover_slippage=round(pos.rollover_slippage, 2),
             actual_risk_rupees=actual_risk_rupees,
             trade_r=trade_r,
+            lot_size=pos.lot_size,
+            lot_source=pos.lot_source,
             candle_pattern=pos.candle_pattern,
             rsi_div_tag=pos.rsi_div_tag,
             rsi_div_daily=pos.rsi_div_daily,

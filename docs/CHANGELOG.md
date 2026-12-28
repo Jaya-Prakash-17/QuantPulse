@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.73] - 2026-12-28
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Historical CA-Adjusted F&O Lot Sizing & Full-History (`2015–2026`) 28-Scenario Futures Sweep** (off `46a86af`) — `backend/data/historical_fno_lots.py`, opt-in `historical_lot_mode` / `lot_size_resolver` in `BacktestEngine.run()`, `test_historical_fno_lots.py` (+4 tests), and `scripts/run_futures_full_history_sweep.py` (`28/28` `.xlsx` + 3 master outputs in gitignored `data/exports/futures_full_history_2015_2026/`, **`Diff=0.00`**, `404/404` pytest, `live_db_count_after_suite: 2`).
+
 ## [2.0.72] - 2026-12-28
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Data Update (`2026-12-28` sync + `2015–2019` `1D` stress-test backfill)** (off `e4e0700`) — zero-OHLC guard in `parse_cm_bhavcopy_zip()`/`parse_fo_bhavcopy_zip()`, `ADANIENT` (`2015-06-03` demerger) & `CDSL` (`2017-06-30` listing-day lag) overrides/heals, `NIFTYFPI` zero-OHLC purge, `_slice_v22a2_window()` in `test_backtest_perf_parity.py`, `audit_db_consistency.py` `exit 0` (`FNO bad_ohlc=0`, `CASH bad_ohlc=0`, `FNO >45% unhealed_gaps=0`, `11/11` golden PASS), `ruff` clean, `mypy` `80` files clean, `400/400` pytest (`live_db_count_after_suite: 2`), and `data/exports/STRESS_2015_2019_4_PRIMARY.md` (`gfs_standard` `CASH PF 1.36`, `FNO PF 1.30`; `master_mtf_custom` `PF 0.83/0.80`; `sahil_5param` `PF 0.80/0.66`).
