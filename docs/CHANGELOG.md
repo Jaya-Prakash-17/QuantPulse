@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.74] - 2026-12-28
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Full-History (`2015–2026`) Cash-Segment `LONG`-Only Trend-Following Matrix Sweep (`5L`/`10L`/`1Cr`)** (off `941cbc2`) — `scripts/run_cash_trend_invest_sweep.py`, `30/30` `.xlsx` + `3/3` master outputs in gitignored `data/exports/cash_trend_invest_2015_2026/` (`3,526` active Cash stocks, `736` split-gap flagged, `errs=0`, **`Diff=0.00`**, `404/404` pytest, `live_db_count_after_suite: 2`).
+
 ## [2.0.73] - 2026-12-28
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Historical CA-Adjusted F&O Lot Sizing & Full-History (`2015–2026`) 28-Scenario Futures Sweep** (off `46a86af`) — `backend/data/historical_fno_lots.py`, opt-in `historical_lot_mode` / `lot_size_resolver` in `BacktestEngine.run()`, `test_historical_fno_lots.py` (+4 tests), and `scripts/run_futures_full_history_sweep.py` (`28/28` `.xlsx` + 3 master outputs in gitignored `data/exports/futures_full_history_2015_2026/`, **`Diff=0.00`**, `404/404` pytest, `live_db_count_after_suite: 2`).
