@@ -10,3 +10,10 @@ RELIANCE,2024-10-28,BONUS,1:1 Bonus Issue,2.0,Zero overnight cliff verified
 CANBK,2024-05-15,SPLIT,5:1 Split (Rs 10->2),5.0,Zero overnight cliff verified
 RELIANCE,2023-07-20,DEMERGER,1:1 Jio Financial Services,1.0,SPOS continuity verified
 TATASTEEL,2022-07-28,SPLIT,10:1 Split (Rs 10->1),10.0,Zero overnight cliff verified
+NUVAMA,2025-12-26,SPLIT,5:1 Split,5.0,V2.9.4 healed pre-ex NSE/FNO & NSE/CASH OHLCV
+ABFRL,2025-05-22,DEMERGER,ABLBL Demerger,2.782091,V2.9.4 SPOS back-adjusted pre-demerger OHLC (no vol scale)
+IGL,2025-01-31,BONUS,1:1 Bonus Issue,2.0,V2.9.4 healed pre-ex NSE/FNO & NSE/CASH OHLCV
+INDIAMART,2023-06-21,BONUS,1:1 Bonus Issue,2.0,V2.9.4 healed pre-ex NSE/FNO & NSE/CASH OHLCV
+IPCALAB,2022-01-10,SPLIT,2:1 Split,2.0,V2.9.4 healed pre-ex NSE/FNO & NSE/CASH OHLCV
+PEL,2022-08-30,DEMERGER,Piramal Pharma Demerger,1.849131,V2.9.4 SPOS back-adjusted pre-demerger OHLC (no vol scale)
+PATANJALI,2020-01-27,MANUAL_OVERRIDE,IBC Relisting (pre-2020-01-27 vol=0 purged),1.0,Ruchi Soya 18 suspended zero-volume bars before relisting removed

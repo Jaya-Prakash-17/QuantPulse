@@ -37,6 +37,7 @@ def create_app(
     configure_file_logging: bool = False,
     frontend_dist_dir: Path | None = None,
     auto_connect_broker: bool = False,
+    reconcile_paper_on_startup: bool = True,
 ) -> FastAPI:
     """Create the QuantPulse FastAPI application instance."""
     runtime = AppRuntimeState()
@@ -51,6 +52,8 @@ def create_app(
         await ensure_database_schema()
         await runtime.refresh_instruments_count()
         runtime.refresh_credential_status()
+        if reconcile_paper_on_startup:
+            await runtime.reconcile_paper_book(exchange="NSE", trigger="startup")
 
         bg_tasks: list[asyncio.Task[None]] = []
         if auto_connect_broker:

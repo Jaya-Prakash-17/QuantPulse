@@ -291,6 +291,77 @@ def _audit_symbol_df(
     }
 
 
+def _scan_lake_hygiene(
+    *,
+    cas_by_sym: dict[str, list[Any]],
+    jump_threshold: float = 0.45,
+) -> dict[str, Any]:
+    """Scan all NSE/FNO & NSE/CASH 1D Parquets for NaN/<=0 OHLC and unhealed >45% gaps."""
+    lake_root = REPO_ROOT / settings.storage.data_dir / "parquet" / "NSE"
+    bad_ohlc: dict[str, list[dict[str, Any]]] = {"FNO": [], "CASH": []}
+    unhealed_gaps: dict[str, list[dict[str, Any]]] = {"FNO": [], "CASH": []}
+
+    for seg in ("FNO", "CASH"):
+        seg_dir = lake_root / seg / "1D"
+        if not seg_dir.is_dir():
+            continue
+        for pq in sorted(seg_dir.glob("*.parquet")):
+            sym = pq.stem.upper()
+            try:
+                df = pd.read_parquet(
+                    pq, columns=["bar_open_time", "open", "high", "low", "close"]
+                )
+            except Exception as exc:
+                bad_ohlc[seg].append({"symbol": sym, "error": str(exc)})
+                continue
+            if df.empty:
+                continue
+            nan_c = int(df[["open", "high", "low", "close"]].isna().sum().sum())
+            nonpos_c = int(
+                (
+                    (df["open"] <= 0)
+                    | (df["high"] <= 0)
+                    | (df["low"] <= 0)
+                    | (df["close"] <= 0)
+                ).sum()
+            )
+            if nan_c > 0 or nonpos_c > 0:
+                bad_ohlc[seg].append(
+                    {"symbol": sym, "nan_ohlc": nan_c, "nonpos_rows": nonpos_c}
+                )
+            if len(df) >= 2:
+                w = df.sort_values("bar_open_time").reset_index(drop=True)
+                prev_c = w["close"].shift(1)
+                op = w["open"]
+                valid = (prev_c > 0) & (op > 0)
+                gap_pct = (op - prev_c).abs() / prev_c
+                hits = w[valid & (gap_pct > jump_threshold)]
+                if not hits.empty:
+                    sym_cas = cas_by_sym.get(sym, [])
+                    for idx, hr in hits.iterrows():
+                        bar_dt = pd.Timestamp(hr["bar_open_time"]).date()
+                        has_ca = any(abs((c.ex_date - bar_dt).days) <= 7 for c in sym_cas)
+                        if not has_ca:
+                            pc = float(prev_c.iloc[idx])
+                            ov = float(op.iloc[idx])
+                            unhealed_gaps[seg].append(
+                                {
+                                    "symbol": sym,
+                                    "date": bar_dt.isoformat(),
+                                    "prev_close": round(pc, 2),
+                                    "open": round(ov, 2),
+                                    "open_gap_pct": round((ov - pc) / pc * 100.0, 2),
+                                }
+                            )
+
+    return {
+        "fno_bad_ohlc": bad_ohlc["FNO"],
+        "cash_bad_ohlc": bad_ohlc["CASH"],
+        "fno_unhealed_jumps_gt45": unhealed_gaps["FNO"],
+        "cash_unhealed_jumps_gt45_info_count": len(unhealed_gaps["CASH"]),
+    }
+
+
 def run_db_audit(
     *,
     symbols: list[str] | None = None,
@@ -356,6 +427,7 @@ def run_db_audit(
 
     passed = sum(1 for r in symbol_results if r["status"] == "PASS")
     failed = [r for r in symbol_results if r["status"] != "PASS"]
+    hygiene = _scan_lake_hygiene(cas_by_sym=cas_by_sym, jump_threshold=0.45)
     data_mb = round(get_data_dir_size_bytes() / (1024 * 1024), 2)
     rss_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 2)
 
@@ -370,6 +442,7 @@ def run_db_audit(
         "storage_cap_mb": round(settings.storage.data_storage_cap_gb * 1024, 1),
         "duckdb_memory_limit": duckdb_mem_limit,
         "auditor_process_rss_mb": rss_mb,
+        "lake_hygiene": hygiene,
         "golden_assertions": golden_results,
         "failures": failed,
     }
@@ -416,6 +489,26 @@ def run_db_audit(
                 f"| `{ca.factor}` | `{ca.source}` | {'YES' if ca.applied_to_db else 'NO'} |"
             )
 
+    md_lines.extend(
+        [
+            "",
+            "## Data Lake Hygiene Guard (V2.9.4)",
+            "",
+            f"- **`NSE/FNO/1D` `NaN/<=0` OHLC symbols:** `{len(hygiene['fno_bad_ohlc'])}`",
+            f"- **`NSE/CASH/1D` `NaN/<=0` OHLC symbols:** `{len(hygiene['cash_bad_ohlc'])}`",
+            "- **`NSE/FNO/1D` unhealed `>45%` overnight gaps (no CA):** "
+            f"`{len(hygiene['fno_unhealed_jumps_gt45'])}`",
+            "- **`NSE/CASH/1D` unhealed `>45%` overnight gaps (info, incl. non-F&O):** "
+            f"`{hygiene['cash_unhealed_jumps_gt45_info_count']}`",
+        ]
+    )
+    for item in hygiene["fno_bad_ohlc"]:
+        md_lines.append(f"  - FNO BAD OHLC: `{item}`")
+    for item in hygiene["cash_bad_ohlc"]:
+        md_lines.append(f"  - CASH BAD OHLC: `{item}`")
+    for item in hygiene["fno_unhealed_jumps_gt45"]:
+        md_lines.append(f"  - FNO UNHEALED >45% GAP: `{item}`")
+
     md_lines.extend(["", "## Flagged Symbols / Remaining Anomalies", ""])
     if not failed:
         md_lines.append("- None — 0 unexplained cliffs or OHLC invariant violations.")
@@ -452,10 +545,17 @@ if __name__ == "__main__":
         else None
     )
     rep = run_db_audit(symbols=syms, cliff_threshold=args.cliff_threshold)
+    hyg = rep["lake_hygiene"]
     print(
         f"AUDIT COMPLETE: {rep['passed_symbols']}/{rep['total_symbols']} PASS "
         f"({rep['pass_rate_pct']}%) | data/={rep['data_dir_mb']} MB | "
         f"duckdb_limit={rep['duckdb_memory_limit']} | rss={rep['auditor_process_rss_mb']} MB"
+    )
+    print(
+        f"  LAKE HYGIENE: FNO bad_ohlc={len(hyg['fno_bad_ohlc'])} | "
+        f"CASH bad_ohlc={len(hyg['cash_bad_ohlc'])} | "
+        f"FNO >45% unhealed_gaps={len(hyg['fno_unhealed_jumps_gt45'])} | "
+        f"CASH >45% info={hyg['cash_unhealed_jumps_gt45_info_count']}"
     )
     for g in rep["golden_assertions"]:
         print(
@@ -463,3 +563,9 @@ if __name__ == "__main__":
             f"max_jump={g.get('max_jump_pct')}% ledger={g['ca_recorded_in_ledger']} "
             f"lag={g['feed_lag_flag']}"
         )
+    if (
+        hyg["fno_bad_ohlc"]
+        or hyg["cash_bad_ohlc"]
+        or hyg["fno_unhealed_jumps_gt45"]
+    ):
+        sys.exit(1)

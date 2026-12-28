@@ -20,6 +20,7 @@ import type {
   FnoLotSizeResponse,
   GrowwConnectResponse,
   LotSizesSyncResponse,
+  ManualPaperTradePayload,
   PaperSimulationSummary,
   PaperTradesListResponse,
   PaperTradeUpdateResponse,
@@ -438,6 +439,14 @@ export class QuantPulseApiClient {
 
   async stagePaperTrade(payload: StagePaperOrderPayload): Promise<PaperTradeUpdateResponse> {
     return this.requestJson<PaperTradeUpdateResponse>("POST", "/api/v1/paper/stage", payload);
+  }
+
+  async addManualTrade(payload: ManualPaperTradePayload): Promise<PaperTradeUpdateResponse> {
+    return this.requestJson<PaperTradeUpdateResponse>(
+      "POST",
+      "/api/v1/paper/trades/manual",
+      payload,
+    );
   }
 
   async closePaperTrade(

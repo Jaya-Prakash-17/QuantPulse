@@ -19,7 +19,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -109,6 +109,34 @@ class PaperOrderStageRequest:
     divergence_priority: int = 0
     expires_at_utc: datetime | None = None
     ttl_minutes: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PaperManualTradeRequest:
+    """Parameters for manually logging an OPEN or CLOSED trade in the journal."""
+
+    status_mode: Literal["OPEN", "CLOSED"]
+    symbol: str
+    segment: str
+    direction: str  # LONG | SHORT
+    entry_price: float
+    initial_sl: float
+    strategy_key: str = "sahil_5param"
+    style_profile: str = "positional"
+    lot1_target: float | None = None
+    total_qty: int | None = None
+    lots: int | None = None
+    lot_size: int = 1
+    tick_size: float = 0.05
+    entry_time_utc: datetime | None = None
+    exit_price: float | None = None
+    exit_time_utc: datetime | None = None
+    is_gap_event: bool = False
+    update_risk_state: bool = True
+    runner_trail_mode: str = "atr_pivot"
+    sl_mode: str = "atr"
+    capa_notes: str | None = None
+    exchange: str = "NSE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +338,183 @@ class PaperTradingSimulator:
             behavior_penalty=0,
             warning=sized.warning,
         )
+
+    async def log_manual_trade(
+        self,
+        req: PaperManualTradeRequest,
+        *,
+        empirical_accuracy_pct: float = 21.0,
+    ) -> PaperTradeUpdate:
+        """Persist a manually entered OPEN or CLOSED trade with full accounting parity."""
+        mode = req.status_mode.upper()
+        if mode not in ("OPEN", "CLOSED"):
+            raise ValueError(f"Unsupported status_mode: {req.status_mode!r}; use OPEN or CLOSED.")
+        sym = req.symbol.strip().upper()
+        if not sym:
+            raise ValueError("symbol is required.")
+        seg = req.segment.strip().upper()
+        if seg not in ("CASH", "FNO"):
+            raise ValueError(f"Unsupported segment: {req.segment!r}; use CASH or FNO.")
+        direction = req.direction.strip().upper()
+        if direction not in ("LONG", "SHORT"):
+            raise ValueError(f"Unsupported direction: {req.direction!r}; use LONG or SHORT.")
+        if not (req.entry_price > 0.0) or not (req.initial_sl > 0.0):
+            raise ValueError("entry_price and initial_sl must be strictly positive.")
+
+        if direction == "LONG":
+            if not (req.initial_sl < req.entry_price):
+                raise ValueError(
+                    "Invalid LONG manual trade: initial_sl must be strictly below entry_price."
+                )
+            if req.lot1_target is not None and not (req.lot1_target > req.entry_price):
+                raise ValueError(
+                    "Invalid LONG manual trade: lot1_target must be strictly above entry_price."
+                )
+        else:
+            if not (req.initial_sl > req.entry_price):
+                raise ValueError(
+                    "Invalid SHORT manual trade: initial_sl must be strictly above entry_price."
+                )
+            if req.lot1_target is not None and not (req.lot1_target < req.entry_price):
+                raise ValueError(
+                    "Invalid SHORT manual trade: lot1_target must be strictly below entry_price."
+                )
+
+        eff_lot_size = max(1, int(req.lot_size)) if seg == "FNO" else 1
+        if req.lots is not None:
+            if int(req.lots) < 1:
+                raise ValueError("lots must be >= 1.")
+            total_qty = int(req.lots) * eff_lot_size
+        elif req.total_qty is not None:
+            total_qty = int(req.total_qty)
+            if total_qty < 1:
+                raise ValueError("total_qty must be >= 1.")
+            if seg == "FNO" and eff_lot_size > 1 and (total_qty % eff_lot_size != 0):
+                raise ValueError(
+                    f"FNO quantity {total_qty} must be a multiple of lot_size {eff_lot_size}."
+                )
+        else:
+            raise ValueError("Provide either total_qty or lots (>= 1).")
+
+        if seg == "FNO":
+            lots_count = max(1, total_qty // eff_lot_size)
+            if lots_count >= 2:
+                lot1_qty = (lots_count // 2) * eff_lot_size
+                lot2_qty = total_qty - lot1_qty
+            else:
+                lot1_qty = 0
+                lot2_qty = total_qty
+        else:
+            lot1_qty = total_qty // 2
+            lot2_qty = total_qty - lot1_qty
+
+        entry_dt = req.entry_time_utc or datetime.now(UTC)
+        entry_dt = (
+            entry_dt.replace(tzinfo=UTC)
+            if entry_dt.tzinfo is None
+            else entry_dt.astimezone(UTC)
+        )
+
+        exit_dt: datetime | None = None
+        if mode == "CLOSED":
+            if req.exit_price is None or not (req.exit_price > 0.0):
+                raise ValueError("CLOSED manual trade requires exit_price > 0.")
+            exit_dt = req.exit_time_utc or entry_dt
+            exit_dt = (
+                exit_dt.replace(tzinfo=UTC)
+                if exit_dt.tzinfo is None
+                else exit_dt.astimezone(UTC)
+            )
+            if exit_dt < entry_dt:
+                raise ValueError("exit_time_utc must be on or after entry_time_utc.")
+
+        planned_r = round(abs(float(req.entry_price) - float(req.initial_sl)) * total_qty, 2)
+        order_type = "BUY_STOP" if direction == "LONG" else "SELL_STOP"
+        exec_tf: str
+        try:
+            exec_tf = STYLE_MATRIX[StyleProfile(req.style_profile)].exec_tf
+        except ValueError:
+            exec_tf = "1D"
+
+        now_iso = datetime.now(UTC).isoformat()
+        snapshot_payload: dict[str, Any] = {
+            "lot1_target": req.lot1_target,
+            "lot_size": eff_lot_size,
+            "tick_size": float(req.tick_size),
+            "fill_badge": SIMULATED_FILLS_BADGE,
+            "manual_entry": True,
+            "runner_trail_mode": req.runner_trail_mode,
+            "sl_mode": req.sl_mode,
+            "exec_tf": exec_tf,
+            "staged_at_utc": now_iso,
+            "last_simulated_bar_utc": entry_dt.isoformat() if mode == "OPEN" else None,
+        }
+
+        async with write_session(self._session_factory) as session:
+            trade = PaperTrade(
+                signal_id=None,
+                symbol=sym,
+                segment=seg,
+                strategy_key=req.strategy_key,
+                style_profile=req.style_profile,
+                direction=direction,
+                order_type=order_type,
+                entry_time_utc=entry_dt,
+                entry_price=round(float(req.entry_price), 4),
+                initial_sl=round(float(req.initial_sl), 4),
+                current_sl=round(float(req.initial_sl), 4),
+                planned_r_rupees=planned_r,
+                total_qty=total_qty,
+                lot1_qty=lot1_qty,
+                lot2_qty=lot2_qty,
+                lot1_status="OPEN" if (mode == "OPEN" and lot1_qty > 0) else (
+                    "SKIPPED" if lot1_qty == 0 else "OPEN"
+                ),
+                lot2_status="OPEN",
+                behavior_penalty=0,
+                five_param_snapshot_json=json.dumps(snapshot_payload),
+                capa_notes=req.capa_notes,
+                status="OPEN",
+            )
+            session.add(trade)
+            await session.flush()
+
+            if mode == "CLOSED":
+                assert req.exit_price is not None and exit_dt is not None
+                self._close_trade_in_session(
+                    trade=trade,
+                    exit_price=float(req.exit_price),
+                    exit_time_utc=exit_dt,
+                    exchange=req.exchange,
+                    tick_size=float(req.tick_size),
+                    is_gap_event=req.is_gap_event,
+                )
+
+            result = PaperTradeUpdate(
+                trade_id=trade.id,
+                symbol=trade.symbol,
+                status=trade.status,
+                fill_badge=SIMULATED_FILLS_BADGE,
+                entry_price=trade.entry_price,
+                net_pnl=trade.net_pnl,
+                realized_r=trade.realized_r,
+                behavior_penalty=trade.behavior_penalty,
+            )
+            net_pnl_val = float(trade.net_pnl or 0.0)
+
+        if mode == "CLOSED" and req.update_risk_state:
+            await self._risk_engine.get_or_create_state(
+                strategy_key=req.strategy_key,
+                style_profile=req.style_profile,
+            )
+            await self._risk_engine.record_closed_trade(
+                strategy_key=req.strategy_key,
+                style_profile=req.style_profile,
+                net_pnl=net_pnl_val,
+                empirical_accuracy_pct=empirical_accuracy_pct,
+            )
+
+        return result
 
     async def process_tick(
         self,

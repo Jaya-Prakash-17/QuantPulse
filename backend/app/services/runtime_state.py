@@ -13,7 +13,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, select
 
@@ -59,6 +59,7 @@ class AppRuntimeState:
     broker_auth_error: str | None = None
     instruments_count: int = 0
     pump_running: bool = False
+    last_paper_reconcile: dict[str, Any] | None = None
     credentials_status: dict[str, bool] = field(
         default_factory=lambda: {
             "has_groww_api_key": False,
@@ -274,6 +275,75 @@ class AppRuntimeState:
 
         self.refresh_credential_status()
         return self.get_broker_status()
+
+    async def reconcile_paper_book(
+        self,
+        *,
+        exchange: str = "NSE",
+        trigger: Literal["startup", "post_sync", "manual"] = "manual",
+        simulate_fno_rollover: bool = True,
+        rollover_basis_pct: float = 0.0055,
+    ) -> dict[str, Any]:
+        """Expire stale PENDING orders & replay latest closed Parquet candles safely."""
+        ran_at = datetime.now(UTC).isoformat()
+        expired_ids: list[int] = []
+        sim_res: dict[str, Any] = {
+            "trades_checked": 0,
+            "triggered_count": 0,
+            "lot1_hit_count": 0,
+            "closed_count": 0,
+            "expired_count": 0,
+            "updates": [],
+        }
+        err_msg: str | None = None
+        try:
+            expired_list = await self.paper_simulator.expire_stale_pending_orders()
+            expired_ids = [u.trade_id for u in expired_list]
+            sim_res = await self.paper_simulator.simulate_from_parquet_candles(
+                exchange=exchange,
+                simulate_fno_rollover=simulate_fno_rollover,
+                rollover_basis_pct=rollover_basis_pct,
+            )
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))[:300]
+            logger.warning(
+                "Paper book reconcile failed (trigger=%s, exchange=%s): %s",
+                trigger,
+                exchange,
+                err_msg,
+            )
+
+        updated_ids_set: set[int] = set(expired_ids)
+        for upd in sim_res.get("updates", []):
+            tid = upd.get("trade_id")
+            if isinstance(tid, int):
+                updated_ids_set.add(tid)
+
+        summary: dict[str, Any] = {
+            "ran_at_utc": ran_at,
+            "trigger": trigger,
+            "checked": int(sim_res.get("trades_checked", 0)),
+            "filled": int(sim_res.get("triggered_count", 0)),
+            "lot1_booked": int(sim_res.get("lot1_hit_count", 0)),
+            "closed": int(sim_res.get("closed_count", 0)),
+            "expired": len(expired_ids) + int(sim_res.get("expired_count", 0)),
+            "updated_trade_ids": sorted(updated_ids_set),
+            "error": err_msg,
+        }
+        self.last_paper_reconcile = summary
+        if err_msg is None:
+            logger.info(
+                "Paper book reconciled (trigger=%s): checked=%d filled=%d lot1=%d "
+                "closed=%d expired=%d updated=%s",
+                trigger,
+                summary["checked"],
+                summary["filled"],
+                summary["lot1_booked"],
+                summary["closed"],
+                summary["expired"],
+                summary["updated_trade_ids"],
+            )
+        return {"summary": summary, "simulation": sim_res}
 
     def get_broker_status(self) -> dict[str, Any]:
         """Return non-secret broker & credential telemetry."""

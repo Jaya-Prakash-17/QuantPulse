@@ -745,23 +745,38 @@ def _replay_single_trade(
     lot1_lot_sz = lot_sz
     split_adjusted = False
     prev_unadj_spot = spot_entry
+    prev_d_iso = entry_date_iso
+    applied_ex_dates: set[str] = set()
     ca_factors = corporate_action_factors or {}
 
     for hold_idx, d_iso in enumerate(walk_dates, start=1):
         curr_spot = float(index.unadj_spot_by_day.get(d_iso) or 0.0)
-        ca_ratio = float(ca_factors.get(d_iso, 0.0))
-        if ca_ratio >= 1.2:
+        pending_ca_ratio = 0.0
+        for ex_d, raw_factor in sorted(ca_factors.items()):
+            f_val = float(raw_factor)
+            if (
+                ex_d not in applied_ex_dates
+                and prev_d_iso < ex_d <= d_iso
+                and f_val >= 1.2
+            ):
+                applied_ex_dates.add(ex_d)
+                pending_ca_ratio = (
+                    f_val if pending_ca_ratio <= 0.0 else pending_ca_ratio * f_val
+                )
+        if pending_ca_ratio >= 1.2:
             matched_k = _match_post_split_strike(
                 index=index,
                 day_iso=d_iso,
                 exp_iso=exp_iso,
                 opt_type=opt_type,
-                target_strike=active_strike_k / ca_ratio,
+                target_strike=active_strike_k / pending_ca_ratio,
             )
             active_strike_k = (
-                matched_k if matched_k is not None else round(active_strike_k / ca_ratio, 2)
+                matched_k
+                if matched_k is not None
+                else round(active_strike_k / pending_ca_ratio, 2)
             )
-            cumulative_split_ratio *= ca_ratio
+            cumulative_split_ratio *= pending_ca_ratio
             active_lot_sz = round(lot_sz * cumulative_split_ratio)
             split_adjusted = True
         elif (
@@ -787,6 +802,7 @@ def _replay_single_trade(
 
         if curr_spot > 0.0:
             prev_unadj_spot = curr_spot
+        prev_d_iso = d_iso
 
         d_raw, d_src = _price_option_on_date(
             index=index,

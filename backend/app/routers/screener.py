@@ -1276,8 +1276,30 @@ async def scan_screener(payload: ScreenerScanRequest) -> dict[str, Any]:
     }
 
 
+async def _run_post_sync_reconcile(
+    runtime: Any, exchange: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Run post-sync paper book reconciliation via runtime (or fallback for stubs)."""
+    reconcile_fn = getattr(runtime, "reconcile_paper_book", None)
+    if callable(reconcile_fn):
+        rec = await reconcile_fn(exchange=exchange, trigger="post_sync")
+        err = rec["summary"]["error"]
+        return (None, err) if err is not None else (rec["simulation"], None)
+    try:
+        sim_res = await PaperTradingSimulator().simulate_from_parquet_candles(
+            exchange=exchange
+        )
+        return sim_res, None
+    except Exception as exc:
+        err_msg = redact_secrets(str(exc))[:200]
+        logger.warning("Post-sync paper simulation failed: %s", err_msg)
+        return None, err_msg
+
+
 @router.post("/screener/sync-bhavcopy")
-async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
+async def sync_recent_bhavcopy(
+    payload: BhavcopySyncRequest, request: Request
+) -> dict[str, Any]:
     """Incremental daily NSE UDiFF Bhavcopy EOD update (zero broker auth needed)."""
     end_dt = date.today()
     start_dt = end_dt - timedelta(days=payload.days_back)
@@ -1297,13 +1319,9 @@ async def sync_recent_bhavcopy(payload: BhavcopySyncRequest) -> dict[str, Any]:
         symbols_filter=symbols_filter,
         rebuild_htf=payload.rebuild_htf,
     )
-    paper_sim: dict[str, Any] | None = None
-    paper_sim_error: str | None = None
-    try:
-        paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(exchange="NSE")
-    except Exception as exc:
-        paper_sim_error = redact_secrets(str(exc))[:200]
-        logger.warning("Post-Bhavcopy paper simulation failed: %s", paper_sim_error)
+    paper_sim, paper_sim_error = await _run_post_sync_reconcile(
+        request.app.state.runtime, "NSE"
+    )
     return {
         "status": "ok",
         "start_date": start_dt.isoformat(),
@@ -1387,15 +1405,9 @@ async def backfill_screener_candles(
                     }
                 )
 
-    paper_sim: dict[str, Any] | None = None
-    paper_sim_error: str | None = None
-    try:
-        paper_sim = await PaperTradingSimulator().simulate_from_parquet_candles(
-            exchange=payload.exchange
-        )
-    except Exception as exc:
-        paper_sim_error = redact_secrets(str(exc))[:200]
-        logger.warning("Post-backfill paper simulation failed: %s", paper_sim_error)
+    paper_sim, paper_sim_error = await _run_post_sync_reconcile(
+        runtime, payload.exchange
+    )
     return {
         "status": "ok",
         "broker_mode": runtime.broker_mode,

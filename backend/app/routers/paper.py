@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -20,6 +20,7 @@ from backend.app.journal.excel_exporter import (
 )
 from backend.app.journal.paper_simulator import (
     SIMULATED_FILLS_BADGE,
+    PaperManualTradeRequest,
     PaperOrderStageRequest,
     PaperTradingSimulator,
 )
@@ -72,14 +73,41 @@ class SimulateEodBody(BaseModel):
     rollover_basis_pct: float = Field(default=0.0055, ge=0.0, le=0.05)
 
 
+class ManualPaperTradeBody(BaseModel):
+    status_mode: Literal["OPEN", "CLOSED"]
+    symbol: str = Field(pattern=r"^[A-Za-z0-9._&-]{1,50}$")
+    segment: Literal["CASH", "FNO"] = "CASH"
+    strategy_key: str = Field(default="sahil_5param", pattern=r"^[a-z0-9_]{1,50}$")
+    style_profile: str = Field(default="positional", pattern=r"^[a-z0-9_]{1,30}$")
+    direction: Literal["LONG", "SHORT"]
+    entry_price: float = Field(gt=0.0)
+    initial_sl: float = Field(gt=0.0)
+    lot1_target: float | None = Field(default=None, gt=0.0)
+    total_qty: int | None = Field(default=None, ge=1)
+    lots: int | None = Field(default=None, ge=1)
+    lot_size: int | None = Field(default=None, ge=1)
+    tick_size: float = Field(default=0.05, gt=0.0)
+    entry_time_utc: datetime | None = None
+    exit_price: float | None = Field(default=None, gt=0.0)
+    exit_time_utc: datetime | None = None
+    is_gap_event: bool = False
+    update_risk_state: bool = True
+    runner_trail_mode: Literal["atr_pivot", "daily_swing_low"] = "atr_pivot"
+    sl_mode: Literal["atr", "swing_low", "daily_swing_low"] = "atr"
+    capa_notes: str | None = Field(default=None, max_length=2000)
+    exchange: Literal["NSE", "BSE"] = "NSE"
+
+
 @router.get("/trades")
-async def list_paper_trades(limit: int = 200) -> dict[str, Any]:
+async def list_paper_trades(request: Request, limit: int = 200) -> dict[str, Any]:
     safe_limit = max(1, min(limit, 1000))
+    runtime = request.app.state.runtime
     async with AsyncSessionLocal() as session:
         stmt = select(PaperTrade).order_by(PaperTrade.id.desc()).limit(safe_limit)
         rows = list((await session.execute(stmt)).scalars().all())
     return {
         "fill_badge": SIMULATED_FILLS_BADGE,
+        "last_reconcile": runtime.last_paper_reconcile,
         "trades": [
             _serialize_paper_trade(t)
             for t in rows
@@ -188,6 +216,50 @@ async def stage_paper_trade(payload: StagePaperOrderBody) -> dict[str, Any]:
     return out
 
 
+@router.post("/trades/manual")
+async def add_manual_paper_trade(payload: ManualPaperTradeBody) -> dict[str, Any]:
+    """Log an already-filled OPEN position or completed CLOSED historical trade."""
+    resolved_lot, lot_src, _ = resolve_contract_lot_size(
+        symbol=payload.symbol,
+        segment=payload.segment,
+        explicit_lot_size=payload.lot_size,
+    )
+    sim = PaperTradingSimulator()
+    try:
+        res = await sim.log_manual_trade(
+            PaperManualTradeRequest(
+                status_mode=payload.status_mode,
+                symbol=payload.symbol,
+                segment=payload.segment,
+                strategy_key=payload.strategy_key,
+                style_profile=payload.style_profile,
+                direction=payload.direction,
+                entry_price=payload.entry_price,
+                initial_sl=payload.initial_sl,
+                lot1_target=payload.lot1_target,
+                total_qty=payload.total_qty,
+                lots=payload.lots,
+                lot_size=resolved_lot,
+                tick_size=payload.tick_size,
+                entry_time_utc=payload.entry_time_utc,
+                exit_price=payload.exit_price,
+                exit_time_utc=payload.exit_time_utc,
+                is_gap_event=payload.is_gap_event,
+                update_risk_state=payload.update_risk_state,
+                runner_trail_mode=payload.runner_trail_mode,
+                sl_mode=payload.sl_mode,
+                capa_notes=payload.capa_notes,
+                exchange=payload.exchange,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    out = asdict(res)
+    out["lot_size"] = resolved_lot
+    out["lot_size_source"] = lot_src
+    return out
+
+
 @router.post("/trades/{trade_id}/close")
 async def close_paper_trade(
     trade_id: int, payload: ClosePaperTradeBody
@@ -236,16 +308,19 @@ async def bulk_delete_paper_trades(payload: BulkDeletePaperTradesBody) -> dict[s
 
 @router.post("/simulate-eod")
 async def simulate_paper_trades_eod(
+    request: Request,
     payload: SimulateEodBody | None = None,
 ) -> dict[str, Any]:
     """Replay new closed Parquet candles across PENDING/OPEN paper trades."""
     opts = payload or SimulateEodBody()
-    sim = PaperTradingSimulator()
-    return await sim.simulate_from_parquet_candles(
+    runtime = request.app.state.runtime
+    rec = await runtime.reconcile_paper_book(
         exchange=opts.exchange,
+        trigger="manual",
         simulate_fno_rollover=opts.simulate_fno_rollover,
         rollover_basis_pct=opts.rollover_basis_pct,
     )
+    return {**rec["simulation"], "last_reconcile": rec["summary"]}
 
 
 @router.get("/export")

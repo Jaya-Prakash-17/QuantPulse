@@ -675,6 +675,12 @@ export function PaperTradeTicket({
             </div>
           )}
 
+          <p className="text-[11px] leading-snug text-slate-400" data-testid="stage-lifecycle-hint">
+            Creates a <strong className="text-amber-300">PENDING</strong> conditional order that
+            auto-fills when price reaches Trigger (via live feed or auto-reconciliation on
+            startup/EOD candles), then tracks Lot-1 TP &amp; SL automatically.
+          </p>
+
           <button
             type="submit"
             disabled={isButtonDisabled}

@@ -701,6 +701,44 @@ export interface PaperSimulationSummary {
   closed_count: number;
   expired_count: number;
   updates: Array<Record<string, unknown>>;
+  last_reconcile?: LastPaperReconcileSummary | null;
+}
+
+export interface LastPaperReconcileSummary {
+  ran_at_utc: string;
+  trigger: "startup" | "post_sync" | "manual" | string;
+  checked: number;
+  filled: number;
+  lot1_booked: number;
+  closed: number;
+  expired: number;
+  updated_trade_ids: number[];
+  error: string | null;
+}
+
+export interface ManualPaperTradePayload {
+  status_mode: "OPEN" | "CLOSED";
+  symbol: string;
+  segment: Segment;
+  strategy_key: string;
+  style_profile: StyleProfile | string;
+  direction: Direction;
+  entry_price: number;
+  initial_sl: number;
+  lot1_target?: number | null;
+  total_qty?: number | null;
+  lots?: number | null;
+  lot_size?: number | null;
+  tick_size?: number;
+  entry_time_utc?: string | null;
+  exit_price?: number | null;
+  exit_time_utc?: string | null;
+  is_gap_event?: boolean;
+  update_risk_state?: boolean;
+  runner_trail_mode?: "atr_pivot" | "daily_swing_low";
+  sl_mode?: "atr" | "swing_low" | "daily_swing_low";
+  capa_notes?: string | null;
+  exchange?: Exchange;
 }
 
 export interface DeletePaperTradesResponse {
@@ -710,6 +748,7 @@ export interface DeletePaperTradesResponse {
 
 export interface PaperTradesListResponse {
   fill_badge: string;
+  last_reconcile?: LastPaperReconcileSummary | null;
   trades: PaperTradeRow[];
 }
 

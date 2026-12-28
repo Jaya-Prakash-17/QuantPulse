@@ -851,3 +851,86 @@ def test_mid_trade_10_to_1_split_adjusts_strike_lot_and_accounting() -> None:
     assert t_fb.strike_price == 930.0  # type: ignore[attr-defined]
     assert t_fb.net_pnl == t.net_pnl
 
+
+def test_bonus_ex_date_on_skipped_snapshot_applies_on_next_bar() -> None:
+    """V2.9.4 B2: 1.5x bonus whose ex_date falls on a missing snapshot still applies next bar."""
+    exp_d = date(2026, 12, 29)
+    # 2026-12-11 is intentionally omitted from snapshots (simulates missing option snapshot).
+    days = [
+        date(2026, 12, 8),
+        date(2026, 12, 9),
+        date(2026, 12, 10),
+        date(2026, 12, 14),  # Next trading bar after skipped ex_date 2026-12-11
+        date(2026, 12, 15),
+    ]
+    spot_rows = []
+    opt_rows = []
+    for d in days:
+        is_post = d >= date(2026, 12, 14)
+        spot = 600.0 if is_post else 900.0
+        strike = 600.0 if is_post else 900.0
+        lot_sz = 750 if is_post else 500
+        # Post-bonus option trades at 40.0 (equiv 60.0 pre-bonus vs 55.0 entry)
+        prem = 40.0 if is_post else 55.0
+        spot_rows.append(
+            {
+                "bar_open_time": pd.Timestamp(f"{d.isoformat()}T03:45:00Z"),
+                "bar_close_time": pd.Timestamp(f"{d.isoformat()}T10:00:00Z"),
+                "close": spot,
+                "is_closed": True,
+            }
+        )
+        for opt_t, p_px in (("CE", prem), ("PE", max(1.0, prem - 2.0))):
+            opt_rows.append(
+                {
+                    "snapshot_date": d.isoformat(),
+                    "symbol": "BONUSTEST",
+                    "instrument_type": "STO",
+                    "expiry_date": exp_d.isoformat(),
+                    "strike_price": strike,
+                    "option_type": opt_t,
+                    "open": p_px,
+                    "high": p_px,
+                    "low": p_px,
+                    "close": p_px,
+                    "settle_price": p_px,
+                    "oi": 50_000,
+                    "volume": 500 * lot_sz,
+                    "volume_contracts": 500,
+                    "lot_size": lot_sz,
+                }
+            )
+    tr = _make_trade(
+        1,
+        entry_iso="2026-12-08",
+        exit_iso="2026-12-15",
+        entry_px=900.0,
+        exit_px=600.0,
+        exit_reason="BREAKEVEN_TRAIL_SL",
+    )
+    rep_in = _make_underlying_report([tr], symbol="BONUSTEST", initial_capital=5_000_000.0)
+    out = run_options_backtest(
+        rep_in,
+        config=OptionsBacktestConfig(
+            strike_tier="ATM",
+            min_entry_dte=15,
+            forced_exit_dte=2,
+            option_slippage_pct=1.0,
+            option_sl_pct=40.0,
+            option_tp1_pct=100.0,
+            max_hold_days=15,
+            max_capital_per_trade_pct=10.0,
+        ),
+        options_df=pd.DataFrame(opt_rows),
+        daily_df=pd.DataFrame(spot_rows),
+        corporate_action_factors={"2026-12-11": 1.5},
+        run_mc=False,
+    )
+    assert out.overview["options_audit"]["split_adjusted_trades_count"] == 1
+    assert out.overview["total_trades"] == 1
+    t = out.list_of_trades[0]
+    assert t.exit_pricing_source == "BHAVCOPY_REAL"  # type: ignore[attr-defined]
+    assert t.strike_price == 600.0  # type: ignore[attr-defined]
+    assert t.lot_size == 750  # type: ignore[attr-defined]
+    assert abs((t.gross_pnl - t.total_charges) - t.net_pnl) < 0.01
+

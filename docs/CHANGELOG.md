@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.69] - 2026-12-28
+### Added, Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.4** (off `ffe470f`) — manual `OPEN`/`CLOSED` Trade Book entries (`POST /api/v1/paper/trades/manual`, `RiskJournalScreen` modal w/ auto F&O lot snapping), startup (`reconcile_paper_on_startup=True` in `create_app()`) & post-sync (`_run_post_sync_reconcile()`) TP/SL auto-reconciliation + `last-reconcile-pill` + `stage-lifecycle-hint`, `NSE/FNO` data lake hygiene (`MIDCPNIFTY`/`NIFTYFPI` purged, `NIFTYFPI` `QUARANTINED`, all 8 overnight jumps healed + `config/corporate_actions_overrides.csv` + `_scan_lake_hygiene()` permanent guard), `options_backtest.py` skipped-snapshot bonus range fix, and tightened `opposing_divergence_blocked > 0` parity test. Verified `ruff` clean (repo scripts/backend), `mypy` `80` files clean, `395/395` pytest (`live_db_count_after_suite: 2`), `audit_db_consistency.py` (`FNO bad_ohlc=0`, `CASH bad_ohlc=0`, `FNO >45% unhealed_gaps=0`, `11/11` golden PASS, `201/223`), `tsc` `0`, `34/34` Vitest, `vite build` `1.21s`.
+
 ## [2.0.68] - 2026-12-28
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.3** (off `3fb6704`) — mid-trade split/bonus option strike & lot continuity (`options_backtest.py`, `split_adjusted_trades_count`, real `BAJFINANCE 26JUN25 930 CE` `BHAVCOPY_REAL` `-₹2,80,094.29` vs artificial `-₹4,54,671.91`, `diff=0.0`), `BacktestLab.tsx` live `< ₹15,000` options max-lot warning + 1-click preset + `0`-trade `Cap` skip hint, `registry.py` playbook alignment (`sahil_5param` `v21strict OPT_ATM` #1 validated options; `master_mtf_custom` Cash/FNO #1), and `engine.py` secondary scanner `regime_gate` / `block_opposing_divergence` parity. Verified `392/392` pytest (`live_db_count_after_suite: 2`), `mypy` `80` files clean, `ruff` clean, `tsc` `0`, `33/33` Vitest, `vite build` `1.31s`.
