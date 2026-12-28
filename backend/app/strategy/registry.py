@@ -25,6 +25,8 @@ ALL_STRATEGIES_SECONDARY_KEYS: tuple[str, ...] = (
     "range_retest",
     "ema_score_leader",
 )
+ACTIVE_PRIMARY_STRATEGY_KEYS: tuple[str, ...] = ALL_STRATEGIES_PRIMARY_KEYS
+ARCHIVED_STRATEGY_KEYS: tuple[str, ...] = ALL_STRATEGIES_SECONDARY_KEYS
 
 AUDIT_TIER_RANK: dict[str, int] = {
     "TIER_S": 0,
@@ -741,6 +743,7 @@ def get_strategy_catalog() -> list[dict[str, Any]]:
                 "description": meta.description,
                 "default_style": meta.default_style,
                 "eod_compatible": meta.eod_compatible,
+                "is_archived": meta.key in ARCHIVED_STRATEGY_KEYS,
                 "badge": meta.badge,
                 "supported_modes": modes,
                 "entry_rules": list(rules.get("entry_rules", [])),

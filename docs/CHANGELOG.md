@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.71] - 2026-12-28
+### Added, Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.6** (off `a44c045`) — 4-primary active MTF lineup (`ACTIVE_PRIMARY_STRATEGY_KEYS` / `ARCHIVED_STRATEGY_KEYS` / `is_archived` on `/api/catalog/strategies`, archived secondary scanners removed from active UI selectors and collapsed on `StrategiesCatalogPage`) and Setup Advisor `ALL_STRATEGIES` majority consensus (`compute_advisor_consensus()`, `evaluate_setup_advisor_all_strategies()`, `advisor-consensus-banner`, clickable `advisor-all-strategies-table` w/ `Bull Satellite` tag and exact lead-strategy levels). Verified `ruff` clean, `mypy` `80` files clean, `399/399` pytest (`live_db_count_after_suite: 2`), `tsc` `0`, `36/36` Vitest (`9/9` files), `vite build` `393ms`.
+
 ## [2.0.70] - 2026-12-28
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **QuantPulse V2.9.5** (off `9f2bbe2`) — zero-latency `ALL_STRATEGIES` multi-strategy confluence breakdown (`_resolve_confluence_timeframes()`, `_attach_confluence_metadata()` in `backend/app/routers/screener.py`, `ConfluenceMatchSummary`, clickable `{confCount}×` badge tooltip, interactive `confluence-breakdown-card` with Tier-S/A vs `Secondary Only` badge, timeframe stack, `Entry / SL / TP1 / R:R`, row-switching into Split Inspector/Ticket, and `opposing-confluence-warning`). Verified `ruff` clean, `mypy` `80` files clean, `396/396` pytest (`live_db_count_after_suite: 2`), `tsc` `0`, `35/35` Vitest (`8/8` files), `vite build` `6.46s`.

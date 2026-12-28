@@ -77,7 +77,10 @@ from backend.app.strategy.sahil_5param import (
     SahilParams,
     StyleProfile,
 )
-from backend.app.strategy.setup_advisor import evaluate_setup_advisor
+from backend.app.strategy.setup_advisor import (
+    evaluate_setup_advisor,
+    evaluate_setup_advisor_all_strategies,
+)
 from backend.app.strategy.swing_scanners import (
     SCANNER_CATALOG,
     VALID_SCANNER_KEYS,
@@ -933,33 +936,45 @@ async def evaluate_setup_endpoint(
     request: Request,
 ) -> dict[str, Any]:
     """Interactive Trade Decision Advisor returning 4-state verdict + rule checks + suggester."""
-    if payload.strategy_key not in VALID_SCANNER_KEYS:
+    is_all = payload.strategy_key == ALL_STRATEGIES_KEY
+    if not is_all and payload.strategy_key not in VALID_SCANNER_KEYS:
         raise HTTPException(
             status_code=422,
             detail=f"Unknown strategy_key {payload.strategy_key!r}.",
         )
-    s_params: SahilParams | None = None
-    if payload.sahil_params is not None:
-        allowed = {f for f in SahilParams.__dataclass_fields__}
-        filtered = {k: v for k, v in payload.sahil_params.items() if k in allowed}
-        s_params = SahilParams(**filtered)
     risk_mode = (
         RiskCapitalMode.DEDICATED_RISK
         if payload.risk_capital_mode == "DEDICATED_RISK"
         else RiskCapitalMode.CONSERVATIVE
     )
-    res = await asyncio.to_thread(
-        evaluate_setup_advisor,
-        symbol=payload.symbol,
-        exchange=payload.exchange,
-        segment=payload.segment,
-        strategy_key=payload.strategy_key,
-        style_profile=payload.style_profile,
-        direction=payload.direction,
-        capital=payload.capital,
-        risk_capital_mode=risk_mode,
-        sahil_params=s_params,
-    )
+    if is_all:
+        res = await asyncio.to_thread(
+            evaluate_setup_advisor_all_strategies,
+            symbol=payload.symbol,
+            exchange=payload.exchange,
+            segment=payload.segment,
+            direction=payload.direction,
+            capital=payload.capital,
+            risk_capital_mode=risk_mode,
+        )
+    else:
+        s_params: SahilParams | None = None
+        if payload.sahil_params is not None:
+            allowed = {f for f in SahilParams.__dataclass_fields__}
+            filtered = {k: v for k, v in payload.sahil_params.items() if k in allowed}
+            s_params = SahilParams(**filtered)
+        res = await asyncio.to_thread(
+            evaluate_setup_advisor,
+            symbol=payload.symbol,
+            exchange=payload.exchange,
+            segment=payload.segment,
+            strategy_key=payload.strategy_key,
+            style_profile=payload.style_profile,
+            direction=payload.direction,
+            capital=payload.capital,
+            risk_capital_mode=risk_mode,
+            sahil_params=s_params,
+        )
 
     # V2.7: On-demand 3-tier CASH vs F&O Option Trade Suggester (never runs in daily scan)
     evals = res.get("evaluations") or []

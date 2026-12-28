@@ -9,6 +9,13 @@ interface StrategiesCatalogPageProps {
   api: QuantPulseApiClient;
 }
 
+const ARCHIVED_FALLBACK_KEYS = new Set([
+  "adx_3atr_swing",
+  "mod_bb_pullback",
+  "range_retest",
+  "ema_score_leader",
+]);
+
 export function StrategiesCatalogPage({ api }: StrategiesCatalogPageProps) {
   const { strategyKey, setStrategyKey, setActiveScreen } = useQuantStore();
   const [strategies, setStrategies] = useState<CatalogStrategyItem[]>([]);
@@ -16,6 +23,7 @@ export function StrategiesCatalogPage({ api }: StrategiesCatalogPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showCodeCols, setShowCodeCols] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -85,23 +93,22 @@ export function StrategiesCatalogPage({ api }: StrategiesCatalogPageProps) {
             Retry
           </button>
         </div>
-      ) : (
-        <>
-          <section className="space-y-3">
-            <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
-              <Layers className="h-4 w-4 text-cyan-400" />
-              Implemented Strategies ({strategies.length})
-            </h2>
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {strategies.map((st) => {
-                const isActive = st.key === strategyKey;
-                return (
-                  <article
-                    key={st.key}
-                    className={`bento-card p-4 space-y-3 ${
-                      isActive ? "border-cyan-500/60" : "border-[#1e2430]"
-                    }`}
-                  >
+      ) : (() => {
+        const primaryStrategies = strategies.filter(
+          (st) => !(st.is_archived ?? ARCHIVED_FALLBACK_KEYS.has(st.key)),
+        );
+        const archivedStrategies = strategies.filter(
+          (st) => Boolean(st.is_archived ?? ARCHIVED_FALLBACK_KEYS.has(st.key)),
+        );
+        const renderStrategyCard = (st: CatalogStrategyItem) => {
+          const isActive = st.key === strategyKey;
+          return (
+            <article
+              key={st.key}
+              className={`bento-card p-4 space-y-3 ${
+                isActive ? "border-cyan-500/60" : "border-[#1e2430]"
+              }`}
+            >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2">
@@ -290,11 +297,41 @@ export function StrategiesCatalogPage({ api }: StrategiesCatalogPageProps) {
                           .join(" · ")}
                       </span>
                     </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
+              </article>
+            );
+        };
+        return (
+          <>
+            <section className="space-y-3">
+              <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                <Layers className="h-4 w-4 text-cyan-400" />
+                Active Primary MTF Core ({primaryStrategies.length})
+              </h2>
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {primaryStrategies.map(renderStrategyCard)}
+              </div>
+              {archivedStrategies.length > 0 && (
+                <div className="space-y-3 pt-2">
+                  <button
+                    type="button"
+                    data-testid="toggle-archived-scanners-btn"
+                    onClick={() => setShowArchived((prev) => !prev)}
+                    className="rounded-lg border border-[#2a3142] bg-[#0b0f17] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-amber-500/50 hover:text-amber-200"
+                  >
+                    {showArchived ? "Hide" : "Show"} Archived / Retired Scanners (
+                    {archivedStrategies.length})
+                  </button>
+                  {showArchived && (
+                    <div
+                      data-testid="archived-scanners-grid"
+                      className="grid grid-cols-1 gap-3 opacity-90 lg:grid-cols-2"
+                    >
+                      {archivedStrategies.map(renderStrategyCard)}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
 
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -361,8 +398,9 @@ export function StrategiesCatalogPage({ api }: StrategiesCatalogPageProps) {
               exact deterministic parity across Screener, Chart Inspector, and Backtest Lab.
             </div>
           </section>
-        </>
-      )}
+          </>
+        );
+      })()}
     </div>
   );
 }

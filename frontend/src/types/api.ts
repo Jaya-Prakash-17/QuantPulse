@@ -496,6 +496,7 @@ export interface CatalogStrategyItem {
   description: string;
   default_style: string;
   eod_compatible: boolean;
+  is_archived?: boolean;
   badge?: string | null;
   supported_modes: CatalogStrategyMode[];
   entry_rules: string[];
@@ -1373,6 +1374,42 @@ export interface SetupEvaluatePayload {
   rollover_dte_days?: number;
 }
 
+export interface AdvisorStrategyRow {
+  strategy_key: string;
+  strategy_label: string;
+  audit_tier: "TIER_S" | "TIER_A" | "TIER_B" | "TIER_C" | "TIER_F" | string;
+  preset_name: string;
+  style_profile: string;
+  exec_tf: string;
+  timeframe_stack: string;
+  recommended_direction: "LONG" | "SHORT" | "NONE";
+  verdict: AdvisorVerdict;
+  verdict_label: string;
+  entry_price: number | null;
+  stop_loss: number | null;
+  lot1_target: number | null;
+  rr_ratio: number | null;
+  sl_pct: number | null;
+  one_r_inr: number | null;
+  position_qty: number;
+  reason_summary: string;
+  is_warning: boolean;
+  evaluations: AdvisorDirectionEvaluation[];
+}
+
+export interface AdvisorConsensusSummary {
+  majority_direction: "LONG" | "SHORT" | "CONFLICTED" | "NEUTRAL";
+  long_votes: number;
+  short_votes: number;
+  neutral_avoid_count: number;
+  total_strategies: number;
+  long_score: number;
+  short_score: number;
+  tier_s_conflict: boolean;
+  lead_strategy_key: string;
+  lead_strategy_label: string;
+}
+
 export interface SetupEvaluateResponse {
   symbol: string;
   segment: Segment;
@@ -1386,6 +1423,9 @@ export interface SetupEvaluateResponse {
   recommended_direction: "LONG" | "SHORT" | "NONE";
   evaluations: AdvisorDirectionEvaluation[];
   trade_suggester?: TradeSuggesterPayload | null;
+  mode?: string;
+  consensus?: AdvisorConsensusSummary;
+  all_strategy_results?: AdvisorStrategyRow[];
 }
 
 export interface LiveTickItem {

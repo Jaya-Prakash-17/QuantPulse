@@ -444,7 +444,6 @@ export function ScreenerDashboard({
   const [customRegimeGateMode, setCustomRegimeGateMode] = useState<"off" | "ema_50_200" | "ema_20_50_200">("ema_20_50_200");
   const [customSkipMiddayChop, setCustomSkipMiddayChop] = useState<boolean>(false);
   const [customBlockOpposingDiv, setCustomBlockOpposingDiv] = useState<boolean>(true);
-  const [includeSecondaryScanners, setIncludeSecondaryScanners] = useState<boolean>(false);
   const [niftyRegime, setNiftyRegime] = useState<NiftyRegimeStatus | null>(null);
   const isAllStrategies = strategyKey === "ALL_STRATEGIES";
 
@@ -696,9 +695,6 @@ export function ScreenerDashboard({
           style_profile: styleProfile,
           directions: ["LONG", "SHORT"],
           persist: strategyKey !== "ALL_STRATEGIES",
-          ...(strategyKey === "ALL_STRATEGIES"
-            ? { include_secondary_scanners: includeSecondaryScanners }
-            : {}),
           ...(strategyKey === "master_mtf_custom"
             ? {
                 sl_mode: customSlMode,
@@ -764,7 +760,6 @@ export function ScreenerDashboard({
     customSwingLb,
     customTierFilter,
     exchange,
-    includeSecondaryScanners,
     onOptionsAlertChange,
     screenerSearch,
     segment,
@@ -1218,15 +1213,11 @@ export function ScreenerDashboard({
               onChange={(e) => setStrategyKey(e.target.value)}
               className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-200"
             >
-              <option value="ALL_STRATEGIES">ALL-Strategies (Default Presets)</option>
-              <option value="sahil_5param">MASTER 5-Param MTF</option>
+              <option value="ALL_STRATEGIES">ALL-Strategies (4-Primary Presets)</option>
               <option value="master_mtf_custom">MASTER MTF (Custom)</option>
+              <option value="sahil_5param">MASTER 5-Param MTF</option>
               <option value="gfs_standard">GFS Standard (RSI 40)</option>
               <option value="gfs_advance">GFS Advance (RSI 60)</option>
-              <option value="adx_3atr_swing">ADX + 3×ATR Swing</option>
-              <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
-              <option value="range_retest">Range Breakout Retest</option>
-              <option value="ema_score_leader">3-TF EMA Score (0–3)</option>
             </select>
 
             <button
@@ -1332,19 +1323,9 @@ export function ScreenerDashboard({
             className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/20 px-3 py-1.5 text-[11px] text-emerald-100"
           >
             <span>
-              Scanning entire universe against each strategy&apos;s{" "}
-              <strong>2020–2026 audit-winning default preset</strong> (single-pass Parquet read).
+              Scanning entire universe against the <strong>4 active primary strategies</strong>{" "}
+              (2020–2026 audit-winning default presets, single-pass Parquet read).
             </span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-200">
-              <input
-                type="checkbox"
-                data-testid="all-strategies-include-secondary"
-                checked={includeSecondaryScanners}
-                onChange={(e) => setIncludeSecondaryScanners(e.target.checked)}
-                className="accent-cyan-400"
-              />
-              Include Secondary Scanners
-            </label>
           </div>
         )}
 

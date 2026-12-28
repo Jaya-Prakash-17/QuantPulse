@@ -1684,10 +1684,6 @@ export function BacktestLab({
             <option value="master_mtf_custom">MASTER MTF (Custom)</option>
             <option value="gfs_standard">GFS Standard (RSI 40)</option>
             <option value="gfs_advance">GFS Advance (RSI 60)</option>
-            <option value="adx_3atr_swing">ADX + 3xATR Swing</option>
-            <option value="mod_bb_pullback">Mod BB (20, 1.0 SD)</option>
-            <option value="range_retest">Range Breakout Retest</option>
-            <option value="ema_score_leader">3-TF EMA Score (0-3)</option>
           </select>
 
           {mode === "single" && (

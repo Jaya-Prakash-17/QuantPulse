@@ -29,6 +29,11 @@ from backend.app.strategy.regime_gate import (
     load_nifty_daily_regime_df,
     precompute_regime_arrays,
 )
+from backend.app.strategy.registry import (
+    AUDIT_TIER_RANK,
+    STRATEGY_AUDIT_BENCHMARKS_2020_2026,
+    build_audit_default_params,
+)
 from backend.app.strategy.sahil_5param import (
     MASTER_CUSTOM_DEFAULT_PARAMS,
     STYLE_MATRIX,
@@ -840,4 +845,194 @@ def evaluate_setup_advisor(
         "data_mode": data_mode,
         "recommended_direction": rec_dir,
         "evaluations": evaluations,
+    }
+
+
+_CONSENSUS_PRIMARY_KEYS: tuple[str, ...] = (
+    "master_mtf_custom",
+    "sahil_5param",
+    "gfs_standard",
+    "gfs_advance",
+)
+_CONSENSUS_WEIGHTS: dict[str, float] = {
+    "master_mtf_custom": 3.0,
+    "sahil_5param": 3.0,
+    "gfs_standard": 2.0,
+    "gfs_advance": 1.5,
+}
+_VERDICT_WEIGHT_MULT: dict[str, float] = {
+    "ENTER_CONFIRMED": 1.0,
+    "WAIT_FOR_CONFIRMATION": 0.7,
+    "ADD_TO_WATCHLIST": 0.4,
+    "IGNORE_AVOID": 0.0,
+}
+_ACTIONABLE_VERDICTS: frozenset[str] = frozenset(
+    {"ENTER_CONFIRMED", "WAIT_FOR_CONFIRMATION", "ADD_TO_WATCHLIST"}
+)
+_TIER_S_KEYS: frozenset[str] = frozenset({"master_mtf_custom", "sahil_5param"})
+
+
+def _advisor_tf_pair(strategy_key: str, style_profile: StyleProfile) -> tuple[str, str]:
+    if strategy_key in GFS_STRATEGY_KEYS:
+        return "1D", "1M → 1W → 1D"
+    tf = STYLE_MATRIX[style_profile]
+    return tf.exec_tf, f"{tf.trend_tf} → {tf.momentum_tf} → {tf.exec_tf}"
+
+
+def compute_advisor_consensus(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute tier-weighted majority consensus across the 4 primary advisor rows."""
+    long_votes = 0
+    short_votes = 0
+    neutral_avoid = 0
+    long_score = 0.0
+    short_score = 0.0
+    tier_s_dirs: dict[str, str] = {}
+
+    for row in rows:
+        verdict = str(row.get("verdict") or "IGNORE_AVOID")
+        direction = str(row.get("recommended_direction") or "NONE")
+        sk = str(row.get("strategy_key") or "")
+        if verdict in _ACTIONABLE_VERDICTS and direction in ("LONG", "SHORT"):
+            wt = _CONSENSUS_WEIGHTS.get(sk, 1.0) * _VERDICT_WEIGHT_MULT.get(verdict, 0.0)
+            if direction == "LONG":
+                long_votes += 1
+                long_score += wt
+            else:
+                short_votes += 1
+                short_score += wt
+            if sk in _TIER_S_KEYS:
+                tier_s_dirs[sk] = direction
+        else:
+            neutral_avoid += 1
+
+    tier_s_conflict = len(set(tier_s_dirs.values())) > 1
+    max_score = max(long_score, short_score)
+    within_20pct = max_score > 0.0 and abs(long_score - short_score) <= (0.20 * max_score)
+
+    majority_dir: Literal["LONG", "SHORT", "CONFLICTED", "NEUTRAL"]
+    if long_votes == 0 and short_votes == 0:
+        majority_dir = "NEUTRAL"
+    elif long_votes > 0 and short_votes > 0 and (tier_s_conflict or within_20pct):
+        majority_dir = "CONFLICTED"
+    elif long_votes > short_votes:
+        majority_dir = "LONG"
+    elif short_votes > long_votes:
+        majority_dir = "SHORT"
+    elif long_score > short_score and not tier_s_conflict:
+        majority_dir = "LONG"
+    elif short_score > long_score and not tier_s_conflict:
+        majority_dir = "SHORT"
+    else:
+        majority_dir = "CONFLICTED"
+
+    verdict_rank_str: dict[str, int] = {str(k): v for k, v in _VERDICT_RANK.items()}
+
+    def _lead_rank(r: dict[str, Any]) -> tuple[int, int, float, str]:
+        v_key = str(r.get("verdict") or "IGNORE_AVOID")
+        v_rank = verdict_rank_str.get(v_key, 3)
+        t_rank = AUDIT_TIER_RANK.get(str(r.get("audit_tier") or ""), 9)
+        rr = float(r["rr_ratio"]) if isinstance(r.get("rr_ratio"), int | float) else 0.0
+        return (v_rank, t_rank, -rr, str(r.get("strategy_key") or ""))
+
+    matching = (
+        [r for r in rows if r.get("recommended_direction") == majority_dir]
+        if majority_dir in ("LONG", "SHORT")
+        else []
+    )
+    lead_pool = matching if matching else rows
+    lead_row = sorted(lead_pool, key=_lead_rank)[0] if lead_pool else None
+
+    return {
+        "majority_direction": majority_dir,
+        "long_votes": long_votes,
+        "short_votes": short_votes,
+        "neutral_avoid_count": neutral_avoid,
+        "total_strategies": len(rows),
+        "long_score": round(long_score, 2),
+        "short_score": round(short_score, 2),
+        "tier_s_conflict": tier_s_conflict,
+        "lead_strategy_key": str(lead_row["strategy_key"]) if lead_row else "",
+        "lead_strategy_label": str(lead_row["strategy_label"]) if lead_row else "",
+    }
+
+
+def evaluate_setup_advisor_all_strategies(
+    *,
+    symbol: str,
+    exchange: str = "NSE",
+    segment: Literal["FNO", "CASH"] = "FNO",
+    direction: Literal["BOTH", "LONG", "SHORT"] = "BOTH",
+    capital: float = 1_000_000.0,
+    risk_capital_mode: RiskCapitalMode = RiskCapitalMode.DEDICATED_RISK,
+    nifty_regime_arrays: RegimeArrays | None = None,
+) -> dict[str, Any]:
+    """Evaluate all 4 primary strategies using audit defaults and compute consensus."""
+    if nifty_regime_arrays is None:
+        nifty_regime_arrays = precompute_regime_arrays(load_nifty_daily_regime_df(exchange))
+
+    raw_by_key: dict[str, dict[str, Any]] = {}
+    all_strategy_results: list[dict[str, Any]] = []
+
+    for sk in _CONSENSUS_PRIMARY_KEYS:
+        cfg, style, preset_name = build_audit_default_params(sk)
+        eff_dir: Literal["BOTH", "LONG", "SHORT"] = (
+            "LONG" if (sk in GFS_STRATEGY_KEYS and direction == "BOTH") else direction
+        )
+        res = evaluate_setup_advisor(
+            symbol=symbol,
+            exchange=exchange,
+            segment=segment,
+            strategy_key=sk,
+            style_profile=style,
+            direction=eff_dir,
+            capital=capital,
+            risk_capital_mode=risk_capital_mode,
+            sahil_params=cfg,
+            nifty_regime_arrays=nifty_regime_arrays,
+        )
+        raw_by_key[sk] = res
+        evals = res.get("evaluations") or []
+        rec_dir = str(res.get("recommended_direction") or "NONE")
+        chosen_ev = next(
+            (ev for ev in evals if ev.get("direction") == rec_dir),
+            evals[0] if evals else None,
+        )
+        ap = (chosen_ev or {}).get("action_plan") or {}
+        bench = STRATEGY_AUDIT_BENCHMARKS_2020_2026.get(sk) or {}
+        exec_tf, tf_stack = _advisor_tf_pair(sk, style)
+        all_strategy_results.append(
+            {
+                "strategy_key": sk,
+                "strategy_label": _STRATEGY_LABELS.get(sk, sk),
+                "audit_tier": str(bench.get("tier") or "TIER_A"),
+                "preset_name": preset_name,
+                "style_profile": style.value,
+                "exec_tf": exec_tf,
+                "timeframe_stack": tf_stack,
+                "recommended_direction": rec_dir,
+                "verdict": str((chosen_ev or {}).get("verdict") or "IGNORE_AVOID"),
+                "verdict_label": str(
+                    (chosen_ev or {}).get("verdict_label") or _VERDICT_LABELS["IGNORE_AVOID"]
+                ),
+                "entry_price": ap.get("entry_price"),
+                "stop_loss": ap.get("stop_loss"),
+                "lot1_target": ap.get("lot1_target"),
+                "rr_ratio": ap.get("lot1_rr"),
+                "sl_pct": ap.get("sl_pct"),
+                "one_r_inr": ap.get("one_r_inr"),
+                "position_qty": int(ap.get("recommended_qty") or 0),
+                "reason_summary": str((chosen_ev or {}).get("verdict_summary") or ""),
+                "is_warning": bool(bench.get("is_warning") or False),
+                "evaluations": evals,
+            }
+        )
+
+    consensus = compute_advisor_consensus(all_strategy_results)
+    lead_key = consensus["lead_strategy_key"] or _CONSENSUS_PRIMARY_KEYS[0]
+    lead_res = raw_by_key[lead_key]
+    return {
+        **lead_res,
+        "mode": "ALL_STRATEGIES",
+        "consensus": consensus,
+        "all_strategy_results": all_strategy_results,
     }

@@ -19,6 +19,7 @@ import { formatInr, formatIstDateTime, formatNum } from "../constants/styles";
 import { useQuantStore } from "../store/useQuantStore";
 import type {
   AdvisorDirectionEvaluation,
+  AdvisorStrategyRow,
   AdvisorVerdict,
   Direction,
   Exchange,
@@ -40,14 +41,11 @@ interface SetupAdvisorProps {
 }
 
 const STRATEGIES: ReadonlyArray<{ key: string; label: string }> = [
+  { key: "ALL_STRATEGIES", label: "ALL-Strategies (4-Primary Consensus)" },
   { key: "master_mtf_custom", label: "MASTER MTF (Custom)" },
   { key: "sahil_5param", label: "MASTER 5-Param MTF (V2.1)" },
   { key: "gfs_standard", label: "GFS Standard (RSI 40)" },
   { key: "gfs_advance", label: "GFS Advance (RSI 60)" },
-  { key: "adx_3atr_swing", label: "ADX + 3xATR Swing" },
-  { key: "mod_bb_pullback", label: "Mod BB (20, 1.0 SD)" },
-  { key: "range_retest", label: "Range Breakout Retest" },
-  { key: "ema_score_leader", label: "3-TF EMA Score (0–3)" },
 ];
 
 const VERDICT_STYLES: Record<
@@ -264,6 +262,7 @@ export function SetupAdvisor({
   }, []);
   const [result, setResult] = useState<SetupEvaluateResponse | null>(null);
   const [activeDir, setActiveDir] = useState<Direction>("LONG");
+  const [selectedConsensusKey, setSelectedConsensusKey] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [watchlistMsg, setWatchlistMsg] = useState<string | null>(null);
@@ -334,6 +333,7 @@ export function SetupAdvisor({
       );
       if (controller.signal.aborted) return;
       setResult(res);
+      setSelectedConsensusKey(res.consensus?.lead_strategy_key ?? null);
       if (res.recommended_direction === "SHORT") {
         setActiveDir("SHORT");
       } else if (res.evaluations.length > 0) {
@@ -389,12 +389,40 @@ export function SetupAdvisor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [advisorDraft]);
 
+  const inspectedStratRow: AdvisorStrategyRow | null = useMemo(() => {
+    const rows = result?.all_strategy_results;
+    if (!rows || rows.length === 0) return null;
+    if (selectedConsensusKey) {
+      const hit = rows.find((r) => r.strategy_key === selectedConsensusKey);
+      if (hit) return hit;
+    }
+    const leadKey = result?.consensus?.lead_strategy_key;
+    if (leadKey) {
+      const lead = rows.find((r) => r.strategy_key === leadKey);
+      if (lead) return lead;
+    }
+    return rows[0];
+  }, [result, selectedConsensusKey]);
+
+  const effectiveEvaluations: AdvisorDirectionEvaluation[] = useMemo(() => {
+    if (inspectedStratRow && inspectedStratRow.evaluations.length > 0) {
+      return inspectedStratRow.evaluations;
+    }
+    return result?.evaluations ?? [];
+  }, [inspectedStratRow, result]);
+
+  const effectiveStrategyKey = inspectedStratRow?.strategy_key ?? result?.strategy_key ?? strategyKey;
+  const effectiveStrategyLabel =
+    inspectedStratRow?.strategy_label ?? result?.strategy_label ?? strategyKey;
+  const effectiveRecDir =
+    inspectedStratRow?.recommended_direction ?? result?.recommended_direction ?? "NONE";
+
   const activeEval: AdvisorDirectionEvaluation | null = useMemo(() => {
-    if (!result || result.evaluations.length === 0) return null;
+    if (effectiveEvaluations.length === 0) return null;
     return (
-      result.evaluations.find((ev) => ev.direction === activeDir) ?? result.evaluations[0]
+      effectiveEvaluations.find((ev) => ev.direction === activeDir) ?? effectiveEvaluations[0]
     );
-  }, [result, activeDir]);
+  }, [effectiveEvaluations, activeDir]);
 
   async function handleRefreshOptionsSnapshot() {
     setSyncingOptions(true);
@@ -629,10 +657,172 @@ export function SetupAdvisor({
 
       {result && activeEval && (
         <div className="space-y-3" data-testid="advisor-results">
+          {/* 0. V2.9.6 ALL_STRATEGIES Majority Consensus Banner + 4-Primary Table */}
+          {result.consensus && result.all_strategy_results && result.all_strategy_results.length > 0 && (() => {
+            const c = result.consensus;
+            const cBanner =
+              c.majority_direction === "LONG"
+                ? {
+                    wrap: "border-emerald-500/50 bg-emerald-950/30",
+                    pill: "border-emerald-400/60 bg-emerald-500/20 text-emerald-200",
+                    label: `MAJORITY LONG (${c.long_votes}/${c.total_strategies})`,
+                  }
+                : c.majority_direction === "SHORT"
+                  ? {
+                      wrap: "border-rose-500/50 bg-rose-950/30",
+                      pill: "border-rose-400/60 bg-rose-500/20 text-rose-200",
+                      label: `MAJORITY SHORT (${c.short_votes}/${c.total_strategies})`,
+                    }
+                  : c.majority_direction === "CONFLICTED"
+                    ? {
+                        wrap: "border-amber-500/50 bg-amber-950/30",
+                        pill: "border-amber-400/60 bg-amber-500/20 text-amber-200",
+                        label: `CONFLICTED (${c.long_votes}L vs ${c.short_votes}S)`,
+                      }
+                    : {
+                        wrap: "border-slate-600/50 bg-slate-900/40",
+                        pill: "border-slate-500/60 bg-slate-700/40 text-slate-200",
+                        label: `NO ACTIONABLE SETUP (0/${c.total_strategies})`,
+                      };
+            return (
+              <div className="space-y-2">
+                <div
+                  data-testid="advisor-consensus-banner"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${cBanner.wrap}`}
+                >
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className={`rounded border px-2.5 py-0.5 font-extrabold tracking-wide ${cBanner.pill}`}>
+                      {cBanner.label}
+                    </span>
+                    <span className="text-slate-200">
+                      Lead: <strong className="text-white">{c.lead_strategy_label}</strong>
+                    </span>
+                    {c.tier_s_conflict && (
+                      <span className="rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                        Tier-S Disagreement
+                      </span>
+                    )}
+                  </div>
+                  <div className="tabular-mono text-[11px] text-slate-300">
+                    L-Score <strong className="text-emerald-300">{c.long_score.toFixed(1)}</strong>{" "}
+                    • S-Score <strong className="text-rose-300">{c.short_score.toFixed(1)}</strong>{" "}
+                    • Avoid/Neutral <strong className="text-slate-200">{c.neutral_avoid_count}</strong>
+                  </div>
+                </div>
+
+                <div className="bento-card overflow-x-auto p-0">
+                  <table
+                    data-testid="advisor-all-strategies-table"
+                    className="w-full border-collapse text-left text-[11px]"
+                  >
+                    <thead className="border-b border-[#1E2430] bg-[#0B0F17] text-[10px] uppercase text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">Strategy &amp; Tier</th>
+                        <th className="px-2 py-2">TF</th>
+                        <th className="px-2 py-2">Direction</th>
+                        <th className="px-2 py-2">Verdict</th>
+                        <th className="px-2 py-2">Entry</th>
+                        <th className="px-2 py-2">SL (%)</th>
+                        <th className="px-2 py-2">TP1</th>
+                        <th className="px-2 py-2">R:R</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E2430]">
+                      {result.all_strategy_results.map((sr) => {
+                        const isSelected = inspectedStratRow?.strategy_key === sr.strategy_key;
+                        const tierCls =
+                          sr.audit_tier === "TIER_S"
+                            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                            : "border-cyan-500/50 bg-cyan-500/15 text-cyan-200";
+                        return (
+                          <tr
+                            key={sr.strategy_key}
+                            data-testid={`advisor-consensus-row-${sr.strategy_key}`}
+                            onClick={() => {
+                              setSelectedConsensusKey(sr.strategy_key);
+                              if (
+                                sr.recommended_direction === "LONG" ||
+                                sr.recommended_direction === "SHORT"
+                              ) {
+                                setActiveDir(sr.recommended_direction);
+                              } else if (sr.evaluations.length > 0) {
+                                setActiveDir(sr.evaluations[0].direction);
+                              }
+                            }}
+                            className={`cursor-pointer transition ${
+                              isSelected
+                                ? "bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/50"
+                                : "hover:bg-[#0B0F17]/80"
+                            }`}
+                          >
+                            <td className="px-3 py-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-white">
+                                  {sr.strategy_label}
+                                </span>
+                                <span className={`rounded border px-1 py-0.5 text-[9px] font-bold ${tierCls}`}>
+                                  {sr.audit_tier.replace("_", " ")}
+                                </span>
+                                {sr.strategy_key === "gfs_advance" && (
+                                  <span className="rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-200">
+                                    Bull Satellite
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400">{sr.preset_name}</div>
+                            </td>
+                            <td className="tabular-mono px-2 py-2 whitespace-nowrap text-cyan-200">
+                              {sr.exec_tf} • {sr.timeframe_stack.replace(/\s*→\s*/g, "→")}
+                            </td>
+                            <td className="px-2 py-2 whitespace-nowrap font-bold">
+                              <span
+                                className={
+                                  sr.recommended_direction === "LONG"
+                                    ? "text-emerald-300"
+                                    : sr.recommended_direction === "SHORT"
+                                      ? "text-rose-300"
+                                      : "text-slate-400"
+                                }
+                              >
+                                {sr.recommended_direction}
+                              </span>
+                            </td>
+                            <td className="px-2 py-2 whitespace-nowrap">
+                              <span className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${VERDICT_STYLES[sr.verdict].badge}`}>
+                                {sr.verdict_label}
+                              </span>
+                            </td>
+                            <td className="tabular-mono px-2 py-2 whitespace-nowrap text-white">
+                              {sr.entry_price !== null ? `₹${formatNum(sr.entry_price)}` : "—"}
+                            </td>
+                            <td className="tabular-mono px-2 py-2 whitespace-nowrap text-rose-300">
+                              {sr.stop_loss !== null ? `₹${formatNum(sr.stop_loss)}` : "—"}
+                              {sr.sl_pct !== null && (
+                                <span className="ml-1 text-[10px] text-slate-400">
+                                  ({sr.sl_pct.toFixed(1)}%)
+                                </span>
+                              )}
+                            </td>
+                            <td className="tabular-mono px-2 py-2 whitespace-nowrap text-emerald-300">
+                              {sr.lot1_target !== null ? `₹${formatNum(sr.lot1_target)}` : "—"}
+                            </td>
+                            <td className="tabular-mono px-2 py-2 whitespace-nowrap text-cyan-300">
+                              {sr.rr_ratio !== null ? `${sr.rr_ratio.toFixed(2)}R` : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Direction Tabs when BOTH evaluated */}
-          {result.evaluations.length > 1 && (
+          {effectiveEvaluations.length > 1 && (
             <div className="flex items-center gap-2">
-              {result.evaluations.map((ev) => (
+              {effectiveEvaluations.map((ev) => (
                 <button
                   key={ev.direction}
                   type="button"
@@ -654,7 +844,7 @@ export function SetupAdvisor({
               ))}
               <span className="ml-auto text-[11px] text-slate-400">
                 Recommended:{" "}
-                <strong className="text-white">{result.recommended_direction}</strong>
+                <strong className="text-white">{effectiveRecDir}</strong>
               </span>
             </div>
           )}
@@ -676,7 +866,7 @@ export function SetupAdvisor({
                       {activeEval.verdict_label}
                     </span>
                     <span className="text-sm font-bold text-white">
-                      {result.symbol} • {activeEval.direction} • {result.strategy_label}
+                      {result.symbol} • {activeEval.direction} • {effectiveStrategyLabel}
                     </span>
                     <span className="rounded bg-[#0B0F17]/70 px-1.5 py-0.5 text-[10px] text-slate-300">
                       {result.data_mode}
@@ -742,8 +932,8 @@ export function SetupAdvisor({
                       openChartFromScreener(result.symbol, {
                         symbol: result.symbol,
                         segment: result.segment,
-                        strategy_key: result.strategy_key,
-                        style_profile: styleProfile,
+                        strategy_key: effectiveStrategyKey,
+                        style_profile: inspectedStratRow?.style_profile ?? styleProfile,
                         direction: activeEval.direction,
                         bar_state: "CONFIRMED",
                         is_confirmed_entry: activeEval.verdict === "ENTER_CONFIRMED",
@@ -1121,7 +1311,7 @@ export function SetupAdvisor({
           {/* 4. Rule-by-Rule Audit Table */}
           <div className="bento-card overflow-x-auto p-4" data-testid="advisor-rules-table">
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-300">
-              Strategy Rule-by-Rule Audit ({result.strategy_label})
+              Strategy Rule-by-Rule Audit ({effectiveStrategyLabel})
             </h2>
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#1E2430] text-[10px] uppercase text-slate-400">

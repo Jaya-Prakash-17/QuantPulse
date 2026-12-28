@@ -1835,6 +1835,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
                 description: "Audit #1 Core",
                 default_style: "positional",
                 eod_compatible: true,
+                is_archived: false,
                 supported_modes: [],
                 entry_rules: ["Rule 1"],
                 stop_loss_rules: ["SL 4%"],
@@ -1873,6 +1874,7 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
                 description: "Retired scanner",
                 default_style: "positional",
                 eod_compatible: true,
+                is_archived: true,
                 supported_modes: [],
                 entry_rules: ["Rule 1"],
                 stop_loss_rules: ["2xATR"],
@@ -2021,10 +2023,13 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
       expect(screen.getByTestId("all-strategies-table")).toBeTruthy();
     });
 
-    // 2. Strategies Catalog audit cards
+    // 2. Strategies Catalog audit cards (archived tucked behind collapsed toggle)
     fireEvent.click(screen.getByLabelText("Strategies"));
     await waitFor(() => expect(screen.getByTestId("audit-card-master_mtf_custom")).toBeTruthy());
     expect(screen.getByTestId("audit-card-master_mtf_custom").textContent).toContain("Tier S #1 Core");
+    expect(screen.queryByTestId("audit-card-ema_score_leader")).toBeNull();
+    fireEvent.click(screen.getByTestId("toggle-archived-scanners-btn"));
+    await waitFor(() => expect(screen.getByTestId("audit-card-ema_score_leader")).toBeTruthy());
     expect(screen.getByTestId("audit-card-ema_score_leader").textContent).toContain("Tier F");
 
     // 3. Backtest Lab default (P1-2), winning preset chips & active highlight (P2-3)
@@ -2063,13 +2068,15 @@ describe("QuantPulse Phase 8 & 9 Full 5-Screen Frontend", () => {
     );
     expect(useQuantStore.getState().styleProfile).toBe("positional");
 
-    fireEvent.change(screen.getByTestId("backtest-strategy-select"), {
-      target: { value: "adx_3atr_swing" },
-    });
-    await waitFor(() =>
-      expect(screen.getByTestId("scanner-regime-warning-badge").textContent).toContain(
-        "Regime-Gate Required",
-      ),
-    );
+    // V2.9.6: Archived secondary scanners are hidden from BacktestLab active selector
+    const btOpts = Array.from(
+      (screen.getByTestId("backtest-strategy-select") as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(btOpts).toEqual([
+      "sahil_5param",
+      "master_mtf_custom",
+      "gfs_standard",
+      "gfs_advance",
+    ]);
   });
 });
