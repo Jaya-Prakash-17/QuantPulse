@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.75] - 2026-12-29
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Standalone FUT-ONLY Next-Month (`+1.0%` Premium) Simulation (`5L`/`10L`/`1Cr`)** (off `cddf90c`) — `scripts/run_fut_next_month_premium_sim.py`, `24/24` `.xlsx` + `3/3` master outputs in gitignored `data/exports/fut_next_month_1pct_5L_10L_1Cr/` (Healed F&O-220, **`Diff=0.00`**, `5L` `100%` blocked, `10L` `0%` post-Jul-2024 lots, `NEXT_MONTH_1PCT` strictly worse than `NEAR_MONTH_CONTROL` across all active scenarios).
+
 ## [2.0.74] - 2026-12-28
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Full-History (`2015–2026`) Cash-Segment `LONG`-Only Trend-Following Matrix Sweep (`5L`/`10L`/`1Cr`)** (off `941cbc2`) — `scripts/run_cash_trend_invest_sweep.py`, `30/30` `.xlsx` + `3/3` master outputs in gitignored `data/exports/cash_trend_invest_2015_2026/` (`3,526` active Cash stocks, `736` split-gap flagged, `errs=0`, **`Diff=0.00`**, `404/404` pytest, `live_db_count_after_suite: 2`).
