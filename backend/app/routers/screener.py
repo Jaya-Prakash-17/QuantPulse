@@ -187,6 +187,7 @@ class ScreenerScanRequest(BaseModel):
 class BhavcopySyncRequest(BaseModel):
     days_back: int = Field(default=5, ge=1, le=30)
     segment: Literal["CM", "FO", "BOTH"] = "BOTH"
+    source: Literal["NSE", "GROWW"] = "NSE"
     symbols: list[str] | None = None
     rebuild_htf: bool = True
 
@@ -1382,16 +1383,87 @@ async def _run_post_sync_reconcile(
 async def sync_recent_bhavcopy(
     payload: BhavcopySyncRequest, request: Request
 ) -> dict[str, Any]:
-    """Incremental daily NSE UDiFF Bhavcopy EOD update (zero broker auth needed)."""
+    """Incremental daily EOD update (default NSE UDiFF Bhavcopy; optional Groww 1D)."""
     end_dt = date.today()
     start_dt = end_dt - timedelta(days=payload.days_back)
-    segments: tuple[Literal["CM", "FO"], ...] = (
-        ("CM", "FO") if payload.segment == "BOTH" else (payload.segment,)
-    )
     symbols_filter = (
         {s.strip().upper() for s in payload.symbols if s.strip()}
         if payload.symbols
         else None
+    )
+    if payload.source == "GROWW":
+        runtime: AppRuntimeState = request.app.state.runtime
+        if runtime.credentials.has_groww_credentials() and not runtime.broker_connected:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Groww credentials exist but session is disconnected. "
+                    "Connect Groww first, or select NSE as the EOD backfill source."
+                ),
+            )
+        target_syms = sorted(symbols_filter) if symbols_filter else [
+            "RELIANCE",
+            "TCS",
+            "HDFCBANK",
+            "INFY",
+            "ICICIBANK",
+        ]
+        target_segs: tuple[Literal["CASH", "FNO"], ...] = (
+            ("CASH", "FNO")
+            if payload.segment == "BOTH"
+            else (("CASH",) if payload.segment == "CM" else ("FNO",))
+        )
+        svc = HistoricalBackfillService(runtime.adapter)
+        end_utc = datetime.now(UTC)
+        start_utc = end_utc - timedelta(days=payload.days_back)
+        rows_cm = 0
+        rows_fo = 0
+        failed = 0
+        for seg_name in target_segs:
+            for sym in target_syms:
+                groww_sym = await runtime.resolve_groww_symbol(
+                    exchange="NSE", segment=seg_name, trading_symbol=sym
+                )
+                try:
+                    saved = await svc.backfill_symbol(
+                        exchange="NSE",
+                        segment=seg_name,
+                        groww_symbol=groww_sym,
+                        trading_symbol=sym,
+                        interval="1D",
+                        start_time_utc=start_utc,
+                        end_time_utc=end_utc,
+                    )
+                    if seg_name == "CASH":
+                        rows_cm += saved
+                    else:
+                        rows_fo += saved
+                except Exception as exc:
+                    failed += 1
+                    logger.warning(
+                        "Groww EOD backfill failed for %s/%s: %s",
+                        seg_name,
+                        sym,
+                        redact_secrets(str(exc)),
+                    )
+        paper_sim, paper_sim_error = await _run_post_sync_reconcile(runtime, "NSE")
+        return {
+            "status": "ok",
+            "source": "GROWW",
+            "start_date": start_dt.isoformat(),
+            "end_date": end_dt.isoformat(),
+            "dates_attempted": payload.days_back + 1,
+            "dates_skipped_checkpoint": 0,
+            "dates_holiday_or_404": 0,
+            "dates_failed": failed,
+            "rows_written_cm": rows_cm,
+            "rows_written_fo": rows_fo,
+            "paper_simulation": paper_sim,
+            "paper_simulation_error": paper_sim_error,
+        }
+
+    segments: tuple[Literal["CM", "FO"], ...] = (
+        ("CM", "FO") if payload.segment == "BOTH" else (payload.segment,)
     )
     client = NSEBhavcopyClient(delay_sec=0.4)
     report = await client.sync_date_range(
@@ -1406,6 +1478,7 @@ async def sync_recent_bhavcopy(
     )
     return {
         "status": "ok",
+        "source": "NSE",
         "start_date": start_dt.isoformat(),
         "end_date": end_dt.isoformat(),
         "dates_attempted": report.dates_attempted,

@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.77] - 2026-12-30
+### Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **EOD Source Selector (`NSE` default vs. `Groww`) & Recent-`404` Checkpoint Fix** (off `177f9d9`) — added `source: "NSE" | "GROWW"` on `POST /api/v1/screener/sync-bhavcopy` + `eod-source-select` in `ScreenerDashboard.tsx`, fixed `nse_bhavcopy_adapter.py` so `404`s for `today`/`yesterday` are never permanently checkpointed, synced `2026-12-29` `FO`+`OPTIONS` (`224` rows, `bad=0`, `OPTIONS max=2026-12-29`), left `2026-12-30` un-checkpointed until post-close publication. Verified `405/405` pytest, `mypy` `81` files, `ruff` clean, `tsc` `0`, `36/36` Vitest, `vite build` `1.57s`.
+
 ## [2.0.76] - 2026-12-29
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Standalone CASH-ONLY Healed F&O-220 Core & Risk-Scaling Simulation (`5L`/`10L`/`1Cr`)** (off `eb43dd8`) — `scripts/run_cash_fno220_core_sim.py`, `24/24` `.xlsx` + `3/3` master outputs in gitignored `data/exports/cash_fno220_core_5L_10L_1Cr/` (**`Diff=0.00`**, `0` blocked even at `5L`, Cash `STD_1R` beat Near-Month Futures `1Cr` on PF & `Cap-5` CAGR/DD across all 4 engines, `404/404` pytest, `live_db_count_after_suite: 2`).

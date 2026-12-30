@@ -208,6 +208,7 @@ export interface LotSizesSyncResponse {
 
 export interface BhavcopySyncResponse {
   status: string;
+  source?: "NSE" | "GROWW";
   start_date: string;
   end_date: string;
   dates_attempted: number;

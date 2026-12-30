@@ -249,13 +249,14 @@ export class QuantPulseApiClient {
   async syncBhavcopyEod(payload?: {
     days_back?: number;
     segment?: "CM" | "FO" | "BOTH";
+    source?: "NSE" | "GROWW";
     symbols?: string[];
     rebuild_htf?: boolean;
   }): Promise<BhavcopySyncResponse> {
     return this.requestJson<BhavcopySyncResponse>(
       "POST",
       "/api/v1/screener/sync-bhavcopy",
-      payload ?? { days_back: 5, segment: "BOTH", rebuild_htf: true },
+      payload ?? { days_back: 5, segment: "BOTH", source: "NSE", rebuild_htf: true },
     );
   }
 

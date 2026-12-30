@@ -168,6 +168,34 @@ class TestBhavcopyParsingAndSync:
             assert rep2.dates_attempted == 0
             assert rep2.dates_skipped_checkpoint == 2
 
+    async def test_recent_404_is_not_permanently_checkpointed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings.storage, "data_dir", str(tmp_path / "data"))
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+
+        def _always_404(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(404)
+
+        ckpt = BhavcopyCheckpointStore(path=tmp_path / "data" / "bhavcopy_state.json")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_always_404)) as http:
+            client = NSEBhavcopyClient(
+                http_client=http, checkpoint_store=ckpt, delay_sec=0.0
+            )
+            rep = await client.sync_date_range(
+                start_date=yesterday,
+                end_date=today,
+                segments=("CM", "FO"),
+                rebuild_htf=False,
+            )
+        assert rep.dates_holiday_or_404 >= 1
+        saved = ckpt.load()
+        assert yesterday.isoformat() not in saved.get("FO", set())
+        assert today.isoformat() not in saved.get("FO", set())
+        assert yesterday.isoformat() not in saved.get("CM", set())
+        assert today.isoformat() not in saved.get("CM", set())
+
 
 class TestCorporateActionSplitDetectorAndDailyResample:
     def test_detects_recent_vs_old_split_and_ignores_normal_drops(self) -> None:

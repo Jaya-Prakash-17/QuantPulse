@@ -429,6 +429,7 @@ export function ScreenerDashboard({
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [isSyncingCandles, setIsSyncingCandles] = useState<boolean>(false);
   const [isSyncingEod, setIsSyncingEod] = useState<boolean>(false);
+  const [eodSource, setEodSource] = useState<"NSE" | "GROWW">("NSE");
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [showCreateWatchlist, setShowCreateWatchlist] = useState<boolean>(false);
@@ -775,9 +776,20 @@ export function ScreenerDashboard({
     setScanError(null);
     setSyncMessage(null);
     try {
+      const cleanQuery = screenerSearch.trim().toUpperCase();
+      const targetSymbols =
+        eodSource === "GROWW"
+          ? activeScanSymbols.length > 0
+            ? activeScanSymbols.slice(0, 20)
+            : cleanQuery
+              ? [cleanQuery]
+              : DEFAULT_SCAN_SYMBOLS[segment]
+          : undefined;
       const res = await api.syncBhavcopyEod({
         days_back: 5,
         segment: "BOTH",
+        source: eodSource,
+        symbols: targetSymbols,
         rebuild_htf: true,
       });
       const ps = res.paper_simulation;
@@ -787,16 +799,17 @@ export function ScreenerDashboard({
       const simErr = res.paper_simulation_error
         ? ` · Paper Book sim warning: ${res.paper_simulation_error}`
         : "";
+      const srcLabel = (res.source ?? eodSource) === "GROWW" ? "Groww" : "NSE Bhavcopy";
       setSyncMessage(
-        `NSE Bhavcopy EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}${simErr}.`,
+        `${srcLabel} EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}${simErr}.`,
       );
       void refreshActivePaperTrades();
     } catch (err) {
-      setScanError(err instanceof ApiError ? err.detail : "NSE Bhavcopy EOD sync failed");
+      setScanError(err instanceof ApiError ? err.detail : "EOD sync failed");
     } finally {
       setIsSyncingEod(false);
     }
-  }, [api, refreshActivePaperTrades]);
+  }, [activeScanSymbols, api, eodSource, refreshActivePaperTrades, screenerSearch, segment]);
 
   const handleSyncGrowwCandles = useCallback(async () => {
     const cleanQuery = screenerSearch.trim().toUpperCase();
@@ -1229,6 +1242,17 @@ export function ScreenerDashboard({
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
 
+            <select
+              aria-label="EOD backfill source"
+              data-testid="eod-source-select"
+              value={eodSource}
+              onChange={(e) => setEodSource(e.target.value as "NSE" | "GROWW")}
+              className="rounded-lg border border-[#2A3142] bg-[#0B0F17] px-2 py-1.5 text-xs font-semibold text-amber-200 focus:border-amber-500/60 focus:outline-none"
+            >
+              <option value="NSE">NSE (Default)</option>
+              <option value="GROWW">Groww</option>
+            </select>
+
             <button
               type="button"
               onClick={handleSyncBhavcopyEod}
@@ -1236,7 +1260,9 @@ export function ScreenerDashboard({
               data-testid="sync-bhavcopy-btn"
               className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-60"
             >
-              {isSyncingEod ? "Syncing EOD…" : "Sync EOD"}
+              {isSyncingEod
+                ? `Syncing ${eodSource}…`
+                : `Sync EOD (${eodSource === "NSE" ? "NSE" : "Groww"})`}
             </button>
 
             <button

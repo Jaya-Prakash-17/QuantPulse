@@ -590,7 +590,10 @@ class NSEBhavcopyClient:
                         raw_zip = await self._fetch_zip(client, url)
                         if raw_zip is None:
                             report.dates_holiday_or_404 += 1
-                            state.setdefault(seg_key, set()).add(iso)
+                            # Never permanently checkpoint today/yesterday 404s (NSE publishes EOD
+                            # after close and expiry-day FO ZIPs can land late or next morning).
+                            if (date.today() - trade_dt).days >= 2:
+                                state.setdefault(seg_key, set()).add(iso)
                         elif seg_key == "CM":
                             parsed_cm = await asyncio.to_thread(
                                 parse_cm_bhavcopy_zip,
@@ -724,7 +727,8 @@ class NSEBhavcopyClient:
                     raw_zip = await self._fetch_zip(client, url)
                     if raw_zip is None:
                         holidays += 1
-                        done_opt.add(iso)
+                        if (date.today() - trade_dt).days >= 2:
+                            done_opt.add(iso)
                     else:
                         _, pruned, opt_err = await asyncio.to_thread(
                             self._parse_fo_and_options_day,
