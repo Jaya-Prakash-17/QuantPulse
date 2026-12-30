@@ -8,6 +8,78 @@
 
 ---
 
+## Quick Start & Daily Sync Commands
+
+> **Prerequisites:** Python **3.12+** (tested on `3.13.7`) with local virtualenv at `./.venv/`. **Node.js + npm** is only needed to rebuild `./frontend/dist/` after frontend edits. Run all commands from the repository root (`d:\QuantPulse\QuantPluse`).
+
+### 1. Start, Unlock (`data\quantpulse.lock`) & Restart QuantPulse
+```powershell
+# Windows — recommended one-click launcher (locks PAPER_ONLY & opens browser)
+.\start_quantpulse.bat
+
+# Direct PowerShell launch (foreground server without auto-opening browser)
+$env:EXECUTION_MODE='PAPER_ONLY'; .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+- **macOS / Linux:** `./start_quantpulse.sh`
+- Open **`http://127.0.0.1:8000`**. After restarting the server, press **`Ctrl+Shift+R`** in an existing tab so the browser picks up the new session token.
+
+**File Lock (`data\quantpulse.lock` — `SingleInstanceLockError`):**
+QuantPulse writes an atomic PID lockfile at `data\quantpulse.lock` (`{"pid": ..., "started_at_utc": ...}`, `backend/app/core/lockfile.py`) to stop two instances from corrupting SQLite/Parquet files or double-minting Groww tokens. Dead-PID lockfiles from a crash are cleaned up automatically on startup; if startup still reports the lockfile is held, either another QuantPulse instance is running or Windows reused that PID for another app.
+
+```powershell
+# 1. Inspect the lockfile PID and check what is listening on port 8000
+Get-Content data\quantpulse.lock -ErrorAction SilentlyContinue
+Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue | Select-Object OwningProcess
+
+# 2. Verify <PID> is actually Python/QuantPulse before stopping it (do NOT blindly kill unrelated PIDs)
+Get-CimInstance Win32_Process -Filter "ProcessId = <PID>" | Select-Object ProcessId, Name, CommandLine
+Stop-Process -Id <PID> -Force
+
+# 3. Remove the stale lockfile and restart cleanly
+Remove-Item data\quantpulse.lock -Force -ErrorAction SilentlyContinue
+.\start_quantpulse.bat
+```
+- **macOS / Linux unlock & restart:** `cat data/quantpulse.lock`, verify the PID (`ps -p <PID> -o pid,cmd`), stop it (`kill <PID>`), remove the lock (`rm -f data/quantpulse.lock`), then run `./start_quantpulse.sh`.
+- **Safe deletion rule:** Never delete `data\quantpulse.lock` while a QuantPulse server is actively writing to `data\quantpulse.db` or Parquet files — stop the owning QuantPulse process first.
+
+### 2. Daily EOD Sync & Backfill — Official NSE Bhavcopy (`₹0`, Zero Auth, Recommended)
+Downloads official NSE Legacy & UDiFF Bhavcopy ZIPs directly into `./data/` with resumable checkpoints in `data/bhavcopy_state.json`. Recent `404`s (`today` / `yesterday`) are **never permanently checkpointed**, so re-running is safe (NSE typically publishes daily ZIPs around `18:00–19:30 IST`).
+
+```powershell
+# Cash + Futures (CM & FO) — recent window (auto-rebuilds 1W & 1M)
+.\.venv\Scripts\python.exe -m backend.scripts.backfill_nse_bhavcopy --start 2026-12-24 --end 2026-12-30 --segment BOTH
+
+# Cash + Futures — multi-year resumable backfill (optional: --symbols RELIANCE,TCS,SBIN)
+.\.venv\Scripts\python.exe -m backend.scripts.backfill_nse_bhavcopy --years 5 --segment BOTH
+
+# Historical F&O Options lake (ATM +/- 5 strikes, 2 nearest expiries, isolated checkpoint)
+.\.venv\Scripts\python.exe scripts\backfill_options_history.py --days 14
+.\.venv\Scripts\python.exe scripts\backfill_options_history.py --start 2020-01-01 --end 2026-12-31
+```
+- **One-click UI option:** In **Screener**, keep **EOD Source** set to **`NSE (Default)`** and click **`Sync EOD (NSE)`** (switch to **`Groww`** only if you want BYOK `1D` backfill from a connected Groww session).
+
+### 3. Split-Adaptive Self-Healing Sync (`YFinance` + Lot Sizes & Margins)
+```powershell
+# Sync active F&O universe with overlap-drift split auto-heal, lot sizes & NSE margins
+.\.venv\Scripts\python.exe scripts\daily_sync.py
+
+# Inspect last 5 bars + corporate-action ledger for one symbol, or target a subset
+.\.venv\Scripts\python.exe scripts\daily_sync.py --verify-symbol RELIANCE
+.\.venv\Scripts\python.exe scripts\daily_sync.py --symbols CANBK,RELIANCE
+```
+- *Difference:* `daily_sync.py` uses split-adjusted **YFinance** bars for drift detection & auto-healing, whereas `backfill_nse_bhavcopy.py` / `backfill_options_history.py` pull **official NSE Bhavcopy ZIPs**.
+
+### 4. Data Lake Health Audit & Utilities
+```powershell
+# Verify OHLC integrity, overnight price cliffs, golden split checks & disk usage
+.\.venv\Scripts\python.exe scripts\audit_db_consistency.py
+```
+- Manual corporate-action overrides can be pinned in `config/corporate_actions_overrides.csv`.
+- **Other helpers:** `scripts\backfill_and_heal_db.py`, `scripts\benchmark_screener.py`, `scripts\capture_docs_screenshots.py`.
+- **Optional Groww BYOK:** Store keys via **Data Lake → Save API Secrets** (Windows Credential Manager; never returned by API or logged).
+
+---
+
 ## Workstation Tour (Live `1440×900` Screenshots · `v2.6.1`)
 
 ### 1. Screener (`ALL_STRATEGIES` Single-Pass F&O Scan)
@@ -114,30 +186,6 @@ FastAPI + Uvicorn (1 native Python process, 127.0.0.1:8000)
 
 ---
 
-## Quick Start
-
-### Prerequisites
-- **Python 3.12+** (tested on `3.13.7`) with local virtualenv at `./.venv/`
-- **Node.js + npm** (only needed to rebuild `./frontend/dist/` after UI changes)
-
-### Launch QuantPulse (Windows — One Click)
-Run from the repository root (`d:\QuantPulse\QuantPluse`):
-```powershell
-.\start_quantpulse.bat
-```
-- Uses `.\.venv\Scripts\python.exe`, hard-locks `EXECUTION_MODE=PAPER_ONLY`, serves `frontend\dist\` on **`http://127.0.0.1:8000`**, and opens your browser when `/api/v1/system/health` is ready.
-- **macOS / Linux:** `./start_quantpulse.sh`
-
-### Daily ₹0 Data Sync (From Repo Root)
-```powershell
-.\.venv\Scripts\python.exe scripts\daily_sync.py
-```
-- Helpers: `backend\scripts\backfill_nse_bhavcopy.py`, `scripts\backfill_and_heal_db.py`, `scripts\audit_db_consistency.py`, `scripts\benchmark_screener.py`, `scripts\capture_docs_screenshots.py`.
-- Corporate-action overrides can be pinned manually in `config/corporate_actions_overrides.csv`.
-- **Optional Groww BYOK:** Store keys via **Data Lake → Save API Secrets** (stored in Windows Credential Manager, never returned by API or logged).
-
----
-
 ## Built-In Strategies (`backend/app/strategy/`)
 
 | Key | UI Name | Audit Tier | Key Rules |
@@ -168,12 +216,12 @@ Run from the repository root (`d:\QuantPulse\QuantPluse`):
 ## Verification & Testing
 
 ```powershell
-# Backend lint, strict typing & full test suite (362 tests)
+# Backend lint, strict typing & full test suite (405 tests as of 8536aa5)
 .\.venv\Scripts\ruff.exe check backend scripts
 .\.venv\Scripts\mypy.exe backend/app backend/benchmarks backend/data backend/scripts
 .\.venv\Scripts\pytest.exe backend/tests -q --tb=short
 
-# Frontend typecheck, Vitest suite (27 tests) & production build
+# Frontend typecheck, Vitest suite (36 tests as of 8536aa5) & production build
 npm --prefix frontend run typecheck
 npm --prefix frontend test -- --run
 npm --prefix frontend run build

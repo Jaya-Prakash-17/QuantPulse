@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.78] - 2026-12-30
+### Changed
+- **[Antigravity]** `README.md`, `docs/SESSION_STATE.md`: Promoted **Quick Start & Daily Sync Commands** (startup, `data\quantpulse.lock` unlock/restart guide grounded in `backend/app/core/lockfile.py`, official NSE Bhavcopy `CM`/`FO` + `OPTIONS` backfill, YFinance split-adaptive `daily_sync.py`, and `audit_db_consistency.py`) to the top of `README.md`, removed the duplicate lower `Quick Start` section, and updated documented suite counts to `405` backend / `36` frontend tests (observed at `8536aa5`).
+
 ## [2.0.77] - 2026-12-30
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **EOD Source Selector (`NSE` default vs. `Groww`) & Recent-`404` Checkpoint Fix** (off `177f9d9`) — added `source: "NSE" | "GROWW"` on `POST /api/v1/screener/sync-bhavcopy` + `eod-source-select` in `ScreenerDashboard.tsx`, fixed `nse_bhavcopy_adapter.py` so `404`s for `today`/`yesterday` are never permanently checkpointed, synced `2026-12-29` `FO`+`OPTIONS` (`224` rows, `bad=0`, `OPTIONS max=2026-12-29`), left `2026-12-30` un-checkpointed until post-close publication. Verified `405/405` pytest, `mypy` `81` files, `ruff` clean, `tsc` `0`, `36/36` Vitest, `vite build` `1.57s`.
