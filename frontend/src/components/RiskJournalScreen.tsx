@@ -483,7 +483,11 @@ export function RiskJournalScreen({
             </h1>
             <p className="text-xs text-slate-400">
               MASTER 13-Tier Matrix • Style: <strong className="text-slate-200">{styleProfile}</strong> • 30-Loss Lock
-              ({snap ? `${snap.logged_losses_count}/30 closed losses` : "—"})
+              (
+              <span title="Cumulative losses tracked in risk_state across closed paper trades and imported history">
+                {snap ? `${snap.logged_losses_count}/30 cumulative logged losses` : "—"}
+              </span>
+              )
             </p>
           </div>
 

@@ -59,6 +59,7 @@ interface ScreenerDashboardProps {
   segment: Segment;
   styleProfile: StyleProfile;
   isFeedStale: boolean;
+  brokerConnected?: boolean;
   circuitState: CircuitState | null;
   latestTicks: Record<string, LiveTickItem>;
   onSelectStyle: (style: StyleProfile) => void;
@@ -385,6 +386,7 @@ export function ScreenerDashboard({
   segment,
   styleProfile,
   isFeedStale,
+  brokerConnected = false,
   circuitState,
   latestTicks,
   onSelectStyle,
@@ -1336,8 +1338,12 @@ export function ScreenerDashboard({
             {renderNiftyRegimePill(niftyRegime)}
             <span className="tabular-mono text-[10px] text-slate-400">
               Feed:{" "}
-              <strong className={isFeedStale ? "text-amber-300" : "text-emerald-300"}>
-                {isFeedStale ? "Parquet Cache / Free EOD" : "Live Groww"}
+              <strong
+                className={
+                  brokerConnected && !isFeedStale ? "text-emerald-300" : "text-amber-300"
+                }
+              >
+                {brokerConnected && !isFeedStale ? "Live Groww" : "Parquet Cache / Free EOD"}
               </strong>
             </span>
           </div>
@@ -2205,11 +2211,11 @@ export function ScreenerDashboard({
     <div data-testid="screen-screener">
       {screenerSplitOpen ? (
         <Group orientation="horizontal" className="min-h-[680px]">
-          <Panel defaultSize="64%" minSize="40%" className="pr-2">
+          <Panel defaultSize="69%" minSize="40%" className="pr-2">
             {screenerTablePane}
           </Panel>
           <Separator className="w-1.5 rounded bg-[#1E2430] transition-colors hover:bg-cyan-500/60" />
-          <Panel defaultSize="36%" minSize="25%" className="pl-2">
+          <Panel defaultSize="31%" minSize="24%" className="pl-2">
             {splitChartPane}
           </Panel>
         </Group>

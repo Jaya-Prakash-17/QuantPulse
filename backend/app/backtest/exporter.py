@@ -398,12 +398,21 @@ _BATCH_HEADERS: list[str] = [
 
 
 def _batch_row_values(r: dict[str, Any]) -> list[Any]:
+    pf_raw = r.get("profit_factor")
+    if (
+        pf_raw is None
+        and int(r.get("total_trades") or 0) > 0
+        and float(r.get("win_rate_pct") or 0.0) > 0.0
+    ):
+        pf_display: Any = "inf (No Losses)"
+    else:
+        pf_display = pf_raw
     return [
         sanitize_spreadsheet_cell(str(r.get("symbol") or "")),
         r.get("total_trades", 0),
         r.get("signals_fired", ""),
         r.get("win_rate_pct", 0.0),
-        r.get("profit_factor"),
+        pf_display,
         r.get("gross_pnl", ""),
         r.get("total_charges", ""),
         r.get("net_profit", 0.0),

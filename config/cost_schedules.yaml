@@ -92,4 +92,4 @@ schedules:
           enabled: false
         slippage:
           default_mode: "percent"
-          default_value: 0.005           # 0.5% default
+          default_value: 0.01            # 1.0% per side (aligned w/ OptionsBacktestConfig)

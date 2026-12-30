@@ -30,6 +30,7 @@ and replays each trade on real historical NSE F&O Bhavcopy option chains stored 
 
 from __future__ import annotations
 
+import logging
 import math
 from bisect import bisect_right
 from dataclasses import asdict, dataclass
@@ -61,6 +62,7 @@ ExitPricingSource = Literal["BHAVCOPY_REAL", "BS_DRIFT_FALLBACK"]
 OptionSizingMode = Literal["RISK_1R", "CAPITAL_PCT"]
 
 _SPLIT_DIVERGE_THRESHOLD = 0.12
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,6 +384,7 @@ def _select_expiry_iso(
         try:
             exp_dt = date.fromisoformat(exp_iso)
         except ValueError:
+            logger.debug("Skipping malformed option expiry date %r", exp_iso)
             continue
         dte = (exp_dt - entry_dt).days
         if dte >= min_entry_dte:

@@ -510,6 +510,7 @@ async def _try_tier1_groww_live(
             try:
                 parsed_exps.append(date.fromisoformat(str(s)[:10]))
             except ValueError:
+                logger.debug("Skipping malformed live expiry date %r for %s", s, symbol)
                 continue
         target_exp = select_target_expiry(
             parsed_exps,
@@ -606,6 +607,7 @@ def _try_tier2_eod_bhavcopy(
         try:
             exps.append(date.fromisoformat(str(e_s)[:10]))
         except ValueError:
+            logger.debug("Skipping malformed snapshot expiry date %r", e_s)
             continue
     target_exp = select_target_expiry(
         exps,
@@ -719,6 +721,7 @@ def compute_daily_atm_iv_series(
         try:
             snap_dt = date.fromisoformat(iso_key)
         except ValueError:
+            logger.debug("Skipping malformed options snapshot date %r", iso_key)
             continue
         exps: list[date] = []
         for e_s in day_grp["expiry_date"].unique().tolist():
@@ -727,6 +730,7 @@ def compute_daily_atm_iv_series(
                 if (e_dt - snap_dt).days > min_dte_days:
                     exps.append(e_dt)
             except ValueError:
+                logger.debug("Skipping malformed history expiry date %r", e_s)
                 continue
         if not exps:
             continue

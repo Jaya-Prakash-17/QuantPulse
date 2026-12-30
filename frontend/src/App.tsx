@@ -267,6 +267,7 @@ export function App({ apiClient }: AppProps) {
           segment={segment}
           styleProfile={styleProfile}
           isFeedStale={wsState.isFeedStale || !wsState.wsConnected}
+          brokerConnected={Boolean(health?.broker_connected)}
           circuitState={circuitState}
           latestTicks={wsState.latestTicks}
           onSelectStyle={setStyleProfile}

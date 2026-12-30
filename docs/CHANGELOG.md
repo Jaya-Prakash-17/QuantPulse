@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.79] - 2026-12-31
+### Fixed & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **P1/P2 Code & UI Fixes from Real-Data E2E Audit (`quant-tester` @ `5888928`)** (off `1a2ff3f`) — aligned `equity_options.slippage.default_value` (`0.01`) with `OptionsBacktestConfig`, added `logger.debug` to 5 malformed-date `except ValueError` handlers, formatted `0`-loss `Profit Factor` as `"inf (No Losses)"` in batch exports, fixed offline `Feed: Live Groww` / `STREAMING` status badges, widened Screener split ratio (`69%/31%`), clarified `cumulative logged losses` in Paper Book, and added `test_e2e_audit_p1_p2_fixes.py`. Verified `ruff` clean, `mypy` `81` files, `407/408` full pytest + `3/3` targeted rerun (`live_db_count: 4`), `tsc` `0`, `36/36` Vitest, `vite build` `484ms`.
+
 ## [2.0.78] - 2026-12-30
 ### Changed
 - **[Antigravity]** `README.md`, `docs/SESSION_STATE.md`: Promoted **Quick Start & Daily Sync Commands** (startup, `data\quantpulse.lock` unlock/restart guide grounded in `backend/app/core/lockfile.py`, official NSE Bhavcopy `CM`/`FO` + `OPTIONS` backfill, YFinance split-adaptive `daily_sync.py`, and `audit_db_consistency.py`) to the top of `README.md`, removed the duplicate lower `Quick Start` section, and updated documented suite counts to `405` backend / `36` frontend tests (observed at `8536aa5`).

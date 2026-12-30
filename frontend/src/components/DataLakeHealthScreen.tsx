@@ -341,13 +341,18 @@ export function DataLakeHealthScreen({
                   WebSocket &amp; Quote Poller
                 </span>
                 <span
+                  data-testid="datalake-stream-status-badge"
                   className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                    wsConnected && !isFeedStale
+                    Boolean(health?.broker_connected) && wsConnected && !isFeedStale
                       ? "bg-[#10B981]/20 text-[#10B981]"
                       : "bg-[#F59E0B]/20 text-[#F59E0B]"
                   }`}
                 >
-                  {wsConnected && !isFeedStale ? "STREAMING" : "STALE / IDLE"}
+                  {Boolean(health?.broker_connected) && wsConnected && !isFeedStale
+                    ? "STREAMING"
+                    : !health?.broker_connected
+                      ? "EOD / MOCK_MODE"
+                      : "STALE / IDLE"}
                 </span>
               </div>
               <dl className="tabular-mono grid grid-cols-2 gap-2 text-xs">
