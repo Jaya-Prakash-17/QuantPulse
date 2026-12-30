@@ -1,0 +1,18 @@
+{
+  "api_total": 53,
+  "api_tested": 32,
+  "api_ok": 31,
+  "api_5xx_count": 0,
+  "security_passed": 6,
+  "security_total": 6,
+  "unauth_mutating_bypass_count": 0,
+  "screenshot_count": 16,
+  "console_error_count": 0,
+  "page_error_count": 0,
+  "failed_request_count": 0,
+  "overflow_pages_count": 0,
+  "empty_regression_count": 0,
+  "sahil_branding_leak_count": 0,
+  "peak_rss_mb": 570.8,
+  "live_db_untouched": true
+}

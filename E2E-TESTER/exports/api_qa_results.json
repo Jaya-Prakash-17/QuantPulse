@@ -1,0 +1,627 @@
+{
+  "base_url": "http://127.0.0.1:8017",
+  "total_routes": 53,
+  "security_checks": [
+    {
+      "check": "Unauth POST /api/v1/screener/scan",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "Unauth PUT /api/v1/system/settings",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "Unauth DELETE /api/v1/paper/trades/1",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "Bad Host header",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "Bad Origin header",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "Cross-site Sec-Fetch-Site",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    }
+  ],
+  "route_results": [
+    {
+      "method": "GET",
+      "path": "/api/catalog/indicators",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.3,
+      "p95_ms": 1.4,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/catalog/strategies",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.2,
+      "p95_ms": 1.6,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/docs",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": false,
+      "p50_ms": 1.0,
+      "p95_ms": 1.1,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/openapi.json",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.7,
+      "p95_ms": 53.3,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/backtest/batch",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/backtest/batch/cancel/{job_id}",
+      "tested": true,
+      "status": 404,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.0,
+      "p95_ms": 1.0,
+      "note": "expected 404 for dummy id"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/backtest/batch/export",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/backtest/batch/start",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/backtest/batch/status/{job_id}",
+      "tested": true,
+      "status": 404,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 0.8,
+      "p95_ms": 1.0,
+      "note": "expected 404 for dummy id"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/backtest/export",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/backtest/run",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 2750.6,
+      "p95_ms": 2750.6,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/backtest/runs",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 7.1,
+      "p95_ms": 9.6,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/catalog/indicators",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.5,
+      "p95_ms": 1.7,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/catalog/strategies",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.4,
+      "p95_ms": 1.4,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/charts/{exchange}/{segment}/{interval}/{symbol}",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 25.7,
+      "p95_ms": 30.4,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/paper/export",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 46.5,
+      "p95_ms": 69.6,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/paper/import-csv",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/paper/simulate-eod",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/paper/stage",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 22.9,
+      "p95_ms": 22.9,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/paper/trades",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 3.1,
+      "p95_ms": 4.3,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/paper/trades/bulk-delete",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/paper/trades/manual",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/paper/trades/{trade_id}",
+      "tested": true,
+      "status": 404,
+      "ok": false,
+      "valid_json": true,
+      "p50_ms": 9.7,
+      "p95_ms": 9.7,
+      "note": "deleted_id=999999"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/paper/trades/{trade_id}/close",
+      "tested": true,
+      "status": 404,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 9.4,
+      "p95_ms": 9.4,
+      "note": "expected 404 for dummy id"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/risk/size-preview",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 7.8,
+      "p95_ms": 7.8,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/risk/state",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 5.3,
+      "p95_ms": 6.0,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/risk/unlock-capa",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/backfill",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/evaluate",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 721.2,
+      "p95_ms": 721.2,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/lot-sizes",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 6.6,
+      "p95_ms": 7.7,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/lot-sizes/{symbol}",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 3.3,
+      "p95_ms": 3.4,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/margins",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 7.6,
+      "p95_ms": 8.2,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/margins/{symbol}",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 3.1,
+      "p95_ms": 3.8,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/options-coverage",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 1.9,
+      "p95_ms": 203.5,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/scan",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 482.5,
+      "p95_ms": 482.5,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/signals",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 12.9,
+      "p95_ms": 22.6,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/strategies",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 0.9,
+      "p95_ms": 1.1,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/sync-bhavcopy",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/sync-lot-sizes",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/sync-margins",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/sync-options-history",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/sync-options-snapshot",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/universe",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 2.9,
+      "p95_ms": 3.2,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/screener/watchlists",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 2.3,
+      "p95_ms": 3.2,
+      "note": ""
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/screener/watchlists",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/alerts/test",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/backup",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/credentials",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/groww/connect",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/system/health",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 5.8,
+      "p95_ms": 6.0,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/system/session",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 0.8,
+      "p95_ms": 0.9,
+      "note": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/system/settings",
+      "tested": true,
+      "status": 200,
+      "ok": true,
+      "valid_json": true,
+      "p50_ms": 0.8,
+      "p95_ms": 0.8,
+      "note": ""
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/system/settings",
+      "tested": false,
+      "status": null,
+      "ok": true,
+      "valid_json": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "note": "SKIPPED_EXTERNAL_OR_MUTATING"
+    }
+  ]
+}

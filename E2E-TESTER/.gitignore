@@ -1,0 +1,12 @@
+# Heavy/ephemeral artifacts inside E2E-TESTER/ (keep scripts, .md reports, compact CSVs)
+ui_qa/node_modules/
+ui_qa/screenshots/*.png
+tmp/
+exports/*.xlsx
+exports/trades/
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+*.lock
