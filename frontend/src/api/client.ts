@@ -305,6 +305,7 @@ export class QuantPulseApiClient {
       divRsiSource?: "active" | "rsi14";
       adxPeriod?: number;
       atrPeriod?: number;
+      asOf?: string | null;
     },
     signal?: AbortSignal,
   ): Promise<ChartSeriesResponse> {
@@ -324,6 +325,7 @@ export class QuantPulseApiClient {
       divRsiSource,
       adxPeriod,
       atrPeriod,
+      asOf,
     } = params;
     const query = new URLSearchParams({ limit: String(limit) });
     if (emaFast !== undefined) query.set("ema_fast", String(emaFast));
@@ -336,6 +338,7 @@ export class QuantPulseApiClient {
     if (divRsiSource !== undefined) query.set("div_rsi_source", divRsiSource);
     if (adxPeriod !== undefined) query.set("adx_period", String(adxPeriod));
     if (atrPeriod !== undefined) query.set("atr_period", String(atrPeriod));
+    if (asOf) query.set("as_of", asOf);
     const path =
       `/api/v1/charts/${encodeURIComponent(exchange)}/` +
       `${encodeURIComponent(segment)}/` +

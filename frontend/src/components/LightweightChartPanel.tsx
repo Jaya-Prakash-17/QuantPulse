@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, Settings2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, Settings2, Trash2, X } from "lucide-react";
 import {
   CandlestickSeries,
   ColorType,
@@ -24,11 +24,15 @@ import { DEFAULT_CHART_FX } from "../store/useQuantStore";
 import type {
   ChartCandleMarker,
   ChartCandlePoint,
+  ChartDrawingRecord,
   ChartFxConfig,
   ChartRsiDivergenceEvent,
+  DrawingToolId,
 } from "../types/api";
 import {
+  AutoScalePill,
   ChartZoomControls,
+  JumpToLatestButton,
   resetChartView,
   zoomChartLogicalRange,
 } from "./ChartZoomControls";
@@ -38,6 +42,13 @@ import {
   type EditableIndicatorId,
 } from "./IndicatorSettingsPopover";
 import {
+  DEFAULT_DRAWING_COLOR,
+  findContainingBarTime,
+  generateDrawingId,
+  snapToOhlc,
+} from "./chartDrawingsModel";
+import {
+  DrawingOverlayPrimitive,
   PriceDivergencePrimitive,
   RsiBandShadePrimitive,
   RsiDivergencePrimitive,
@@ -49,6 +60,12 @@ export interface ChartPriceLevels {
   lot1Target?: number | null;
   breakevenTrail?: number | null;
   direction?: "LONG" | "SHORT" | string;
+}
+
+export interface SyncedVisibleRange {
+  from: number;
+  to: number;
+  seq: number;
 }
 
 interface LightweightChartPanelProps {
@@ -63,6 +80,32 @@ interface LightweightChartPanelProps {
   isLoading?: boolean;
   fxConfig?: ChartFxConfig;
   onUpdateFx?: (patch: Partial<ChartFxConfig>) => void;
+  // Pro Charts Upgrade optional props (backwards compatible)
+  compactMode?: boolean;
+  drawings?: ChartDrawingRecord[];
+  drawingsVisible?: boolean;
+  activeTool?: DrawingToolId;
+  magnetEnabled?: boolean;
+  selectedDrawingId?: string | null;
+  onSelectDrawing?: (id: string | null) => void;
+  onCommitDrawing?: (drawing: ChartDrawingRecord) => void;
+  onUpdateDrawing?: (drawing: ChartDrawingRecord) => void;
+  onToggleDrawingsVisible?: () => void;
+  onClearDrawings?: () => void;
+  onToolAutoReset?: () => void;
+  onPreviewRrSize?: (
+    entry: number,
+    stop: number,
+    direction: "LONG" | "SHORT",
+  ) => Promise<string | null>;
+  replayActive?: boolean;
+  replayCutMode?: boolean;
+  onSelectReplayCut?: (candle: ChartCandlePoint) => void;
+  syncedCrosshairTime?: number | null;
+  onLocalCrosshairTime?: (timeSec: number | null) => void;
+  syncedVisibleRange?: SyncedVisibleRange | null;
+  onLocalVisibleRange?: (fromSec: number, toSec: number) => void;
+  onRegisterScreenshot?: (getter: (() => HTMLCanvasElement | null) | null) => void;
 }
 
 interface ChartSeriesBundle {
@@ -94,6 +137,7 @@ interface LegendChipProps {
   interactive: boolean;
   onToggle?: () => void;
   onOpenSettings?: () => void;
+  onRemove?: () => void;
 }
 
 function LegendChip({
@@ -105,6 +149,7 @@ function LegendChip({
   interactive,
   onToggle,
   onOpenSettings,
+  onRemove,
 }: LegendChipProps) {
   return (
     <span
@@ -114,6 +159,11 @@ function LegendChip({
           : "border-[#1E2430]/70 bg-[#0B0F17]/60 opacity-55 line-through"
       }`}
     >
+      <span
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: color }}
+        aria-hidden="true"
+      />
       {interactive && onOpenSettings && editableId ? (
         <button
           type="button"
@@ -153,6 +203,17 @@ function LegendChip({
           <Settings2 className="h-3 w-3" />
         </button>
       )}
+      {interactive && onRemove && editableId && (
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Remove ${label}`}
+          data-testid={`legend-remove-${editableId}`}
+          className="rounded p-0.5 text-slate-500 hover:bg-rose-500/20 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
     </span>
   );
 }
@@ -186,6 +247,27 @@ export function LightweightChartPanel({
   isLoading = false,
   fxConfig = DEFAULT_CHART_FX,
   onUpdateFx,
+  compactMode = false,
+  drawings = [],
+  drawingsVisible = true,
+  activeTool = "cursor",
+  magnetEnabled = true,
+  selectedDrawingId = null,
+  onSelectDrawing,
+  onCommitDrawing,
+  onUpdateDrawing,
+  onToggleDrawingsVisible,
+  onClearDrawings,
+  onToolAutoReset,
+  onPreviewRrSize,
+  replayActive = false,
+  replayCutMode = false,
+  onSelectReplayCut,
+  syncedCrosshairTime = null,
+  onLocalCrosshairTime,
+  syncedVisibleRange = null,
+  onLocalVisibleRange,
+  onRegisterScreenshot,
 }: LightweightChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -195,11 +277,38 @@ export function LightweightChartPanel({
   const rsiBandPrimRef = useRef<RsiBandShadePrimitive | null>(null);
   const rsiDivPrimRef = useRef<RsiDivergencePrimitive | null>(null);
   const priceDivPrimRef = useRef<PriceDivergencePrimitive | null>(null);
+  const drawingPrimRef = useRef<DrawingOverlayPrimitive | null>(null);
   const lastFitKeyRef = useRef<string>("");
   const candlesByTimeRef = useRef<Map<number, ChartCandlePoint>>(new Map());
+  const candlesListRef = useRef<ChartCandlePoint[]>([]);
+  const isApplyingSyncCrosshairRef = useRef(false);
+  const isApplyingSyncRangeRef = useRef(false);
+  const onLocalCrosshairRef = useRef(onLocalCrosshairTime);
+  const onLocalRangeRef = useRef(onLocalVisibleRange);
+  const onRegisterScreenshotRef = useRef(onRegisterScreenshot);
+  onLocalCrosshairRef.current = onLocalCrosshairTime;
+  onLocalRangeRef.current = onLocalVisibleRange;
+  onRegisterScreenshotRef.current = onRegisterScreenshot;
+
   const [canvasUnavailable, setCanvasUnavailable] = useState(false);
   const [hoveredCandle, setHoveredCandle] = useState<ChartCandlePoint | null>(null);
   const [openSettingsId, setOpenSettingsId] = useState<EditableIndicatorId | null>(null);
+  const [legendCollapsed, setLegendCollapsed] = useState(false);
+  const [isPannedLeft, setIsPannedLeft] = useState(false);
+  const [isManualYScale, setIsManualYScale] = useState(false);
+  const [draftDrawing, setDraftDrawing] = useState<ChartDrawingRecord | null>(null);
+  const [cutGuideX, setCutGuideX] = useState<number | null>(null);
+  const [textInput, setTextInput] = useState<{
+    x: number;
+    y: number;
+    anchor: { time: number; price: number };
+    value: string;
+  } | null>(null);
+  const [sizePreviewMsg, setSizePreviewMsg] = useState<string | null>(null);
+  const dragRef = useRef<{
+    drawing: ChartDrawingRecord;
+    handleIndex: number;
+  } | null>(null);
 
   const hasCandles = candles.length > 0;
 
@@ -213,8 +322,13 @@ export function LightweightChartPanel({
 
   useEffect(() => {
     candlesByTimeRef.current = candleMap;
+    candlesListRef.current = candles;
     setHoveredCandle(candles.length > 0 ? candles[candles.length - 1] : null);
   }, [candleMap, candles]);
+
+  useEffect(() => {
+    setSizePreviewMsg(null);
+  }, [selectedDrawingId]);
 
   // Lifecycle Effect 1: Create single persistent IChartApi & ResizeObserver per container lifecycle
   useEffect(() => {
@@ -353,7 +467,9 @@ export function LightweightChartPanel({
     let rsiBandPrim: RsiBandShadePrimitive | null = null;
     let rsiDivPrim: RsiDivergencePrimitive | null = null;
     const priceDivPrim = new PriceDivergencePrimitive();
+    const drawingPrim = new DrawingOverlayPrimitive();
     candleSeries.attachPrimitive(priceDivPrim);
+    candleSeries.attachPrimitive(drawingPrim);
 
     if (multiPane) {
       rsiSeries = chart.addSeries(
@@ -443,7 +559,15 @@ export function LightweightChartPanel({
     rsiBandPrimRef.current = rsiBandPrim;
     rsiDivPrimRef.current = rsiDivPrim;
     priceDivPrimRef.current = priceDivPrim;
+    drawingPrimRef.current = drawingPrim;
     lastFitKeyRef.current = "";
+    onRegisterScreenshotRef.current?.(() => {
+      try {
+        return chartRef.current?.takeScreenshot() ?? null;
+      } catch {
+        return null;
+      }
+    });
     seriesRef.current = {
       candles: candleSeries,
       volume: volumeSeries,
@@ -470,13 +594,39 @@ export function LightweightChartPanel({
         const hit = candlesByTimeRef.current.get(param.time);
         if (hit) {
           setHoveredCandle(hit);
+          if (!isApplyingSyncCrosshairRef.current) {
+            onLocalCrosshairRef.current?.(param.time);
+          }
           return;
         }
       }
       const vals = Array.from(candlesByTimeRef.current.values());
       setHoveredCandle(vals.length > 0 ? vals[vals.length - 1] : null);
+      if (!isApplyingSyncCrosshairRef.current) {
+        onLocalCrosshairRef.current?.(null);
+      }
     };
     chart.subscribeCrosshairMove(onCrosshair);
+
+    const onLogicalRange = (range: { from: number; to: number } | null) => {
+      const len = candlesListRef.current.length;
+      if (range && len > 0) {
+        setIsPannedLeft(range.to < len - 3);
+      } else {
+        setIsPannedLeft(false);
+      }
+      if (!isApplyingSyncRangeRef.current && range) {
+        try {
+          const vis = chart.timeScale().getVisibleRange();
+          if (vis && typeof vis.from === "number" && typeof vis.to === "number") {
+            onLocalRangeRef.current?.(vis.from, vis.to);
+          }
+        } catch {
+          // Ignore transient range conversion errors during data reload
+        }
+      }
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onLogicalRange);
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
@@ -495,8 +645,10 @@ export function LightweightChartPanel({
 
     return () => {
       observer?.disconnect();
+      onRegisterScreenshotRef.current?.(null);
       try {
         chart.unsubscribeCrosshairMove(onCrosshair);
+        chart.timeScale().unsubscribeVisibleLogicalRangeChange(onLogicalRange);
       } catch {
         // Ignore teardown race
       }
@@ -505,12 +657,145 @@ export function LightweightChartPanel({
       rsiBandPrimRef.current = null;
       rsiDivPrimRef.current = null;
       priceDivPrimRef.current = null;
+      drawingPrimRef.current = null;
       lastFitKeyRef.current = "";
       priceLinesRef.current = [];
       chartRef.current = null;
       chart.remove();
     };
   }, [hasCandles, height, multiPane]);
+
+  // Cross-box synced crosshair (loop-proof with isApplyingSyncCrosshairRef)
+  useEffect(() => {
+    const chart = chartRef.current;
+    const series = seriesRef.current?.candles;
+    if (!chart || !series || candles.length === 0) return;
+    isApplyingSyncCrosshairRef.current = true;
+    try {
+      if (syncedCrosshairTime === null || syncedCrosshairTime === undefined) {
+        chart.clearCrosshairPosition();
+      } else {
+        const mapped = findContainingBarTime(candles, syncedCrosshairTime);
+        if (mapped !== null) {
+          const hit = candleMap.get(mapped);
+          if (hit) {
+            setHoveredCandle(hit);
+            chart.setCrosshairPosition(hit.close, mapped as UTCTimestamp, series);
+          }
+        }
+      }
+    } catch {
+      // Ignore sync errors during unmount/layout swap
+    } finally {
+      queueMicrotask(() => {
+        isApplyingSyncCrosshairRef.current = false;
+      });
+    }
+  }, [syncedCrosshairTime, candles, candleMap]);
+
+  // Cross-box synced visible date range (loop-proof with isApplyingSyncRangeRef)
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !syncedVisibleRange || candles.length === 0) return;
+    isApplyingSyncRangeRef.current = true;
+    try {
+      chart.timeScale().setVisibleRange({
+        from: syncedVisibleRange.from as UTCTimestamp,
+        to: syncedVisibleRange.to as UTCTimestamp,
+      });
+    } catch {
+      // Ignore out-of-range sync on sparse HTF series
+    } finally {
+      queueMicrotask(() => {
+        isApplyingSyncRangeRef.current = false;
+      });
+    }
+  }, [syncedVisibleRange, candles.length]);
+
+  // Sync DrawingOverlayPrimitive state (cross-TF anchors + draft + selected handle)
+  useEffect(() => {
+    drawingPrimRef.current?.setOptions({
+      visible: drawingsVisible,
+      drawings,
+      draft: draftDrawing,
+      selectedId: selectedDrawingId,
+      candles,
+    });
+  }, [drawingsVisible, drawings, draftDrawing, selectedDrawingId, candles]);
+
+  // Cursor-mode selection & handle dragging via capture-phase listener so normal chart panning works untouched
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || activeTool !== "cursor" || replayCutMode || !drawingsVisible) return;
+
+    const onDown = (ev: PointerEvent) => {
+      if (ev.button !== 0 || drawings.length === 0) return;
+      const rect = el.getBoundingClientRect();
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
+      const hit = drawingPrimRef.current?.hitTestDrawing(px, py) ?? null;
+      if (!hit) {
+        onSelectDrawing?.(null);
+        return;
+      }
+      onSelectDrawing?.(hit.id);
+      if (hit.handleIndex !== null) {
+        const found = drawings.find((d) => d.id === hit.id);
+        if (found) {
+          ev.stopPropagation();
+          ev.preventDefault();
+          dragRef.current = { drawing: found, handleIndex: hit.handleIndex };
+        }
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const chart = chartRef.current;
+      const series = seriesRef.current?.candles;
+      if (!chart || !series || candlesListRef.current.length === 0) return;
+      const rect = el.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+      const rawPrice = series.coordinateToPrice(y);
+      if (rawPrice === null || !Number.isFinite(rawPrice)) return;
+      const rawLogical = chart.timeScale().coordinateToLogical(x);
+      let candle: ChartCandlePoint | null = null;
+      if (rawLogical !== null && Number.isFinite(rawLogical)) {
+        const idx = Math.max(0, Math.min(candlesListRef.current.length - 1, Math.round(rawLogical)));
+        candle = candlesListRef.current[idx] ?? null;
+      }
+      const nextTime = candle ? candle.time : candlesListRef.current[candlesListRef.current.length - 1].time;
+      const nextPrice = magnetEnabled ? snapToOhlc(rawPrice, candle) : Math.round(rawPrice * 20) / 20;
+      ev.stopPropagation();
+      ev.preventDefault();
+      if (
+        drag.handleIndex === 2 &&
+        (drag.drawing.type === "long_pos" || drag.drawing.type === "short_pos")
+      ) {
+        onUpdateDrawing?.({ ...drag.drawing, targetPrice: nextPrice });
+      } else {
+        const nextAnchors = drag.drawing.anchors.map((a, idx) =>
+          idx === drag.handleIndex ? { time: nextTime, price: nextPrice } : a,
+        );
+        onUpdateDrawing?.({ ...drag.drawing, anchors: nextAnchors });
+      }
+    };
+
+    const onUp = () => {
+      dragRef.current = null;
+    };
+
+    el.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    return () => {
+      el.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+    };
+  }, [activeTool, replayCutMode, drawingsVisible, drawings, magnetEnabled, onSelectDrawing, onUpdateDrawing]);
 
   const rsiPoints = useMemo(
     () =>
@@ -1041,17 +1326,206 @@ export function LightweightChartPanel({
     setOpenSettingsId((prev) => (prev === id ? null : id));
   };
 
+  const resolvePointerAnchor = (
+    clientX: number,
+    clientY: number,
+  ): { x: number; y: number; time: number; price: number; candle: ChartCandlePoint | null } | null => {
+    const el = containerRef.current;
+    const chart = chartRef.current;
+    const series = seriesRef.current?.candles;
+    if (!el || !chart || !series || candles.length === 0) return null;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    const rawPrice = series.coordinateToPrice(y);
+    if (rawPrice === null || !Number.isFinite(rawPrice)) return null;
+    const ts = chart.timeScale();
+    const rawLogical = ts.coordinateToLogical(x);
+    let candle: ChartCandlePoint | null = null;
+    if (rawLogical !== null && Number.isFinite(rawLogical)) {
+      const idx = Math.max(0, Math.min(candles.length - 1, Math.round(rawLogical)));
+      candle = candles[idx] ?? null;
+    }
+    const timeVal = candle ? candle.time : candles[candles.length - 1].time;
+    const price = magnetEnabled ? snapToOhlc(rawPrice, candle) : Math.round(rawPrice * 20) / 20;
+    return { x, y, time: timeVal, price, candle };
+  };
+
+  const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (replayCutMode) {
+      const rect = el.getBoundingClientRect();
+      setCutGuideX(Math.max(0, Math.min(rect.width, e.clientX - rect.left)));
+      return;
+    }
+    if (dragRef.current) {
+      const pt = resolvePointerAnchor(e.clientX, e.clientY);
+      if (!pt) return;
+      const { drawing, handleIndex } = dragRef.current;
+      if (handleIndex === 2 && (drawing.type === "long_pos" || drawing.type === "short_pos")) {
+        onUpdateDrawing?.({ ...drawing, targetPrice: pt.price });
+      } else {
+        const nextAnchors = drawing.anchors.map((a, idx) =>
+          idx === handleIndex ? { time: pt.time, price: pt.price } : a,
+        );
+        onUpdateDrawing?.({ ...drawing, anchors: nextAnchors });
+      }
+      return;
+    }
+    if (draftDrawing && draftDrawing.anchors.length >= 1) {
+      const pt = resolvePointerAnchor(e.clientX, e.clientY);
+      if (!pt) return;
+      setDraftDrawing({
+        ...draftDrawing,
+        anchors: [draftDrawing.anchors[0], { time: pt.time, price: pt.price }],
+      });
+    }
+  };
+
+  const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const pt = resolvePointerAnchor(e.clientX, e.clientY);
+    if (!pt) return;
+
+    if (replayCutMode) {
+      if (pt.candle) onSelectReplayCut?.(pt.candle);
+      setCutGuideX(null);
+      return;
+    }
+
+    if (activeTool === "cursor") {
+      const hit = drawingPrimRef.current?.hitTestDrawing(pt.x, pt.y) ?? null;
+      if (hit) {
+        e.stopPropagation();
+        onSelectDrawing?.(hit.id);
+        if (hit.handleIndex !== null) {
+          const found = drawings.find((d) => d.id === hit.id);
+          if (found) dragRef.current = { drawing: found, handleIndex: hit.handleIndex };
+        }
+      } else {
+        onSelectDrawing?.(null);
+      }
+      return;
+    }
+
+    e.stopPropagation();
+    if (activeTool === "hline") {
+      const rec: ChartDrawingRecord = {
+        id: generateDrawingId("hl"),
+        type: "hline",
+        anchors: [{ time: pt.time, price: pt.price }],
+        color: DEFAULT_DRAWING_COLOR,
+        lineWidth: 2,
+      };
+      onCommitDrawing?.(rec);
+      onSelectDrawing?.(rec.id);
+      return;
+    }
+
+    if (activeTool === "text") {
+      setTextInput({ x: pt.x, y: pt.y, anchor: { time: pt.time, price: pt.price }, value: "" });
+      return;
+    }
+
+    if (!draftDrawing) {
+      setDraftDrawing({
+        id: generateDrawingId("dw"),
+        type: activeTool,
+        anchors: [
+          { time: pt.time, price: pt.price },
+          { time: pt.time, price: pt.price },
+        ],
+        color: DEFAULT_DRAWING_COLOR,
+        lineWidth: 2,
+      });
+      return;
+    }
+
+    const finalDrawing: ChartDrawingRecord = {
+      ...draftDrawing,
+      anchors: [draftDrawing.anchors[0], { time: pt.time, price: pt.price }],
+    };
+    setDraftDrawing(null);
+    onCommitDrawing?.(finalDrawing);
+    onSelectDrawing?.(finalDrawing.id);
+    if (activeTool === "measure") {
+      onToolAutoReset?.();
+    }
+  };
+
+  const handleOverlayPointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const hideOrRemoveIndicator = (id: EditableIndicatorId) => {
+    if (!onUpdateFx) return;
+    switch (id) {
+      case "emaFast":
+        onUpdateFx({ ema20: false });
+        break;
+      case "emaSlow":
+        onUpdateFx({ ema50: false });
+        break;
+      case "ema200":
+        onUpdateFx({ ema200: false });
+        break;
+      case "sma":
+        onUpdateFx({ sma20: false });
+        break;
+      case "bb":
+        onUpdateFx({ bbMod: false });
+        break;
+      case "rsi":
+        onUpdateFx({ rsi: false });
+        break;
+      case "adxDmi":
+        onUpdateFx({ adxDmi: false });
+        break;
+      case "atr":
+        onUpdateFx({ atr: false });
+        break;
+      case "volume":
+        onUpdateFx({ volume: false });
+        break;
+      case "candlePatterns":
+        onUpdateFx({ candlePatterns: false });
+        break;
+      case "rsiDivergence":
+        onUpdateFx({ rsiDivergence: false });
+        break;
+    }
+  };
+
+  const selectedRrDrawing = selectedDrawingId
+    ? drawings.find(
+        (d) =>
+          d.id === selectedDrawingId &&
+          (d.type === "long_pos" || d.type === "short_pos") &&
+          d.anchors.length >= 2,
+      ) ?? null
+    : null;
+
+  const overlayActive =
+    replayCutMode || activeTool !== "cursor" || Boolean(selectedDrawingId && drawingsVisible);
+
   return (
     <div className="relative w-full rounded-lg border border-[#1E2430] bg-[#0B0F17]">
-      {/* Pinned Top-Left Live Crosshair OHLC + Interactive Indicator Legend */}
+      {/* Pinned Top-Left Live Crosshair OHLC + Collapsible Interactive Indicator Legend */}
       <div
         data-testid="chart-crosshair-legend"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430] bg-[#0B0F17]/95 px-3 py-1.5 text-[11px]"
+        className={`flex flex-wrap items-center justify-between gap-1.5 border-b border-[#1E2430] bg-[#0B0F17]/95 ${compactMode ? "px-2 py-1 text-[10px]" : "px-3 py-1.5 text-[11px]"}`}
       >
         <div className="flex flex-wrap items-center gap-1.5 text-slate-300 tabular-mono">
-          <span className="mr-1 font-sans font-semibold text-slate-100">
-            Lightweight Charts v5
-          </span>
+          <button
+            type="button"
+            data-testid="legend-collapse-btn"
+            onClick={() => setLegendCollapsed((v) => !v)}
+            aria-label={legendCollapsed ? "Expand legend" : "Collapse legend"}
+            className="inline-flex h-4 w-4 items-center justify-center rounded border border-[#2A3142] text-slate-400 hover:text-white"
+          >
+            {legendCollapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+          </button>
           {activeBarMeta && (
             <span className="rounded bg-[#161F30] px-1.5 py-0.5 text-[10px] text-cyan-200">
               {activeBarMeta.dateLabel}
@@ -1062,113 +1536,156 @@ export function LightweightChartPanel({
               O {fmtLegend(activeLegendBar.open)} H {fmtLegend(activeLegendBar.high)} L{" "}
               {fmtLegend(activeLegendBar.low)} C {fmtLegend(activeLegendBar.close)}{" "}
               {activeLegendBar.open > 0
-                ? `(${((activeLegendBar.close - activeLegendBar.open) / activeLegendBar.open * 100).toFixed(2)}%)`
+                ? `(${(((activeLegendBar.close - activeLegendBar.open) / activeLegendBar.open) * 100).toFixed(2)}%)`
                 : ""}
             </span>
           )}
-          {activeLegendBar?.volume !== null && activeLegendBar?.volume !== undefined && (
+          {!legendCollapsed && activeLegendBar?.volume !== null && activeLegendBar?.volume !== undefined && (
             <span className="text-slate-400">
               Vol {activeLegendBar.volume.toLocaleString("en-IN")}
             </span>
           )}
-          <LegendChip
-            label={`EMA(${fxConfig.emaFastPeriod})`}
-            valueText={fmtLegend(activeLegendBar?.ema20)}
-            color={emaFastCol}
-            visible={fxConfig.ema20}
-            editableId="emaFast"
-            interactive={interactive}
-            onToggle={() => onUpdateFx?.({ ema20: !fxConfig.ema20 })}
-            onOpenSettings={() => toggleOpenSettings("emaFast")}
-          />
-          <LegendChip
-            label={`EMA(${fxConfig.emaSlowPeriod})`}
-            valueText={fmtLegend(activeLegendBar?.ema50)}
-            color={emaSlowCol}
-            visible={fxConfig.ema50}
-            editableId="emaSlow"
-            interactive={interactive}
-            onToggle={() => onUpdateFx?.({ ema50: !fxConfig.ema50 })}
-            onOpenSettings={() => toggleOpenSettings("emaSlow")}
-          />
-          {(fxConfig.ema200 || interactive) && (
-            <LegendChip
-              label="EMA(200)"
-              valueText={fmtLegend(activeLegendBar?.ema200)}
-              color={ema200Col}
-              visible={fxConfig.ema200}
-              editableId="ema200"
-              interactive={interactive}
-              onToggle={() => onUpdateFx?.({ ema200: !fxConfig.ema200 })}
-              onOpenSettings={() => toggleOpenSettings("ema200")}
-            />
-          )}
-          {(fxConfig.sma20 || interactive) && (
-            <LegendChip
-              label={`SMA(${fxConfig.smaPeriod})`}
-              valueText={fmtLegend(activeLegendBar?.sma20)}
-              color={smaCol}
-              visible={fxConfig.sma20}
-              editableId="sma"
-              interactive={interactive}
-              onToggle={() => onUpdateFx?.({ sma20: !fxConfig.sma20 })}
-              onOpenSettings={() => toggleOpenSettings("sma")}
-            />
-          )}
-          <LegendChip
-            label={`BB(${fxConfig.bbPeriod},${fxConfig.bbStd})`}
-            valueText={`${fmtLegend(activeLegendBar?.bb_upper)}/${fmtLegend(activeLegendBar?.bb_lower)}`}
-            color={bbCol}
-            visible={fxConfig.bbMod}
-            editableId="bb"
-            interactive={interactive}
-            onToggle={() => onUpdateFx?.({ bbMod: !fxConfig.bbMod })}
-            onOpenSettings={() => toggleOpenSettings("bb")}
-          />
-          {multiPane && fxConfig.stoch && (
-            <span className="text-sky-300">
-              Stoch(5) {fmtLegend(activeLegendBar?.stoch5, 1)}
-            </span>
-          )}
-          {multiPane && (
-            <LegendChip
-              label={`ADX(${fxConfig.adxPeriod})`}
-              valueText={fmtLegend(activeLegendBar?.adx14, 1)}
-              color={adxCol}
-              visible={fxConfig.adxDmi}
-              editableId="adxDmi"
-              interactive={interactive}
-              onToggle={() => onUpdateFx?.({ adxDmi: !fxConfig.adxDmi })}
-              onOpenSettings={() => toggleOpenSettings("adxDmi")}
-            />
-          )}
-          {multiPane && fxConfig.adxDmi && (
-            <span className="inline-flex items-center gap-1.5">
-              <span style={{ color: plusDiCol }}>
-                +DI {fmtLegend(activeLegendBar?.plus_di, 1)}
-              </span>
-              <span style={{ color: minusDiCol }}>
-                -DI {fmtLegend(activeLegendBar?.minus_di, 1)}
-              </span>
-            </span>
-          )}
-          {multiPane && (fxConfig.atr || interactive) && (
-            <LegendChip
-              label={`ATR(${fxConfig.atrPeriod ?? 5})`}
-              valueText={fmtLegend(activeLegendBar?.atr_val)}
-              color={atrCol}
-              visible={Boolean(fxConfig.atr)}
-              editableId="atr"
-              interactive={interactive}
-              onToggle={() => onUpdateFx?.({ atr: !fxConfig.atr })}
-              onOpenSettings={() => toggleOpenSettings("atr")}
-            />
-          )}
-          {multiPane && !fxConfig.adxDmi && fxConfig.obv && (
-            <span className="text-[#06B6D4]">OBV {obvState}</span>
+          {!legendCollapsed && (
+            <>
+              <LegendChip
+                label={`EMA(${fxConfig.emaFastPeriod})`}
+                valueText={fmtLegend(activeLegendBar?.ema20)}
+                color={emaFastCol}
+                visible={fxConfig.ema20}
+                editableId="emaFast"
+                interactive={interactive}
+                onToggle={() => onUpdateFx?.({ ema20: !fxConfig.ema20 })}
+                onOpenSettings={() => toggleOpenSettings("emaFast")}
+                onRemove={() => hideOrRemoveIndicator("emaFast")}
+              />
+              <LegendChip
+                label={`EMA(${fxConfig.emaSlowPeriod})`}
+                valueText={fmtLegend(activeLegendBar?.ema50)}
+                color={emaSlowCol}
+                visible={fxConfig.ema50}
+                editableId="emaSlow"
+                interactive={interactive}
+                onToggle={() => onUpdateFx?.({ ema50: !fxConfig.ema50 })}
+                onOpenSettings={() => toggleOpenSettings("emaSlow")}
+                onRemove={() => hideOrRemoveIndicator("emaSlow")}
+              />
+              {(fxConfig.ema200 || (interactive && !compactMode)) && (
+                <LegendChip
+                  label="EMA(200)"
+                  valueText={fmtLegend(activeLegendBar?.ema200)}
+                  color={ema200Col}
+                  visible={fxConfig.ema200}
+                  editableId="ema200"
+                  interactive={interactive}
+                  onToggle={() => onUpdateFx?.({ ema200: !fxConfig.ema200 })}
+                  onOpenSettings={() => toggleOpenSettings("ema200")}
+                  onRemove={() => hideOrRemoveIndicator("ema200")}
+                />
+              )}
+              {(fxConfig.sma20 || (interactive && !compactMode)) && (
+                <LegendChip
+                  label={`SMA(${fxConfig.smaPeriod})`}
+                  valueText={fmtLegend(activeLegendBar?.sma20)}
+                  color={smaCol}
+                  visible={fxConfig.sma20}
+                  editableId="sma"
+                  interactive={interactive}
+                  onToggle={() => onUpdateFx?.({ sma20: !fxConfig.sma20 })}
+                  onOpenSettings={() => toggleOpenSettings("sma")}
+                  onRemove={() => hideOrRemoveIndicator("sma")}
+                />
+              )}
+              {(fxConfig.bbMod || !compactMode) && (
+                <LegendChip
+                  label={`BB(${fxConfig.bbPeriod},${fxConfig.bbStd})`}
+                  valueText={`${fmtLegend(activeLegendBar?.bb_upper)}/${fmtLegend(activeLegendBar?.bb_lower)}`}
+                  color={bbCol}
+                  visible={fxConfig.bbMod}
+                  editableId="bb"
+                  interactive={interactive}
+                  onToggle={() => onUpdateFx?.({ bbMod: !fxConfig.bbMod })}
+                  onOpenSettings={() => toggleOpenSettings("bb")}
+                  onRemove={() => hideOrRemoveIndicator("bb")}
+                />
+              )}
+              {multiPane && fxConfig.stoch && (
+                <span className="text-sky-300">
+                  Stoch(5) {fmtLegend(activeLegendBar?.stoch5, 1)}
+                </span>
+              )}
+              {multiPane && (
+                <LegendChip
+                  label={`ADX(${fxConfig.adxPeriod})`}
+                  valueText={fmtLegend(activeLegendBar?.adx14, 1)}
+                  color={adxCol}
+                  visible={fxConfig.adxDmi}
+                  editableId="adxDmi"
+                  interactive={interactive}
+                  onToggle={() => onUpdateFx?.({ adxDmi: !fxConfig.adxDmi })}
+                  onOpenSettings={() => toggleOpenSettings("adxDmi")}
+                  onRemove={() => hideOrRemoveIndicator("adxDmi")}
+                />
+              )}
+              {multiPane && fxConfig.adxDmi && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span style={{ color: plusDiCol }}>
+                    +DI {fmtLegend(activeLegendBar?.plus_di, 1)}
+                  </span>
+                  <span style={{ color: minusDiCol }}>
+                    -DI {fmtLegend(activeLegendBar?.minus_di, 1)}
+                  </span>
+                </span>
+              )}
+              {multiPane && (fxConfig.atr || (interactive && !compactMode)) && (
+                <LegendChip
+                  label={`ATR(${fxConfig.atrPeriod ?? 5})`}
+                  valueText={fmtLegend(activeLegendBar?.atr_val)}
+                  color={atrCol}
+                  visible={Boolean(fxConfig.atr)}
+                  editableId="atr"
+                  interactive={interactive}
+                  onToggle={() => onUpdateFx?.({ atr: !fxConfig.atr })}
+                  onOpenSettings={() => toggleOpenSettings("atr")}
+                  onRemove={() => hideOrRemoveIndicator("atr")}
+                />
+              )}
+              {multiPane && !fxConfig.adxDmi && fxConfig.obv && (
+                <span className="text-[#06B6D4]">OBV {obvState}</span>
+              )}
+              {drawings.length > 0 && (
+                <span
+                  data-testid="legend-drawings-row"
+                  className="pointer-events-auto inline-flex items-center gap-1 rounded border border-[#2A3142] bg-[#111827] px-1.5 py-0.5 text-[10px] text-slate-200"
+                >
+                  <span>My drawings ({drawings.length})</span>
+                  {onToggleDrawingsVisible && (
+                    <button
+                      type="button"
+                      data-testid="legend-drawings-eye"
+                      aria-label={drawingsVisible ? "Hide drawings" : "Show drawings"}
+                      onClick={onToggleDrawingsVisible}
+                      className="rounded p-0.5 text-slate-400 hover:bg-[#1E2430] hover:text-white"
+                    >
+                      {drawingsVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                    </button>
+                  )}
+                  {onClearDrawings && (
+                    <button
+                      type="button"
+                      data-testid="legend-drawings-clear"
+                      aria-label="Clear drawings"
+                      onClick={onClearDrawings}
+                      className="rounded p-0.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              )}
+            </>
           )}
         </div>
-        {obvState === "PENDING_CLOSE" && (
+        {obvState === "PENDING_CLOSE" && !replayActive && (
           <span
             data-testid="obv-pending-close-badge"
             className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-semibold text-[#F59E0B]"
@@ -1179,7 +1696,7 @@ export function LightweightChartPanel({
       </div>
 
       {/* Dedicated RSI Sub-Pane Legend Bar (TradingView-style inline controls) */}
-      {multiPane && (
+      {multiPane && !legendCollapsed && (
         <div
           data-testid="chart-rsi-legend"
           className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2430]/80 bg-[#0B0F17] px-3 py-1 text-[11px]"
@@ -1194,6 +1711,7 @@ export function LightweightChartPanel({
               interactive={interactive}
               onToggle={() => onUpdateFx?.({ rsi: !fxConfig.rsi })}
               onOpenSettings={() => toggleOpenSettings("rsi")}
+              onRemove={() => hideOrRemoveIndicator("rsi")}
             />
             {fxConfig.rsi && fxConfig.showRsiMa !== false && (
               <span className="tabular-mono text-[11px]" style={{ color: rsiMaCol }}>
@@ -1230,7 +1748,34 @@ export function LightweightChartPanel({
           fxConfig={fxConfig}
           onUpdate={onUpdateFx}
           onClose={() => setOpenSettingsId(null)}
+          onHide={() => hideOrRemoveIndicator(openSettingsId)}
+          onRemove={() => hideOrRemoveIndicator(openSettingsId)}
         />
+      )}
+
+      {/* Selected Long/Short R/R Position inline Size Preview action */}
+      {selectedRrDrawing && onPreviewRrSize && (
+        <div
+          data-testid="rr-size-preview-bar"
+          className="absolute right-14 top-12 z-30 flex items-center gap-2 rounded-lg border border-[#2962ff]/60 bg-[#0E131D]/95 px-2.5 py-1 text-[10px] text-slate-100 shadow-lg"
+        >
+          <button
+            type="button"
+            data-testid="rr-size-preview-btn"
+            onClick={() => {
+              const dir = selectedRrDrawing.type === "long_pos" ? "LONG" : "SHORT";
+              void onPreviewRrSize(
+                selectedRrDrawing.anchors[0].price,
+                selectedRrDrawing.anchors[1].price,
+                dir,
+              ).then((msg) => setSizePreviewMsg(msg));
+            }}
+            className="rounded bg-[#2962ff] px-2 py-0.5 font-semibold text-white hover:bg-[#1d4ed8]"
+          >
+            Size Preview
+          </button>
+          {sizePreviewMsg && <span className="tabular-mono text-cyan-200">{sizePreviewMsg}</span>}
+        </div>
       )}
 
       {canvasUnavailable ? (
@@ -1250,13 +1795,97 @@ export function LightweightChartPanel({
           </div>
         </div>
       ) : (
-        <div className="relative overflow-hidden rounded-b-lg" style={{ height, width: "100%" }}>
+        <div
+          className="relative overflow-hidden rounded-b-lg"
+          style={{ height, width: "100%" }}
+          onWheel={() => setIsManualYScale(true)}
+        >
           <div ref={containerRef} style={{ height, width: "100%" }} />
+
+          {/* Interactive overlay for Replay cut guide & Drawing placement/dragging */}
+          <div
+            data-testid="chart-interaction-overlay"
+            onPointerMove={handleOverlayPointerMove}
+            onPointerDown={handleOverlayPointerDown}
+            onPointerUp={handleOverlayPointerUp}
+            onPointerLeave={() => setCutGuideX(null)}
+            className={`absolute inset-0 z-10 ${
+              replayCutMode
+                ? "cursor-crosshair pointer-events-auto"
+                : activeTool !== "cursor"
+                  ? "cursor-crosshair pointer-events-auto"
+                  : overlayActive
+                    ? "pointer-events-none"
+                    : "pointer-events-none"
+            }`}
+          >
+            {replayCutMode && cutGuideX !== null && (
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#2962ff]/80"
+                style={{ left: cutGuideX }}
+              />
+            )}
+          </div>
+
+          {/* Inline Text Annotation Input */}
+          {textInput && (
+            <input
+              autoFocus
+              type="text"
+              data-testid="chart-text-inline-input"
+              value={textInput.value}
+              placeholder="Type note & Enter…"
+              onChange={(e) => setTextInput({ ...textInput, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && textInput.value.trim()) {
+                  onCommitDrawing?.({
+                    id: generateDrawingId("tx"),
+                    type: "text",
+                    anchors: [textInput.anchor],
+                    color: DEFAULT_DRAWING_COLOR,
+                    text: textInput.value.trim(),
+                  });
+                  setTextInput(null);
+                  onToolAutoReset?.();
+                } else if (e.key === "Escape") {
+                  setTextInput(null);
+                }
+              }}
+              onBlur={() => setTextInput(null)}
+              style={{ left: Math.max(8, textInput.x), top: Math.max(8, textInput.y - 12) }}
+              className="absolute z-30 w-44 rounded border border-[#2962ff] bg-[#0E131D] px-2 py-1 text-xs text-white shadow-xl outline-none"
+            />
+          )}
+
+          {/* Scale & Navigation Controls: >| Jump-to-Latest & Solid Blue Auto Y-scale pill */}
+          <div className="pointer-events-auto absolute right-14 bottom-2 z-20 flex items-center gap-1.5">
+            <JumpToLatestButton
+              visible={isPannedLeft}
+              onClick={() => {
+                chartRef.current?.timeScale().scrollToRealTime();
+                setIsPannedLeft(false);
+              }}
+            />
+          </div>
+          <div className="pointer-events-auto absolute right-2 bottom-2 z-20">
+            <AutoScalePill
+              visible={isManualYScale}
+              onClick={() => {
+                chartRef.current?.priceScale("right").applyOptions({ autoScale: true });
+                setIsManualYScale(false);
+              }}
+            />
+          </div>
+
           <ChartZoomControls
-            className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2"
+            className="absolute bottom-2 left-2 z-20"
             onZoomIn={() => zoomChartLogicalRange(chartRef.current, "in", candles.length)}
             onZoomOut={() => zoomChartLogicalRange(chartRef.current, "out", candles.length)}
-            onReset={() => resetChartView(chartRef.current)}
+            onReset={() => {
+              resetChartView(chartRef.current);
+              setIsManualYScale(false);
+              setIsPannedLeft(false);
+            }}
           />
         </div>
       )}

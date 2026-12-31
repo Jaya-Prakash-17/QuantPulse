@@ -54,6 +54,7 @@ from backend.app.storage.parquet_store import (
     parquet_path,
     read_candles,
 )
+from backend.app.storage.replay_slicer import parse_as_of_utc, slice_candles_as_of
 from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
 from backend.app.strategy.options_suggester import build_trade_suggester
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
@@ -1591,48 +1592,82 @@ def _load_chart_payload_sync(
     div_rsi_source: Literal["active", "rsi14"] = "active",
     adx_period: int = 14,
     atr_period: int = 5,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
-    tail_n = None if interval == "1M" else max(int(limit) + 260, 520)
+    replay_active = as_of is not None and str(as_of).strip() != ""
+    tail_n = None if (interval == "1M" or replay_active) else max(int(limit) + 260, 520)
     df = read_candles(exchange, segment, interval, symbol, tail_rows=tail_n)
-    if df.empty:
-        return {"symbol": symbol, "interval": interval, "candles": [], "obv_state": "EMPTY"}
+    if df.empty and not (replay_active and interval in ("1W", "1M")):
+        return {
+            "symbol": symbol,
+            "interval": interval,
+            "candles": [],
+            "obv_state": "EMPTY",
+            **({"as_of": as_of, "replay_active": True} if replay_active else {}),
+        }
 
-    df = df.sort_values("bar_open_time").reset_index(drop=True)
+    df = df.sort_values("bar_open_time").reset_index(drop=True) if not df.empty else df
 
-    # Append live forming provisional bar only when strictly newer than last Parquet bar (AUDIT4-05)
-    forming = runtime.aggregator.get_forming_bar(
-        exchange=exchange,
-        segment=segment,
-        interval=interval,
-        trading_symbol=symbol,
-    )
-    has_forming = False
-    if forming is not None:
-        forming_open_utc = pd.to_datetime([forming.bar_open_time], utc=True)[0]
-        last_parquet_open_utc = (
-            pd.to_datetime([df["bar_open_time"].iloc[-1]], utc=True)[0]
-            if not df.empty
-            else None
+    has_partial_replay_htf = False
+    if replay_active:
+        assert as_of is not None
+        daily_for_htf: pd.DataFrame | None = None
+        if interval in ("1W", "1M"):
+            d_raw = read_candles(exchange, segment, "1D", symbol, tail_rows=None)
+            daily_for_htf = d_raw if not d_raw.empty else None
+        df, _, _, has_partial_replay_htf = slice_candles_as_of(
+            df,
+            interval=interval,
+            as_of_raw=as_of,
+            daily_df=daily_for_htf,
         )
-        if last_parquet_open_utc is None or forming_open_utc > last_parquet_open_utc:
-            has_forming = True
-            live_row = pd.DataFrame(
-                [
-                    {
-                        "bar_open_time": pd.Timestamp(forming.bar_open_time),
-                        "bar_close_time": pd.Timestamp(forming.bar_close_time),
-                        "open": forming.open,
-                        "high": forming.high,
-                        "low": forming.low,
-                        "close": forming.close,
-                        "volume": forming.volume,
-                        "oi": forming.oi,
-                        "is_closed": False,
-                        "source": "GROWW_LTP_AGG",
-                    }
-                ]
+        if df.empty:
+            return {
+                "symbol": symbol,
+                "exchange": exchange,
+                "segment": segment,
+                "interval": interval,
+                "candles": [],
+                "obv_state": "EMPTY",
+                "as_of": as_of,
+                "replay_active": True,
+            }
+
+    # Append live forming provisional bar only in live mode when strictly newer than Parquet
+    has_forming = False
+    if not replay_active:
+        forming = runtime.aggregator.get_forming_bar(
+            exchange=exchange,
+            segment=segment,
+            interval=interval,
+            trading_symbol=symbol,
+        )
+        if forming is not None:
+            forming_open_utc = pd.to_datetime([forming.bar_open_time], utc=True)[0]
+            last_parquet_open_utc = (
+                pd.to_datetime([df["bar_open_time"].iloc[-1]], utc=True)[0]
+                if not df.empty
+                else None
             )
-            df = pd.concat([df, live_row], ignore_index=True)
+            if last_parquet_open_utc is None or forming_open_utc > last_parquet_open_utc:
+                has_forming = True
+                live_row = pd.DataFrame(
+                    [
+                        {
+                            "bar_open_time": pd.Timestamp(forming.bar_open_time),
+                            "bar_close_time": pd.Timestamp(forming.bar_close_time),
+                            "open": forming.open,
+                            "high": forming.high,
+                            "low": forming.low,
+                            "close": forming.close,
+                            "volume": forming.volume,
+                            "oi": forming.oi,
+                            "is_closed": False,
+                            "source": "GROWW_LTP_AGG",
+                        }
+                    ]
+                )
+                df = pd.concat([df, live_row], ignore_index=True)
 
     ema20 = ema(df["close"], max(2, ema_fast))
     ema50 = ema(df["close"], max(2, ema_slow))
@@ -1666,8 +1701,8 @@ def _load_chart_payload_sync(
     atr_s = atr(df, atr_p) if len(df) >= atr_p else pd.Series(float("nan"), index=df.index)
     stoch_s = stochastic_k(df, 5) if len(df) >= 5 else pd.Series(float("nan"), index=df.index)
 
-    # P2-1: Slice back to final requested limit (+ live forming bar) after recursive warm-up
-    keep_rows = int(limit) + (1 if has_forming else 0)
+    # P2-1: Slice back to final requested limit (+ live/partial forming bar) after warm-up
+    keep_rows = int(limit) + (1 if (has_forming or has_partial_replay_htf) else 0)
     if len(df) > keep_rows:
         cut = len(df) - keep_rows
         df = df.iloc[cut:].reset_index(drop=True)
@@ -1778,14 +1813,16 @@ def _load_chart_payload_sync(
             rsi_divergences.append(item)
     candle_markers = scan_candle_patterns_for_chart(df, max_markers=40)
 
-    obv_state = "PENDING_CLOSE" if has_forming else "CLOSED"
-    return {
+    obv_state = "PENDING_CLOSE" if (has_forming or has_partial_replay_htf) else "CLOSED"
+    payload: dict[str, Any] = {
         "symbol": symbol,
         "exchange": exchange,
         "segment": segment,
         "interval": interval,
         "obv_state": obv_state,
-        "latest_bar_state": "PROVISIONAL" if has_forming else "CONFIRMED",
+        "latest_bar_state": (
+            "PROVISIONAL" if (has_forming or has_partial_replay_htf) else "CONFIRMED"
+        ),
         "latest_trigger_date_ist": latest_meta["trigger_date_ist"],
         "latest_trigger_time_ist": latest_meta["trigger_time_ist"],
         "next_session_date_ist": latest_meta["next_session_date_ist"],
@@ -1806,6 +1843,10 @@ def _load_chart_payload_sync(
         "candle_markers": candle_markers,
         "rsi_divergences": rsi_divergences,
     }
+    if replay_active:
+        payload["as_of"] = as_of
+        payload["replay_active"] = True
+    return payload
 
 
 @router.get("/charts/{exchange}/{segment}/{interval}/{symbol}")
@@ -1826,13 +1867,21 @@ async def get_chart_series(
     div_rsi_source: Literal["active", "rsi14"] = "active",
     adx_period: int = 14,
     atr_period: int = 5,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Query DuckDB/Parquet candles + indicators for Lightweight Charts v5."""
     if not symbol or ".." in symbol or "/" in symbol or "\\" in symbol:
         raise HTTPException(status_code=422, detail="Invalid symbol.")
+    safe_as_of: str | None = None
+    if as_of is not None and as_of.strip() != "":
+        try:
+            parse_as_of_utc(as_of)
+            safe_as_of = as_of.strip()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid as_of parameter: {exc}") from exc
     safe_limit = max(10, min(limit, 5000))
     runtime: AppRuntimeState = request.app.state.runtime
-    if runtime.quote_poller is not None:
+    if runtime.quote_poller is not None and safe_as_of is None:
         runtime.quote_poller.set_active_chart_symbol(
             exchange=exchange, segment=segment, interval=interval, trading_symbol=symbol
         )
@@ -1854,4 +1903,5 @@ async def get_chart_series(
         div_rsi_source=div_rsi_source,
         adx_period=max(5, min(adx_period, 50)),
         atr_period=max(2, min(atr_period, 50)),
+        as_of=safe_as_of,
     )

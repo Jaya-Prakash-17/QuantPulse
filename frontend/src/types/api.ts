@@ -408,9 +408,62 @@ export interface ChartSeriesResponse {
   next_session_date_ist?: string | null;
   entry_window_label?: string | null;
   params?: Record<string, number | string>;
+  as_of?: string | null;
+  replay_active?: boolean;
   candles: ChartCandlePoint[];
   candle_markers?: ChartCandleMarker[];
   rsi_divergences?: ChartRsiDivergenceEvent[];
+}
+
+export type ChartLayoutPreset = "1" | "2V" | "3V" | "3L" | "4G";
+
+export interface ChartSyncSettings {
+  master: boolean;
+  crosshair: boolean;
+  dateRange: boolean;
+  symbol: boolean;
+  replay: boolean;
+}
+
+export interface ChartPaneConfig {
+  id: string;
+  symbol: string;
+  interval: ChartInterval;
+}
+
+export interface ChartLayoutState {
+  preset: ChartLayoutPreset;
+  panes: ChartPaneConfig[];
+  activePaneId: string;
+  sync: ChartSyncSettings;
+}
+
+export type DrawingToolId =
+  | "cursor"
+  | "trendline"
+  | "ray"
+  | "hline"
+  | "rect"
+  | "fib"
+  | "long_pos"
+  | "short_pos"
+  | "measure"
+  | "text";
+
+export interface ChartDrawingAnchor {
+  time: number;
+  price: number;
+}
+
+export interface ChartDrawingRecord {
+  id: string;
+  type: Exclude<DrawingToolId, "cursor">;
+  anchors: ChartDrawingAnchor[];
+  color: string;
+  lineWidth?: 1 | 2 | 3;
+  text?: string;
+  targetPrice?: number;
+  barCount?: number;
 }
 
 export interface IndicatorStyleOverride {

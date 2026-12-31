@@ -1,4 +1,4 @@
-import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowRightToLine, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import type { IChartApi } from "lightweight-charts";
 
 export function zoomChartLogicalRange(
@@ -84,5 +84,57 @@ export function ChartZoomControls({
         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
+  );
+}
+
+interface JumpToLatestButtonProps {
+  visible: boolean;
+  onClick: () => void;
+  className?: string;
+}
+
+export function JumpToLatestButton({
+  visible,
+  onClick,
+  className = "",
+}: JumpToLatestButtonProps) {
+  if (!visible) return null;
+  return (
+    <button
+      type="button"
+      data-testid="chart-jump-latest-btn"
+      title="Jump to latest bar"
+      aria-label="Jump to latest bar"
+      onClick={onClick}
+      className={`flex h-7 w-7 items-center justify-center rounded-full border border-[#2A3142] bg-[#0B0F17]/90 text-slate-200 shadow-md backdrop-blur-xs transition hover:border-[#2962ff] hover:text-white ${className}`}
+    >
+      <ArrowRightToLine className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  );
+}
+
+interface AutoScalePillProps {
+  visible: boolean;
+  onClick: () => void;
+  className?: string;
+}
+
+export function AutoScalePill({
+  visible,
+  onClick,
+  className = "",
+}: AutoScalePillProps) {
+  if (!visible) return null;
+  return (
+    <button
+      type="button"
+      data-testid="chart-autoscale-pill"
+      title="Reset Y-axis auto-scale"
+      aria-label="Auto scale"
+      onClick={onClick}
+      className={`rounded bg-[#2962ff] px-2 py-0.5 text-[10px] font-bold text-white shadow-md transition hover:bg-[#1d4ed8] ${className}`}
+    >
+      Auto
+    </button>
   );
 }

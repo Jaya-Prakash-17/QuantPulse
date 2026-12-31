@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.80] - 2027-01-01
+### Added & Changed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Pro Charts Upgrade (`feat/charts-mtf-replay-drawings`, off `5db2f20`)** — zero-lookahead MTF `as_of` replay slicer (`backend/app/storage/replay_slicer.py` + `GET /api/v1/charts/...` + `test_chart_mtf_replay.py`), `1`/`2V`/`3V`/`3L`/`4G` multi-chart layouts + granular sync (`qp_chart_layout_v1`), cross-TF drawings + Magnet + Undo/Redo (`qp_chart_drawings_v1`), `LengthStepper`, `>|` / `Auto` / PNG export, `onRegisterScreenshotRef` stabilization, and 8 new frontend tests (`ProChartsUpgrade.test.tsx`, `ChartReplayFlow.test.tsx`). Zero strategy/backtest parity edits. Verified `ruff` clean, `mypy` `2` files clean, `pytest` `413/413` (`50.40s`), `tsc` `0`, `vitest` `44/44` (`11/11`), `vite build` `601ms`.
+
 ## [2.0.79] - 2026-12-31
 ### Fixed & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **P1/P2 Code & UI Fixes from Real-Data E2E Audit (`quant-tester` @ `5888928`)** (off `1a2ff3f`) — aligned `equity_options.slippage.default_value` (`0.01`) with `OptionsBacktestConfig`, added `logger.debug` to 5 malformed-date `except ValueError` handlers, formatted `0`-loss `Profit Factor` as `"inf (No Losses)"` in batch exports, fixed offline `Feed: Live Groww` / `STREAMING` status badges, widened Screener split ratio (`69%/31%`), clarified `cumulative logged losses` in Paper Book, and added `test_e2e_audit_p1_p2_fixes.py`. Verified `ruff` clean, `mypy` `81` files, `407/408` full pytest + `3/3` targeted rerun (`live_db_count: 4`), `tsc` `0`, `36/36` Vitest, `vite build` `484ms`.

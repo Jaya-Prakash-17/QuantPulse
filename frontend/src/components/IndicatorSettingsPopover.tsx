@@ -84,6 +84,58 @@ function clampFloat(raw: string, min: number, max: number, fallback: number): nu
   return Math.max(min, Math.min(max, Math.round(n * 100) / 100));
 }
 
+function LengthStepper({
+  value,
+  min,
+  max,
+  ariaLabel,
+  testId,
+  onChange,
+}: {
+  value: string;
+  min: number;
+  max: number;
+  ariaLabel: string;
+  testId?: string;
+  onChange: (nextVal: string) => void;
+}) {
+  const step = (delta: number) => {
+    const cur = clampInt(value, min, max, min);
+    const next = Math.max(min, Math.min(max, cur + delta));
+    onChange(String(next));
+  };
+  return (
+    <div className="inline-flex items-center overflow-hidden rounded-full border border-[#2A3142] bg-[#0B0F17]">
+      <button
+        type="button"
+        aria-label={`Decrease ${ariaLabel}`}
+        onClick={() => step(-1)}
+        className="px-2 py-0.5 text-xs font-semibold text-slate-300 hover:bg-[#1E2430] hover:text-white"
+      >
+        −
+      </button>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        aria-label={ariaLabel}
+        data-testid={testId}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-11 border-x border-[#1E2430] bg-transparent px-1 py-0.5 text-center tabular-mono text-white focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+      />
+      <button
+        type="button"
+        aria-label={`Increase ${ariaLabel}`}
+        onClick={() => step(1)}
+        className="px-2 py-0.5 text-xs font-semibold text-slate-300 hover:bg-[#1E2430] hover:text-white"
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
 export function getIndicatorStyle(
   fxConfig: ChartFxConfig,
   key: string,
@@ -103,6 +155,8 @@ interface IndicatorSettingsPopoverProps {
   fxConfig: ChartFxConfig;
   onUpdate: (patch: Partial<ChartFxConfig>) => void;
   onClose: () => void;
+  onHide?: () => void;
+  onRemove?: () => void;
   debounceMs?: number;
 }
 
@@ -111,6 +165,8 @@ export function IndicatorSettingsPopover({
   fxConfig,
   onUpdate,
   onClose,
+  onHide,
+  onRemove,
   debounceMs = 250,
 }: IndicatorSettingsPopoverProps) {
   const meta = INDICATOR_META[indicatorId];
@@ -303,81 +359,73 @@ export function IndicatorSettingsPopover({
         {section === "inputs" ? (
           <div className="space-y-2">
             {indicatorId === "emaFast" && (
-              <label className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-300">Length</span>
-                <input
-                  type="number"
+                <LengthStepper
                   min={2}
                   max={200}
-                  aria-label="EMA Fast Length"
+                  ariaLabel="EMA Fast Length"
                   value={emaFastDraft}
-                  onChange={(e) => {
-                    setEmaFastDraft(e.target.value);
+                  onChange={(v) => {
+                    setEmaFastDraft(v);
                     schedulePatch({
-                      emaFastPeriod: clampInt(e.target.value, 2, 200, fxConfig.emaFastPeriod),
+                      emaFastPeriod: clampInt(v, 2, 200, fxConfig.emaFastPeriod),
                     });
                   }}
-                  className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                 />
-              </label>
+              </div>
             )}
             {indicatorId === "emaSlow" && (
-              <label className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-300">Length</span>
-                <input
-                  type="number"
+                <LengthStepper
                   min={2}
                   max={300}
-                  aria-label="EMA Slow Length"
+                  ariaLabel="EMA Slow Length"
                   value={emaSlowDraft}
-                  onChange={(e) => {
-                    setEmaSlowDraft(e.target.value);
+                  onChange={(v) => {
+                    setEmaSlowDraft(v);
                     schedulePatch({
-                      emaSlowPeriod: clampInt(e.target.value, 2, 300, fxConfig.emaSlowPeriod),
+                      emaSlowPeriod: clampInt(v, 2, 300, fxConfig.emaSlowPeriod),
                     });
                   }}
-                  className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                 />
-              </label>
+              </div>
             )}
             {indicatorId === "sma" && (
-              <label className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-300">Length</span>
-                <input
-                  type="number"
+                <LengthStepper
                   min={2}
                   max={200}
-                  aria-label="SMA Length"
+                  ariaLabel="SMA Length"
                   value={smaDraft}
-                  onChange={(e) => {
-                    setSmaDraft(e.target.value);
+                  onChange={(v) => {
+                    setSmaDraft(v);
                     schedulePatch({
-                      smaPeriod: clampInt(e.target.value, 2, 200, fxConfig.smaPeriod),
+                      smaPeriod: clampInt(v, 2, 200, fxConfig.smaPeriod),
                     });
                   }}
-                  className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                 />
-              </label>
+              </div>
             )}
             {indicatorId === "bb" && (
               <>
-                <label className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-300">Length</span>
-                  <input
-                    type="number"
+                  <LengthStepper
                     min={2}
                     max={100}
-                    aria-label="Bollinger Length"
+                    ariaLabel="Bollinger Length"
                     value={bbPeriodDraft}
-                    onChange={(e) => {
-                      setBbPeriodDraft(e.target.value);
+                    onChange={(v) => {
+                      setBbPeriodDraft(v);
                       schedulePatch({
-                        bbPeriod: clampInt(e.target.value, 2, 100, fxConfig.bbPeriod),
+                        bbPeriod: clampInt(v, 2, 100, fxConfig.bbPeriod),
                       });
                     }}
-                    className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                   />
-                </label>
+                </div>
                 <label className="flex items-center justify-between gap-2">
                   <span className="text-slate-300">StdDev</span>
                   <input
@@ -400,42 +448,38 @@ export function IndicatorSettingsPopover({
             )}
             {(indicatorId === "rsi" || indicatorId === "rsiDivergence") && (
               <>
-                <label className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-300">RSI Length</span>
-                  <input
-                    type="number"
+                  <LengthStepper
                     min={2}
                     max={50}
-                    aria-label="RSI Length"
-                    data-testid="popover-rsi-period"
+                    ariaLabel="RSI Length"
+                    testId="popover-rsi-period"
                     value={rsiPeriodDraft}
-                    onChange={(e) => {
-                      setRsiPeriodDraft(e.target.value);
+                    onChange={(v) => {
+                      setRsiPeriodDraft(v);
                       schedulePatch({
-                        rsiPeriod: clampInt(e.target.value, 2, 50, fxConfig.rsiPeriod),
+                        rsiPeriod: clampInt(v, 2, 50, fxConfig.rsiPeriod),
                       });
                     }}
-                    className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                   />
-                </label>
-                <label className="flex items-center justify-between gap-2">
+                </div>
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-300">RSI-MA Length</span>
-                  <input
-                    type="number"
+                  <LengthStepper
                     min={2}
                     max={50}
-                    aria-label="RSI MA Length"
-                    data-testid="popover-rsi-ma-period"
+                    ariaLabel="RSI MA Length"
+                    testId="popover-rsi-ma-period"
                     value={rsiMaDraft}
-                    onChange={(e) => {
-                      setRsiMaDraft(e.target.value);
+                    onChange={(v) => {
+                      setRsiMaDraft(v);
                       schedulePatch({
-                        rsiMaPeriod: clampInt(e.target.value, 2, 50, fxConfig.rsiMaPeriod ?? 14),
+                        rsiMaPeriod: clampInt(v, 2, 50, fxConfig.rsiMaPeriod ?? 14),
                       });
                     }}
-                    className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                   />
-                </label>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-1">
                     <span className="text-[11px] text-slate-400">Upper Band</span>
@@ -532,42 +576,38 @@ export function IndicatorSettingsPopover({
               </>
             )}
             {indicatorId === "adxDmi" && (
-              <label className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-300">ADX / DI Length</span>
-                <input
-                  type="number"
+                <LengthStepper
                   min={5}
                   max={50}
-                  aria-label="ADX Length"
+                  ariaLabel="ADX Length"
                   value={adxDraft}
-                  onChange={(e) => {
-                    setAdxDraft(e.target.value);
+                  onChange={(v) => {
+                    setAdxDraft(v);
                     schedulePatch({
-                      adxPeriod: clampInt(e.target.value, 5, 50, fxConfig.adxPeriod),
+                      adxPeriod: clampInt(v, 5, 50, fxConfig.adxPeriod),
                     });
                   }}
-                  className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                 />
-              </label>
+              </div>
             )}
             {indicatorId === "atr" && (
-              <label className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-300">ATR Length</span>
-                <input
-                  type="number"
+                <LengthStepper
                   min={2}
                   max={50}
-                  aria-label="ATR Length"
+                  ariaLabel="ATR Length"
                   value={atrDraft}
-                  onChange={(e) => {
-                    setAtrDraft(e.target.value);
+                  onChange={(v) => {
+                    setAtrDraft(v);
                     schedulePatch({
-                      atrPeriod: clampInt(e.target.value, 2, 50, fxConfig.atrPeriod ?? 5),
+                      atrPeriod: clampInt(v, 2, 50, fxConfig.atrPeriod ?? 5),
                     });
                   }}
-                  className="w-20 rounded border border-[#2A3142] bg-[#0B0F17] px-2 py-1 text-right tabular-mono text-white"
                 />
-              </label>
+              </div>
             )}
             {(indicatorId === "ema200" ||
               indicatorId === "volume" ||
@@ -645,16 +685,41 @@ export function IndicatorSettingsPopover({
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-[#1E2430] px-3 py-2">
-        <button
-          type="button"
-          onClick={handleResetIndicator}
-          data-testid={`popover-reset-${indicatorId}`}
-          className="inline-flex items-center gap-1 rounded border border-[#2A3142] px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500 hover:text-white"
-        >
-          <RotateCcw className="h-3 w-3" />
-          Reset to Defaults
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[#1E2430] px-3 py-2">
+        <div className="flex items-center gap-1">
+          {onHide && (
+            <button
+              type="button"
+              onClick={onHide}
+              data-testid={`popover-hide-${indicatorId}`}
+              className="rounded border border-[#2A3142] px-2 py-1 text-[10px] font-medium text-slate-300 hover:border-amber-400/60 hover:text-amber-200"
+            >
+              Hide
+            </button>
+          )}
+          {onRemove && (
+            <button
+              type="button"
+              onClick={() => {
+                onRemove();
+                onClose();
+              }}
+              data-testid={`popover-remove-${indicatorId}`}
+              className="rounded border border-[#2A3142] px-2 py-1 text-[10px] font-medium text-rose-300 hover:border-rose-500/60 hover:bg-rose-500/10"
+            >
+              Remove
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleResetIndicator}
+            data-testid={`popover-reset-${indicatorId}`}
+            className="inline-flex items-center gap-1 rounded border border-[#2A3142] px-2 py-1 text-[10px] text-slate-300 hover:border-slate-500 hover:text-white"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reset
+          </button>
+        </div>
         <span className="text-[10px] text-slate-500">Chart only</span>
       </div>
     </div>
