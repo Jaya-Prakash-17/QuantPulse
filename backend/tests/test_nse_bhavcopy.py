@@ -195,6 +195,77 @@ class TestBhavcopyParsingAndSync:
         assert today.isoformat() not in saved.get("FO", set())
         assert yesterday.isoformat() not in saved.get("CM", set())
         assert today.isoformat() not in saved.get("CM", set())
+        assert any(item.startswith(("CM:", "FO:")) for item in rep.unpublished_dates)
+
+    def test_udiff_options_ttl_tradg_vol_stays_in_contracts(self) -> None:
+        from backend.app.brokers.nse_bhavcopy_adapter import parse_fo_options_bhavcopy_zip
+
+        raw = _make_zip(
+            "BhavCopy_NSE_FO_0_0_0_20261231_F_0000.csv",
+            "TradDt,FinInstrmTp,TckrSymb,XpryDt,StrkPric,OptnTp,"
+            "OpnPric,HghPric,LwPric,ClsPric,SttlmPric,OpnIntrst,TtlTradgVol,NewBrdLotQty\n"
+            "2026-12-31,STO,RELIANCE,2027-01-25,1260.00,PE,"
+            "59.30,59.30,53.15,53.30,53.30,143500,33,500\n",
+        )
+        df = parse_fo_options_bhavcopy_zip(raw, date(2026, 12, 31))
+        assert len(df) == 1
+        assert int(df.iloc[0]["volume"]) == 33
+        assert int(df.iloc[0]["volume_contracts"]) == 33
+        assert int(df.iloc[0]["lot_size"]) == 500
+
+    @pytest.mark.asyncio
+    async def test_sync_date_range_self_heals_missing_fo_options_and_reports_status(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from backend.app.brokers.nse_bhavcopy_adapter import get_bhavcopy_sync_status
+        from backend.app.storage import options_store as os_mod
+
+        monkeypatch.setattr(os_mod, "_options_dir", lambda: tmp_path / "options")
+        monkeypatch.setattr(
+            "backend.app.brokers.nse_bhavcopy_adapter.append_candles",
+            lambda *args, **kwargs: 1,
+        )
+        os_mod.clear_options_cache()
+
+        target_dt = date(2026, 12, 29)
+        ckpt = BhavcopyCheckpointStore(tmp_path / "ckpt.json")
+        # FO is already marked done, but FO_OPTIONS is missing -> must re-fetch & heal!
+        ckpt.save(
+            {
+                "CM": {target_dt.isoformat()},
+                "FO": {target_dt.isoformat()},
+                "FO_OPTIONS": set(),
+            }
+        )
+
+        fo_zip = _make_zip(
+            "BhavCopy_NSE_FO_0_0_0_20261229_F_0000.csv",
+            "TradDt,FinInstrmTp,TckrSymb,XpryDt,StrkPric,OptnTp,"
+            "OpnPric,HghPric,LwPric,ClsPric,SttlmPric,OpnIntrst,TtlTradgVol,NewBrdLotQty\n"
+            "2026-12-29,STF,RELIANCE,2027-01-25,0,,1225,1235,1218,1232,1232,5000000,19959,500\n"
+            "2026-12-29,STO,RELIANCE,2027-01-25,1230,CE,35,40,32,38,38,3719000,12467,500\n",
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=fo_zip)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_cli:
+            client = NSEBhavcopyClient(
+                http_client=http_cli, checkpoint_store=ckpt, delay_sec=0.0
+            )
+            rep = await client.sync_date_range(
+                start_date=target_dt,
+                end_date=target_dt,
+                segments=("FO",),
+                rebuild_htf=False,
+            )
+
+        assert rep.rows_written_options == 1
+        assert rep.latest_checkpoint_options == target_dt.isoformat()
+        assert rep.options_snapshot_date == target_dt.isoformat()
+        status = get_bhavcopy_sync_status(ckpt)
+        assert status["latest_checkpoint_fo"] == target_dt.isoformat()
+        assert status["latest_checkpoint_options"] == target_dt.isoformat()
 
 
 class TestCorporateActionSplitDetectorAndDailyResample:

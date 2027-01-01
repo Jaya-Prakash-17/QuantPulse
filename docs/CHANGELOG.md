@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.82] - 2027-01-01
+### Fixed & Added
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Sync EOD (NSE) End-to-End Upgrade & UDiFF `TtlTradgVol` Fix** (`main`, off `3522ac4`) — fixed UDiFF `volume_contracts = vol` (removing erroneous `// lot_sz` floor division), added `GET /api/v1/screener/sync-status`, `auto_catchup` (up to `30d`), `FO_OPTIONS` self-healing, `clear_options_cache()`, `unpublished_dates` reporting, `data-freshness-pill`, `onDataSynced()` refresh, and auto-rescan preserving sync/warning banners. Verified `ruff` clean, `mypy` `2` files clean, `pytest` bhavcopy/options `31/31` (`5.80s`), `tsc` `0`, `vitest` `49/49` (`13/13`), `vite build` `545ms`.
+
 ## [2.0.81] - 2027-01-01
 ### Fixed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Pro Charts Audit Fixes (`feat/charts-mtf-replay-drawings`, off `a76db34`)** — resolved 3 P1 bugs (mid-session `1D`/`1W`/`1M` intraday zero-lookahead slicing + full `1H`/`15m` ISO replay timestamps, `(exchange, segment, symbol, interval)` replay spine fetching across `1->3V` / TF switches, 60fps local drag preview with single `pointerup` Undo commit) and 5 P2 UI/UX bugs (right-axis-only `Auto` pill, `/` symbol-search shortcut, clamped blur-committing inline text input, live account capital in R/R `Size Preview`, `requestAnimationFrame` + equality-guarded range sync). Verified `ruff` clean, `mypy` `2` files clean, `pytest` replay+lookahead `14/14` (`8.17s`), `tsc` `0`, `vitest` `48/48` (`12/12`), `vite build` `602ms`.

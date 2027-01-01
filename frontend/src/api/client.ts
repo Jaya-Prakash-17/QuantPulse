@@ -246,17 +246,31 @@ export class QuantPulseApiClient {
     );
   }
 
+  async fetchSyncStatus(): Promise<import("../types/api").SyncStatusResponse> {
+    return this.requestJson<import("../types/api").SyncStatusResponse>(
+      "GET",
+      "/api/v1/screener/sync-status",
+    );
+  }
+
   async syncBhavcopyEod(payload?: {
     days_back?: number;
     segment?: "CM" | "FO" | "BOTH";
     source?: "NSE" | "GROWW";
     symbols?: string[];
     rebuild_htf?: boolean;
+    auto_catchup?: boolean;
   }): Promise<BhavcopySyncResponse> {
     return this.requestJson<BhavcopySyncResponse>(
       "POST",
       "/api/v1/screener/sync-bhavcopy",
-      payload ?? { days_back: 5, segment: "BOTH", source: "NSE", rebuild_htf: true },
+      payload ?? {
+        days_back: 5,
+        segment: "BOTH",
+        source: "NSE",
+        rebuild_htf: true,
+        auto_catchup: true,
+      },
     );
   }
 

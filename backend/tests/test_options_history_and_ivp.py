@@ -47,7 +47,8 @@ def _make_udiff_fo_zip(
     ]
     dte1 = max((exp1 - trade_dt).days, 1)
     dte2 = max((exp2 - trade_dt).days, 1)
-    vol_shares = vol_contracts * lot_size
+    # Real NSE UDiFF FO Bhavcopy TtlTradgVol is already reported in contracts (not shares).
+    vol_shares = vol_contracts
     for exp_dt, dte in ((exp1, dte1), (exp2, dte2)):
         for offset in range(-8, 9):
             k = float(round(spot_close / 20.0) * 20.0 + offset * 20.0)
@@ -223,7 +224,7 @@ def test_udiff_vs_legacy_volume_contracts_parity() -> None:
     ].iloc[0]
     l_row = legacy_df.iloc[0]
 
-    assert int(u_row["volume"]) == 60000  # shares in UDiFF
+    assert int(u_row["volume"]) == 120  # contracts in real NSE UDiFF TtlTradgVol
     assert int(u_row["volume_contracts"]) == 120
     assert int(l_row["volume"]) == 120  # lots in Legacy
     assert int(l_row["volume_contracts"]) == 120

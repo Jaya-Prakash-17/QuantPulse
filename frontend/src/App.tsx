@@ -94,6 +94,7 @@ export function App({ apiClient }: AppProps) {
   const [circuitState, setCircuitState] = useState<CircuitState | null>(null);
   const [lossStreak, setLossStreak] = useState<number>(0);
   const [accountCapital, setAccountCapital] = useState<number | null>(null);
+  const refreshTelemetryRef = useRef<() => void>(() => {});
   const telemetryInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -197,12 +198,14 @@ export function App({ apiClient }: AppProps) {
       }
     };
 
+    refreshTelemetryRef.current = refreshTelemetryAndRisk;
     refreshTelemetryAndRisk();
     const timer = window.setInterval(refreshTelemetryAndRisk, 15_000);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
       telemetryInFlightRef.current = false;
+      refreshTelemetryRef.current = () => {};
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
@@ -280,6 +283,7 @@ export function App({ apiClient }: AppProps) {
           onSelectStyle={setStyleProfile}
           onInspectSymbol={handleInspectSymbol}
           onOptionsAlertChange={setOptionsRegimeAlert}
+          onDataSynced={() => refreshTelemetryRef.current()}
         />
       )}
 

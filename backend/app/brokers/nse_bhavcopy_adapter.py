@@ -30,6 +30,7 @@ from backend.app.storage.csv_importer import resample_1d_to_htf
 from backend.app.storage.options_store import (
     OPTIONS_SCHEMA,
     append_options_history,
+    clear_options_cache,
     filter_near_atm_options,
     get_latest_options_snapshot_meta,
     get_options_history_coverage,
@@ -319,12 +320,8 @@ def parse_fo_options_bhavcopy_zip(
             oi = _parse_int(row.get("OpnIntrst"))
             vol = _parse_int(row.get("TtlTradgVol"))
             lot_sz = _parse_int(row.get("NewBrdLotQty"))
-            # UDiFF TtlTradgVol is in shares; normalize explicitly to contract lots
-            vol_contracts = (
-                int(vol // lot_sz)
-                if (vol is not None and lot_sz is not None and lot_sz > 1)
-                else vol
-            )
+            # NSE UDiFF TtlTradgVol is already reported in contracts (matching Legacy CONTRACTS).
+            vol_contracts = vol
         else:
             inst_type = row.get("INSTRUMENT", "").upper()
             if inst_type not in _FO_OPT_TYPES_LEGACY:
@@ -430,8 +427,30 @@ class BhavcopySyncReport:
     dates_failed: int = 0
     rows_written_cm: int = 0
     rows_written_fo: int = 0
+    rows_written_options: int = 0
     symbols_touched_cm: set[str] = field(default_factory=set)
     symbols_touched_fo: set[str] = field(default_factory=set)
+    symbols_touched_options: set[str] = field(default_factory=set)
+    unpublished_dates: list[str] = field(default_factory=list)
+    latest_checkpoint_cm: str | None = None
+    latest_checkpoint_fo: str | None = None
+    latest_checkpoint_options: str | None = None
+    options_snapshot_date: str | None = None
+
+
+def get_bhavcopy_sync_status(
+    checkpoint_store: BhavcopyCheckpointStore | None = None,
+) -> dict[str, str | None]:
+    """Return latest completed CM/FO/FO_OPTIONS checkpoint dates and latest snapshot date."""
+    state = (checkpoint_store or BhavcopyCheckpointStore()).load()
+    snap_meta = get_latest_options_snapshot_meta()
+    snap_raw = snap_meta.get("snapshot_date")
+    return {
+        "latest_checkpoint_cm": max(state.get("CM", set()), default=None),
+        "latest_checkpoint_fo": max(state.get("FO", set()), default=None),
+        "latest_checkpoint_options": max(state.get("FO_OPTIONS", set()), default=None),
+        "options_snapshot_date": str(snap_raw) if snap_raw else None,
+    }
 
 
 def _iter_weekdays(start_date: date, end_date: date) -> list[date]:
@@ -577,7 +596,14 @@ class NSEBhavcopyClient:
             for idx, trade_dt in enumerate(days, start=1):
                 iso = trade_dt.isoformat()
                 for seg_key in segments:
-                    if iso in state.get(seg_key, set()):
+                    if seg_key == "CM" and iso in state.get("CM", set()):
+                        report.dates_skipped_checkpoint += 1
+                        continue
+                    if (
+                        seg_key == "FO"
+                        and iso in state.get("FO", set())
+                        and (iso in state.get("FO_OPTIONS", set()) or trade_dt < date(2020, 1, 1))
+                    ):
                         report.dates_skipped_checkpoint += 1
                         continue
                     report.dates_attempted += 1
@@ -594,6 +620,8 @@ class NSEBhavcopyClient:
                             # after close and expiry-day FO ZIPs can land late or next morning).
                             if (date.today() - trade_dt).days >= 2:
                                 state.setdefault(seg_key, set()).add(iso)
+                            else:
+                                report.unpublished_dates.append(f"{seg_key}:{iso}")
                         elif seg_key == "CM":
                             parsed_cm = await asyncio.to_thread(
                                 parse_cm_bhavcopy_zip,
@@ -623,7 +651,9 @@ class NSEBhavcopyClient:
                                 )
                             elif pruned is not None and not pruned.empty:
                                 for sym, grp in pruned.groupby("symbol", sort=False):
-                                    opt_batches.setdefault(str(sym), []).append(grp)
+                                    s_name = str(sym)
+                                    opt_batches.setdefault(s_name, []).append(grp)
+                                    report.symbols_touched_options.add(s_name)
                                 state.setdefault("FO_OPTIONS", set()).add(iso)
                             if latest_fo_zip is None or trade_dt >= latest_fo_zip[0]:
                                 latest_fo_zip = (trade_dt, raw_zip)
@@ -642,7 +672,9 @@ class NSEBhavcopyClient:
                     report.rows_written_fo += await asyncio.to_thread(
                         self._flush_batch, fo_batches, segment="FNO"
                     )
-                    await asyncio.to_thread(self._flush_options_history_batches, opt_batches)
+                    report.rows_written_options += await asyncio.to_thread(
+                        self._flush_options_history_batches, opt_batches
+                    )
                     cm_batches.clear()
                     fo_batches.clear()
                     opt_batches.clear()
@@ -654,7 +686,9 @@ class NSEBhavcopyClient:
             report.rows_written_fo += await asyncio.to_thread(
                 self._flush_batch, fo_batches, segment="FNO"
             )
-            await asyncio.to_thread(self._flush_options_history_batches, opt_batches)
+            report.rows_written_options += await asyncio.to_thread(
+                self._flush_options_history_batches, opt_batches
+            )
             await asyncio.to_thread(self._checkpoints.save, state)
         finally:
             if owns_client:
@@ -681,7 +715,13 @@ class NSEBhavcopyClient:
                     self.rebuild_htf_for_symbols, report.symbols_touched_fo, segment="FNO"
                 )
 
+        clear_options_cache()
         invalidate_storage_cache()
+        status_meta = await asyncio.to_thread(get_bhavcopy_sync_status, self._checkpoints)
+        report.latest_checkpoint_cm = status_meta["latest_checkpoint_cm"]
+        report.latest_checkpoint_fo = status_meta["latest_checkpoint_fo"]
+        report.latest_checkpoint_options = status_meta["latest_checkpoint_options"]
+        report.options_snapshot_date = status_meta["options_snapshot_date"]
         return report
 
     async def sync_options_history(

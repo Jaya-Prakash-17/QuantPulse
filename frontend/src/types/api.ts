@@ -206,6 +206,14 @@ export interface LotSizesSyncResponse {
   sample: Record<string, number>;
 }
 
+export interface SyncStatusResponse {
+  latest_checkpoint_cm: string | null;
+  latest_checkpoint_fo: string | null;
+  latest_checkpoint_options: string | null;
+  options_snapshot_date: string | null;
+  last_reconcile?: LastPaperReconcileSummary | null;
+}
+
 export interface BhavcopySyncResponse {
   status: string;
   source?: "NSE" | "GROWW";
@@ -217,6 +225,12 @@ export interface BhavcopySyncResponse {
   dates_failed: number;
   rows_written_cm: number;
   rows_written_fo: number;
+  rows_written_options?: number;
+  unpublished_dates?: string[];
+  latest_checkpoint_cm?: string | null;
+  latest_checkpoint_fo?: string | null;
+  latest_checkpoint_options?: string | null;
+  options_snapshot_date?: string | null;
   paper_simulation?: PaperSimulationSummary | null;
   paper_simulation_error?: string | null;
 }

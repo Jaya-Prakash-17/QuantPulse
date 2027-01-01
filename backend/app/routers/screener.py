@@ -16,7 +16,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from backend.app.brokers.nse_bhavcopy_adapter import NSEBhavcopyClient
+from backend.app.brokers.nse_bhavcopy_adapter import (
+    BhavcopyCheckpointStore,
+    NSEBhavcopyClient,
+    get_bhavcopy_sync_status,
+)
 from backend.app.core.logging_setup import redact_secrets
 from backend.app.core.time_utils import build_trigger_date_meta
 from backend.app.core.worker_pool import (
@@ -195,6 +199,7 @@ class BhavcopySyncRequest(BaseModel):
     source: Literal["NSE", "GROWW"] = "NSE"
     symbols: list[str] | None = None
     rebuild_htf: bool = True
+    auto_catchup: bool = True
 
 
 class BackfillRequest(BaseModel):
@@ -1384,6 +1389,17 @@ async def _run_post_sync_reconcile(
         return None, err_msg
 
 
+@router.get("/screener/sync-status")
+async def get_screener_sync_status(request: Request) -> dict[str, Any]:
+    """Return latest completed CM/FO/FO_OPTIONS checkpoint dates and last reconcile summary."""
+    meta = await asyncio.to_thread(get_bhavcopy_sync_status)
+    runtime = request.app.state.runtime
+    return {
+        **meta,
+        "last_reconcile": getattr(runtime, "last_reconcile", None),
+    }
+
+
 @router.post("/screener/sync-bhavcopy")
 async def sync_recent_bhavcopy(
     payload: BhavcopySyncRequest, request: Request
@@ -1470,7 +1486,29 @@ async def sync_recent_bhavcopy(
     segments: tuple[Literal["CM", "FO"], ...] = (
         ("CM", "FO") if payload.segment == "BOTH" else (payload.segment,)
     )
-    client = NSEBhavcopyClient(delay_sec=0.4)
+    checkpoint_store = BhavcopyCheckpointStore()
+    if payload.auto_catchup and symbols_filter is None:
+        cp_meta = await asyncio.to_thread(get_bhavcopy_sync_status, checkpoint_store)
+        lag_candidates: list[date] = []
+        check_keys: list[str] = []
+        if "CM" in segments:
+            check_keys.append("latest_checkpoint_cm")
+        if "FO" in segments:
+            check_keys.extend(["latest_checkpoint_fo", "latest_checkpoint_options"])
+        for k in check_keys:
+            raw_d = cp_meta.get(k)
+            if raw_d:
+                try:
+                    lag_candidates.append(date.fromisoformat(raw_d))
+                except ValueError:
+                    continue
+        if lag_candidates:
+            earliest_lag = min(lag_candidates)
+            catchup_floor = end_dt - timedelta(days=30)
+            if earliest_lag < start_dt:
+                start_dt = max(catchup_floor, earliest_lag - timedelta(days=1))
+
+    client = NSEBhavcopyClient(checkpoint_store=checkpoint_store, delay_sec=0.4)
     report = await client.sync_date_range(
         start_date=start_dt,
         end_date=end_dt,
@@ -1492,6 +1530,12 @@ async def sync_recent_bhavcopy(
         "dates_failed": report.dates_failed,
         "rows_written_cm": report.rows_written_cm,
         "rows_written_fo": report.rows_written_fo,
+        "rows_written_options": report.rows_written_options,
+        "unpublished_dates": report.unpublished_dates,
+        "latest_checkpoint_cm": report.latest_checkpoint_cm,
+        "latest_checkpoint_fo": report.latest_checkpoint_fo,
+        "latest_checkpoint_options": report.latest_checkpoint_options,
+        "options_snapshot_date": report.options_snapshot_date,
         "paper_simulation": paper_sim,
         "paper_simulation_error": paper_sim_error,
     }

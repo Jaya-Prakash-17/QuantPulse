@@ -47,6 +47,7 @@ import type {
   ScreenerSignalRow,
   Segment,
   StyleProfile,
+  SyncStatusResponse,
   UniversePreset,
   WatchlistRecord,
 } from "../types/api";
@@ -65,6 +66,7 @@ interface ScreenerDashboardProps {
   onSelectStyle: (style: StyleProfile) => void;
   onInspectSymbol: (symbol: string, row?: ScreenerSignalRow) => void;
   onOptionsAlertChange?: (alert: ScreenerSignalRow["options_regime_alert"]) => void;
+  onDataSynced?: () => void;
 }
 
 const STRATEGY_LABELS: Record<string, string> = {
@@ -392,6 +394,7 @@ export function ScreenerDashboard({
   onSelectStyle,
   onInspectSymbol,
   onOptionsAlertChange,
+  onDataSynced,
 }: ScreenerDashboardProps) {
   const styleMeta = getStyleMeta(styleProfile);
 
@@ -448,6 +451,7 @@ export function ScreenerDashboard({
   const [customSkipMiddayChop, setCustomSkipMiddayChop] = useState<boolean>(false);
   const [customBlockOpposingDiv, setCustomBlockOpposingDiv] = useState<boolean>(true);
   const [niftyRegime, setNiftyRegime] = useState<NiftyRegimeStatus | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const isAllStrategies = strategyKey === "ALL_STRATEGIES";
 
   const [miniCandles, setMiniCandles] = useState<ChartCandlePoint[]>([]);
@@ -528,6 +532,24 @@ export function ScreenerDashboard({
   }, [api, lastScanTimestamp, onOptionsAlertChange, screenerSignals.length, setScreenerSignals, styleProfile]);
 
   // Restore exact scroll offset on mount when returning from full Chart Terminal
+  useEffect(() => {
+    if (typeof api.fetchSyncStatus !== "function") return;
+    let cancelled = false;
+    api
+      .fetchSyncStatus()
+      .then((res) => {
+        if (!cancelled && res && ("latest_checkpoint_cm" in res || "latest_checkpoint_fo" in res)) {
+          setSyncStatus(res);
+        }
+      })
+      .catch(() => {
+        // Ignore when running against older stubs/offline startup
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
   useEffect(() => {
     const el = tableScrollRef.current;
     if (el && screenerScrollTop > 0) {
@@ -670,7 +692,7 @@ export function ScreenerDashboard({
     styleMeta.execTf,
   ]);
 
-  const handleRunScan = useCallback(async () => {
+  const handleRunScan = useCallback(async (opts?: { preserveSyncMessage?: boolean }) => {
     const cleanQuery = screenerSearch.trim().toUpperCase();
     const scanSymbols =
       activeScanSymbols.length > 0
@@ -686,7 +708,9 @@ export function ScreenerDashboard({
 
     setIsScanning(true);
     setScanError(null);
-    setSyncMessage(null);
+    if (!opts?.preserveSyncMessage) {
+      setSyncMessage(null);
+    }
     try {
       const scanSegment: Segment = universePreset === "CASH" && !activeWatchlist ? "CASH" : segment;
       const result = await api.scanScreener(
@@ -726,9 +750,12 @@ export function ScreenerDashboard({
         typeof result.scan_duration_ms === "number"
           ? ` in ${(result.scan_duration_ms / 1000).toFixed(1)}s`
           : "";
-      setSyncMessage(
-        `Scanned ${scanSymbols.length} ${scanSegment} symbol(s) with ${STRATEGY_LABELS[strategyKey] ?? strategyKey}${timingNote} -> ${result.count} rows.`,
-      );
+      const scanSummary = `Scanned ${scanSymbols.length} ${scanSegment} symbol(s) with ${STRATEGY_LABELS[strategyKey] ?? strategyKey}${timingNote} -> ${result.count} rows.`;
+      if (opts?.preserveSyncMessage) {
+        setSyncMessage((prev) => (prev ? `${prev} ${scanSummary}` : scanSummary));
+      } else {
+        setSyncMessage(scanSummary);
+      }
       const alertRow = result.signals.find((s) => s.options_regime_alert != null);
       if (onOptionsAlertChange) {
         onOptionsAlertChange(alertRow?.options_regime_alert ?? null);
@@ -793,7 +820,25 @@ export function ScreenerDashboard({
         source: eodSource,
         symbols: targetSymbols,
         rebuild_htf: true,
+        auto_catchup: true,
       });
+      if (
+        res.latest_checkpoint_cm !== undefined ||
+        res.latest_checkpoint_fo !== undefined ||
+        res.latest_checkpoint_options !== undefined
+      ) {
+        setSyncStatus((prev) => ({
+          latest_checkpoint_cm: res.latest_checkpoint_cm ?? prev?.latest_checkpoint_cm ?? null,
+          latest_checkpoint_fo: res.latest_checkpoint_fo ?? prev?.latest_checkpoint_fo ?? null,
+          latest_checkpoint_options:
+            res.latest_checkpoint_options ?? prev?.latest_checkpoint_options ?? null,
+          options_snapshot_date: res.options_snapshot_date ?? prev?.options_snapshot_date ?? null,
+          last_reconcile: prev?.last_reconcile ?? null,
+        }));
+      }
+      const rowsOpt = res.rows_written_options ?? 0;
+      const wroteAny = res.rows_written_cm > 0 || res.rows_written_fo > 0 || rowsOpt > 0;
+      const unpublished = res.unpublished_dates ?? [];
       const ps = res.paper_simulation;
       const simNote = ps
         ? ` · Paper Book updated: ${ps.triggered_count} triggered, ${ps.lot1_hit_count} L1 hit, ${ps.closed_count} closed`
@@ -802,16 +847,45 @@ export function ScreenerDashboard({
         ? ` · Paper Book sim warning: ${res.paper_simulation_error}`
         : "";
       const srcLabel = (res.source ?? eodSource) === "GROWW" ? "Groww" : "NSE Bhavcopy";
-      setSyncMessage(
-        `${srcLabel} EOD synced (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${simNote}${simErr}.`,
-      );
+      const unpubNote =
+        unpublished.length > 0
+          ? ` · Not yet published by NSE (404): ${unpublished.join(", ")}`
+          : "";
+      const optNote = rowsOpt > 0 ? `, +${rowsOpt} OPT` : "";
+      if (wroteAny) {
+        setSyncMessage(
+          `${srcLabel} EOD synced (+${res.rows_written_cm} CM, +${res.rows_written_fo} FO${optNote} rows)${unpubNote}${simNote}${simErr}.`,
+        );
+      } else if (unpublished.length > 0) {
+        setSyncMessage(
+          `${srcLabel} checked (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows)${unpubNote} — CM: ${res.latest_checkpoint_cm ?? "—"}, FO: ${res.latest_checkpoint_fo ?? "—"}, OPT: ${res.latest_checkpoint_options ?? "—"}${simNote}${simErr}.`,
+        );
+      } else {
+        setSyncMessage(
+          `${srcLabel} EOD already up to date (${res.rows_written_cm} CM, ${res.rows_written_fo} FO rows · CM: ${res.latest_checkpoint_cm ?? "—"}, FO: ${res.latest_checkpoint_fo ?? "—"}, OPT: ${res.latest_checkpoint_options ?? "—"})${simNote}${simErr}.`,
+        );
+      }
       void refreshActivePaperTrades();
+      onDataSynced?.();
+      if (wroteAny && screenerSignals.length > 0) {
+        void handleRunScan({ preserveSyncMessage: true });
+      }
     } catch (err) {
       setScanError(err instanceof ApiError ? err.detail : "EOD sync failed");
     } finally {
       setIsSyncingEod(false);
     }
-  }, [activeScanSymbols, api, eodSource, refreshActivePaperTrades, screenerSearch, segment]);
+  }, [
+    activeScanSymbols,
+    api,
+    eodSource,
+    handleRunScan,
+    onDataSynced,
+    refreshActivePaperTrades,
+    screenerSearch,
+    screenerSignals.length,
+    segment,
+  ]);
 
   const handleSyncGrowwCandles = useCallback(async () => {
     const cleanQuery = screenerSearch.trim().toUpperCase();
@@ -1279,7 +1353,7 @@ export function ScreenerDashboard({
 
             <button
               type="button"
-              onClick={handleRunScan}
+              onClick={() => void handleRunScan()}
               disabled={isScanning}
               data-testid="run-scan-btn"
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#06B6D4] px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
@@ -1336,6 +1410,26 @@ export function ScreenerDashboard({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {renderNiftyRegimePill(niftyRegime)}
+            {syncStatus &&
+              (syncStatus.latest_checkpoint_cm ||
+                syncStatus.latest_checkpoint_fo ||
+                syncStatus.latest_checkpoint_options) && (
+                <span
+                  data-testid="data-freshness-pill"
+                  title={`Latest Bhavcopy checkpoints — Spot/CM: ${syncStatus.latest_checkpoint_cm ?? "—"} | F&O Futures: ${syncStatus.latest_checkpoint_fo ?? "—"} | Options History: ${syncStatus.latest_checkpoint_options ?? "—"} | Snapshot: ${syncStatus.options_snapshot_date ?? "—"}`}
+                  className={`tabular-mono rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                    syncStatus.latest_checkpoint_cm &&
+                    syncStatus.latest_checkpoint_fo &&
+                    syncStatus.latest_checkpoint_fo < syncStatus.latest_checkpoint_cm
+                      ? "border-amber-500/50 bg-amber-500/15 text-amber-200"
+                      : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  }`}
+                >
+                  CM {syncStatus.latest_checkpoint_cm ?? "—"} · FO{" "}
+                  {syncStatus.latest_checkpoint_fo ?? "—"} · OPT{" "}
+                  {syncStatus.latest_checkpoint_options ?? "—"}
+                </span>
+              )}
             <span className="tabular-mono text-[10px] text-slate-400">
               Feed:{" "}
               <strong
@@ -1624,7 +1718,7 @@ export function ScreenerDashboard({
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               <button
                 type="button"
-                onClick={handleRunScan}
+                onClick={() => void handleRunScan()}
                 className="rounded-lg bg-[#10B981] px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
               >
                 Run {activeStrategyLabel} Scan
