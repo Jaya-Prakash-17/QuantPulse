@@ -74,6 +74,7 @@ interface ChartInspectorProps {
   selectedSignal: ScreenerSignalRow | null;
   isFeedStale: boolean;
   circuitState: CircuitState | null;
+  totalCapital?: number | null;
   latestTick?: LiveTickItem;
   preservedCount?: number;
   onBackToScreener: () => void;
@@ -106,14 +107,55 @@ function ParamStatusPill({ ok, label }: { ok: boolean | null; label: string }) {
   );
 }
 
+const INTRADAY_INTERVALS = new Set<ChartInterval>(["15m", "1H"]);
+
 function toIstIsoDate(candle: ChartCandlePoint): string {
   if (candle.trigger_date_ist && /^\d{4}-\d{2}-\d{2}$/.test(candle.trigger_date_ist)) {
     return candle.trigger_date_ist;
   }
   const d = new Date(candle.time * 1000);
   const istMs = d.getTime() + 5.5 * 3600 * 1000;
-  const iso = new Date(istMs).toISOString();
-  return iso.slice(0, 10);
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+
+function toReplayCutoffKey(candle: ChartCandlePoint, interval: ChartInterval): string {
+  if (!INTRADAY_INTERVALS.has(interval)) {
+    return toIstIsoDate(candle);
+  }
+  const baseMs = candle.bar_close_time_utc
+    ? Date.parse(candle.bar_close_time_utc)
+    : candle.time * 1000;
+  if (!Number.isFinite(baseMs)) {
+    return toIstIsoDate(candle);
+  }
+  const istIso = new Date(baseMs + 5.5 * 3600 * 1000).toISOString().slice(0, 19);
+  return `${istIso}+05:30`;
+}
+
+function parseReplayKeyMs(raw: string): number {
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return Date.parse(`${s}T15:30:00+05:30`);
+  }
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function formatReplayPillTs(raw: string): string {
+  const s = raw.trim();
+  if (s.length >= 16 && s[10] === "T") {
+    return `${s.slice(0, 10)} ${s.slice(11, 16)}`;
+  }
+  return s.slice(0, 10);
+}
+
+function replaySeriesKey(
+  exchange: Exchange,
+  segment: Segment,
+  symbol: string,
+  interval: ChartInterval,
+): string {
+  return `${exchange}:${segment}:${symbol.trim().toUpperCase()}:${interval}`;
 }
 
 export function ChartInspector({
@@ -125,6 +167,7 @@ export function ChartInspector({
   selectedSignal,
   isFeedStale,
   circuitState,
+  totalCapital = null,
   latestTick,
   preservedCount = 0,
   onBackToScreener,
@@ -170,7 +213,10 @@ export function ChartInspector({
   const [replayCutoffTs, setReplayCutoffTs] = useState<string | null>(null);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
-  const replayDatesByPaneRef = useRef<Map<string, string[]>>(new Map());
+  const replayDatesBySeriesRef = useRef<Map<string, string[]>>(new Map());
+  const fullSpineLoadedKeysRef = useRef<Set<string>>(new Set());
+  const symbolInputRef = useRef<HTMLInputElement | null>(null);
+  const [resolvedCapital, setResolvedCapital] = useState<number | null>(totalCapital);
 
   // Cross-TF Drawing Rail state keyed by (exchange, segment, symbol)
   const [activeTool, setActiveTool] = useState<DrawingToolId>("cursor");
@@ -302,22 +348,103 @@ export function ChartInspector({
     [applyDrawingMutation],
   );
 
-  // Replay stepping helpers (uses actual loaded trading dates of active pane)
+  useEffect(() => {
+    if (typeof totalCapital === "number" && totalCapital > 0) {
+      setResolvedCapital(totalCapital);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchRiskState({
+        strategyKey: selectedSignal?.strategy_key ?? strategyKey,
+        styleProfile,
+      })
+      .then((res) => {
+        if (
+          !cancelled &&
+          typeof res.state?.total_capital === "number" &&
+          res.state.total_capital > 0
+        ) {
+          setResolvedCapital(res.state.total_capital);
+        }
+      })
+      .catch(() => {
+        // Keep existing or fallback capital when risk endpoint is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, totalCapital, selectedSignal?.strategy_key, strategyKey, styleProfile]);
+
+  // Replay spine fetcher: guarantees stepping works immediately after 1D->1W or 1->3V switches
+  useEffect(() => {
+    if (!replayCutoffTs) return;
+    const key = replaySeriesKey(exchange, segment, activePane.symbol, activePane.interval);
+    if (fullSpineLoadedKeysRef.current.has(key)) return;
+    const controller = new AbortController();
+    api
+      .fetchChartSeries(
+        {
+          exchange,
+          segment,
+          interval: activePane.interval,
+          symbol: activePane.symbol,
+          limit: 1000,
+        },
+        controller.signal,
+      )
+      .then((res) => {
+        if (controller.signal.aborted || res.candles.length === 0) return;
+        const timeline = Array.from(
+          new Set(res.candles.map((c) => toReplayCutoffKey(c, activePane.interval))),
+        ).sort((a, b) => parseReplayKeyMs(a) - parseReplayKeyMs(b));
+        replayDatesBySeriesRef.current.set(key, timeline);
+        fullSpineLoadedKeysRef.current.add(key);
+      })
+      .catch(() => {
+        // Ignore abort / transient spine errors; loaded pane candles still provide fallback dates
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [api, exchange, segment, activePane.symbol, activePane.interval, replayCutoffTs]);
+
+  // Replay stepping helpers (keyed by exchange/segment/symbol/interval)
   const stepReplay = useCallback(
     (delta: -1 | 1) => {
-      const dates = replayDatesByPaneRef.current.get(activePane.id) ?? [];
+      const key = replaySeriesKey(exchange, segment, activePane.symbol, activePane.interval);
+      const dates = replayDatesBySeriesRef.current.get(key) ?? [];
       if (dates.length === 0) return;
-      const curIso = replayCutoffTs ? replayCutoffTs.slice(0, 10) : dates[dates.length - 1];
-      let idx = dates.findIndex((d) => d >= curIso);
-      if (idx < 0) idx = dates.length - 1;
-      const nextIdx = Math.max(0, Math.min(dates.length - 1, idx + delta));
-      const nextDate = dates[nextIdx];
-      setReplayCutoffTs(nextDate);
+      const curMs = replayCutoffTs
+        ? parseReplayKeyMs(replayCutoffTs)
+        : parseReplayKeyMs(dates[dates.length - 1]);
+      let exactIdx = -1;
+      let nextGreaterIdx = -1;
+      let lastPriorIdx = -1;
+      for (let i = 0; i < dates.length; i += 1) {
+        const ms = parseReplayKeyMs(dates[i]);
+        if (Math.abs(ms - curMs) < 1000) {
+          exactIdx = i;
+          break;
+        }
+        if (ms < curMs) lastPriorIdx = i;
+        if (nextGreaterIdx === -1 && ms > curMs) nextGreaterIdx = i;
+      }
+      let nextIdx: number;
+      if (exactIdx >= 0) {
+        nextIdx = Math.max(0, Math.min(dates.length - 1, exactIdx + delta));
+      } else if (delta > 0) {
+        nextIdx = nextGreaterIdx >= 0 ? nextGreaterIdx : dates.length - 1;
+      } else {
+        nextIdx = lastPriorIdx >= 0 ? lastPriorIdx : 0;
+      }
+      const nextCutoff = dates[nextIdx];
+      setReplayCutoffTs(nextCutoff);
       if (nextIdx >= dates.length - 1 && delta > 0) {
         setReplayPlaying(false);
       }
     },
-    [activePane.id, replayCutoffTs],
+    [exchange, segment, activePane.symbol, activePane.interval, replayCutoffTs],
   );
 
   // Replay autoplay timer
@@ -334,6 +461,13 @@ export function ChartInspector({
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        symbolInputRef.current?.focus();
+        symbolInputRef.current?.select();
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
         e.preventDefault();
@@ -513,6 +647,12 @@ export function ChartInspector({
             lotSize = 1;
           }
         }
+        const effectiveCapital =
+          typeof resolvedCapital === "number" && resolvedCapital > 0
+            ? resolvedCapital
+            : typeof totalCapital === "number" && totalCapital > 0
+              ? totalCapital
+              : 500000;
         const res = await api.previewPositionSize({
           strategy_key: selectedSignal?.strategy_key ?? "master_mtf_custom",
           symbol: activeSymbol,
@@ -522,14 +662,14 @@ export function ChartInspector({
           entry_price: entry,
           stop_loss: stop,
           lot_size: lotSize,
-          total_capital: 500000,
+          total_capital: effectiveCapital,
         });
         return `${res.total_qty} qty • Cap ${formatInr(res.notional_value)}`;
       } catch (err) {
         return err instanceof ApiError ? err.detail : "Size preview unavailable";
       }
     },
-    [api, activeSymbol, segment, selectedSignal?.strategy_key, styleProfile],
+    [api, activeSymbol, segment, selectedSignal?.strategy_key, styleProfile, resolvedCapital, totalCapital],
   );
 
   const isMultiPane = layout.panes.length > 1;
@@ -642,11 +782,11 @@ export function ChartInspector({
         onToolAutoReset={() => setActiveTool("cursor")}
         onPreviewRrSize={handlePreviewRrSize}
         onSelectReplayCut={(candle) => {
-          const iso = toIstIsoDate(candle);
-          setReplayCutoffTs(iso);
+          const cutoffKey = toReplayCutoffKey(candle, pane.interval);
+          setReplayCutoffTs(cutoffKey);
           setReplayCutMode(false);
           setReplayPlaying(false);
-          showToast(`Replay set to ${iso}`);
+          showToast(`Replay set to ${formatReplayPillTs(cutoffKey)}`);
         }}
         onLocalCrosshairTime={(ts) => {
           if (!syncCrosshair) return;
@@ -661,9 +801,17 @@ export function ChartInspector({
           if (pane.id === activePane.id) {
             setActiveChartData(res);
           }
-          if (!wasReplayFetch && res.candles.length > 0) {
-            const ds = res.candles.map(toIstIsoDate);
-            replayDatesByPaneRef.current.set(pane.id, Array.from(new Set(ds)));
+          if (res.candles.length > 0) {
+            const key = replaySeriesKey(exchange, segment, pane.symbol, pane.interval);
+            const timeline = Array.from(
+              new Set(res.candles.map((c) => toReplayCutoffKey(c, pane.interval))),
+            ).sort((a, b) => parseReplayKeyMs(a) - parseReplayKeyMs(b));
+            if (!wasReplayFetch) {
+              replayDatesBySeriesRef.current.set(key, timeline);
+              fullSpineLoadedKeysRef.current.add(key);
+            } else if (!replayDatesBySeriesRef.current.has(key)) {
+              replayDatesBySeriesRef.current.set(key, timeline);
+            }
           }
         }}
         onRegisterScreenshot={(getter) => {
@@ -721,6 +869,7 @@ export function ChartInspector({
             className="flex items-center gap-1"
           >
             <input
+              ref={symbolInputRef}
               type="text"
               aria-label="Chart symbol"
               value={symbolInput}
@@ -1233,7 +1382,7 @@ export function ChartInspector({
           className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#2962ff]/70 bg-[#0B0F17]/95 px-3.5 py-1.5 text-xs text-slate-100 shadow-2xl backdrop-blur-sm"
         >
           <span className="tabular-mono font-bold text-blue-300">
-            REPLAY • {replayCutoffTs} ({activePane.interval})
+            REPLAY • {formatReplayPillTs(replayCutoffTs)} ({activePane.interval})
           </span>
           <button
             type="button"

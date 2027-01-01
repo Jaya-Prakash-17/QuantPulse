@@ -54,7 +54,11 @@ from backend.app.storage.parquet_store import (
     parquet_path,
     read_candles,
 )
-from backend.app.storage.replay_slicer import parse_as_of_utc, slice_candles_as_of
+from backend.app.storage.replay_slicer import (
+    is_mid_session_as_of,
+    parse_as_of_utc,
+    slice_candles_as_of,
+)
 from backend.app.strategy.gfs_strategy import GFS_DEFAULT_PARAMS, GFS_STRATEGY_KEYS
 from backend.app.strategy.options_suggester import build_trade_suggester
 from backend.app.strategy.price_action import scan_candle_patterns_for_chart
@@ -1597,7 +1601,7 @@ def _load_chart_payload_sync(
     replay_active = as_of is not None and str(as_of).strip() != ""
     tail_n = None if (interval == "1M" or replay_active) else max(int(limit) + 260, 520)
     df = read_candles(exchange, segment, interval, symbol, tail_rows=tail_n)
-    if df.empty and not (replay_active and interval in ("1W", "1M")):
+    if df.empty and not (replay_active and interval in ("1D", "1W", "1M")):
         return {
             "symbol": symbol,
             "interval": interval,
@@ -1615,11 +1619,31 @@ def _load_chart_payload_sync(
         if interval in ("1W", "1M"):
             d_raw = read_candles(exchange, segment, "1D", symbol, tail_rows=None)
             daily_for_htf = d_raw if not d_raw.empty else None
+        intraday_for_partial: pd.DataFrame | None = None
+        if interval in ("1D", "1W", "1M") and is_mid_session_as_of(as_of):
+            cutoff_date, cutoff_utc, _ = parse_as_of_utc(as_of)
+            for intra_iv in ("15m", "1H"):
+                i_raw = read_candles(exchange, segment, intra_iv, symbol, tail_rows=None)
+                if i_raw.empty:
+                    continue
+                i_dates = (
+                    pd.to_datetime(i_raw["bar_open_time"], utc=True)
+                    .dt.tz_convert(_IST)
+                    .dt.date
+                )
+                i_close_col = (
+                    "bar_close_time" if "bar_close_time" in i_raw.columns else "bar_open_time"
+                )
+                i_close_utc = pd.to_datetime(i_raw[i_close_col], utc=True)
+                if ((i_dates == cutoff_date) & (i_close_utc <= cutoff_utc)).any():
+                    intraday_for_partial = i_raw
+                    break
         df, _, _, has_partial_replay_htf = slice_candles_as_of(
             df,
             interval=interval,
             as_of_raw=as_of,
             daily_df=daily_for_htf,
+            intraday_df=intraday_for_partial,
         )
         if df.empty:
             return {

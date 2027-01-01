@@ -93,6 +93,7 @@ export function App({ apiClient }: AppProps) {
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [circuitState, setCircuitState] = useState<CircuitState | null>(null);
   const [lossStreak, setLossStreak] = useState<number>(0);
+  const [accountCapital, setAccountCapital] = useState<number | null>(null);
   const telemetryInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -177,6 +178,12 @@ export function App({ apiClient }: AppProps) {
           if (riskRes.status === "fulfilled") {
             setCircuitState(riskRes.value.state.circuit_state);
             setLossStreak(riskRes.value.state.current_loss_streak);
+            if (
+              typeof riskRes.value.state.total_capital === "number" &&
+              riskRes.value.state.total_capital > 0
+            ) {
+              setAccountCapital(riskRes.value.state.total_capital);
+            }
           }
         })
         .finally(() => {
@@ -297,6 +304,7 @@ export function App({ apiClient }: AppProps) {
           selectedSignal={inspectedSignal}
           isFeedStale={wsState.isFeedStale || !wsState.wsConnected}
           circuitState={circuitState}
+          totalCapital={accountCapital}
           latestTick={wsState.latestTicks[inspectedSymbol]}
           preservedCount={screenerSignals.length}
           onBackToScreener={backToScreener}

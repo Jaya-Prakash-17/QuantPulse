@@ -2,6 +2,10 @@
 
 Tracks revisions to the QuantPulse canonical specification suite (`docs/`), governance rules (`AGENTS.md`, `CLAUDE.md`), and architectural memory (`docs/MEMORY_CONTEXT.md`). Code/implementation changes are logged in [`../CHANGELOG.md`](../CHANGELOG.md).
 
+## [2.0.81] - 2027-01-01
+### Fixed
+- **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Pro Charts Audit Fixes (`feat/charts-mtf-replay-drawings`, off `a76db34`)** — resolved 3 P1 bugs (mid-session `1D`/`1W`/`1M` intraday zero-lookahead slicing + full `1H`/`15m` ISO replay timestamps, `(exchange, segment, symbol, interval)` replay spine fetching across `1->3V` / TF switches, 60fps local drag preview with single `pointerup` Undo commit) and 5 P2 UI/UX bugs (right-axis-only `Auto` pill, `/` symbol-search shortcut, clamped blur-committing inline text input, live account capital in R/R `Size Preview`, `requestAnimationFrame` + equality-guarded range sync). Verified `ruff` clean, `mypy` `2` files clean, `pytest` replay+lookahead `14/14` (`8.17s`), `tsc` `0`, `vitest` `48/48` (`12/12`), `vite build` `602ms`.
+
 ## [2.0.80] - 2027-01-01
 ### Added & Changed
 - **[Antigravity]** `docs/SESSION_STATE.md`: Logged **Pro Charts Upgrade (`feat/charts-mtf-replay-drawings`, off `5db2f20`)** — zero-lookahead MTF `as_of` replay slicer (`backend/app/storage/replay_slicer.py` + `GET /api/v1/charts/...` + `test_chart_mtf_replay.py`), `1`/`2V`/`3V`/`3L`/`4G` multi-chart layouts + granular sync (`qp_chart_layout_v1`), cross-TF drawings + Magnet + Undo/Redo (`qp_chart_drawings_v1`), `LengthStepper`, `>|` / `Auto` / PNG export, `onRegisterScreenshotRef` stabilization, and 8 new frontend tests (`ProChartsUpgrade.test.tsx`, `ChartReplayFlow.test.tsx`). Zero strategy/backtest parity edits. Verified `ruff` clean, `mypy` `2` files clean, `pytest` `413/413` (`50.40s`), `tsc` `0`, `vitest` `44/44` (`11/11`), `vite build` `601ms`.

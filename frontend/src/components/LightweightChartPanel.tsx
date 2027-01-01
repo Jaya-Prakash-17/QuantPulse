@@ -283,12 +283,25 @@ export function LightweightChartPanel({
   const candlesListRef = useRef<ChartCandlePoint[]>([]);
   const isApplyingSyncCrosshairRef = useRef(false);
   const isApplyingSyncRangeRef = useRef(false);
+  const lastAppliedRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const syncRangeRafRef = useRef<number | null>(null);
   const onLocalCrosshairRef = useRef(onLocalCrosshairTime);
   const onLocalRangeRef = useRef(onLocalVisibleRange);
   const onRegisterScreenshotRef = useRef(onRegisterScreenshot);
+  const drawingsRef = useRef(drawings);
+  const magnetEnabledRef = useRef(magnetEnabled);
+  const onSelectDrawingRef = useRef(onSelectDrawing);
+  const onUpdateDrawingRef = useRef(onUpdateDrawing);
+  const textCommittedRef = useRef(false);
+  const textEscapedRef = useRef(false);
+  const isPriceAxisDragRef = useRef(false);
   onLocalCrosshairRef.current = onLocalCrosshairTime;
   onLocalRangeRef.current = onLocalVisibleRange;
   onRegisterScreenshotRef.current = onRegisterScreenshot;
+  drawingsRef.current = drawings;
+  magnetEnabledRef.current = magnetEnabled;
+  onSelectDrawingRef.current = onSelectDrawing;
+  onUpdateDrawingRef.current = onUpdateDrawing;
 
   const [canvasUnavailable, setCanvasUnavailable] = useState(false);
   const [hoveredCandle, setHoveredCandle] = useState<ChartCandlePoint | null>(null);
@@ -301,6 +314,7 @@ export function LightweightChartPanel({
   const [textInput, setTextInput] = useState<{
     x: number;
     y: number;
+    containerWidth: number;
     anchor: { time: number; price: number };
     value: string;
   } | null>(null);
@@ -308,6 +322,8 @@ export function LightweightChartPanel({
   const dragRef = useRef<{
     drawing: ChartDrawingRecord;
     handleIndex: number;
+    preview: ChartDrawingRecord;
+    moved: boolean;
   } | null>(null);
 
   const hasCandles = candles.length > 0;
@@ -619,7 +635,15 @@ export function LightweightChartPanel({
         try {
           const vis = chart.timeScale().getVisibleRange();
           if (vis && typeof vis.from === "number" && typeof vis.to === "number") {
-            onLocalRangeRef.current?.(vis.from, vis.to);
+            const last = lastAppliedRangeRef.current;
+            if (
+              !last ||
+              Math.abs(last.from - vis.from) > 1e-6 ||
+              Math.abs(last.to - vis.to) > 1e-6
+            ) {
+              lastAppliedRangeRef.current = { from: vis.from, to: vis.to };
+              onLocalRangeRef.current?.(vis.from, vis.to);
+            }
           }
         } catch {
           // Ignore transient range conversion errors during data reload
@@ -693,11 +717,27 @@ export function LightweightChartPanel({
     }
   }, [syncedCrosshairTime, candles, candleMap]);
 
-  // Cross-box synced visible date range (loop-proof with isApplyingSyncRangeRef)
+  // Cross-box synced visible date range (loop-proof with rAF guard + equality check)
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !syncedVisibleRange || candles.length === 0) return;
+    const last = lastAppliedRangeRef.current;
+    if (
+      last &&
+      Math.abs(last.from - syncedVisibleRange.from) <= 1e-6 &&
+      Math.abs(last.to - syncedVisibleRange.to) <= 1e-6
+    ) {
+      return;
+    }
+    if (syncRangeRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(syncRangeRafRef.current);
+      syncRangeRafRef.current = null;
+    }
     isApplyingSyncRangeRef.current = true;
+    lastAppliedRangeRef.current = {
+      from: syncedVisibleRange.from,
+      to: syncedVisibleRange.to,
+    };
     try {
       chart.timeScale().setVisibleRange({
         from: syncedVisibleRange.from as UTCTimestamp,
@@ -705,12 +745,87 @@ export function LightweightChartPanel({
       });
     } catch {
       // Ignore out-of-range sync on sparse HTF series
-    } finally {
-      queueMicrotask(() => {
-        isApplyingSyncRangeRef.current = false;
-      });
     }
+    const clearFlag = () => {
+      isApplyingSyncRangeRef.current = false;
+      syncRangeRafRef.current = null;
+    };
+    if (typeof requestAnimationFrame === "function") {
+      syncRangeRafRef.current = requestAnimationFrame(clearFlag);
+    } else {
+      queueMicrotask(clearFlag);
+    }
+    return () => {
+      if (syncRangeRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(syncRangeRafRef.current);
+        syncRangeRafRef.current = null;
+      }
+    };
   }, [syncedVisibleRange, candles.length]);
+
+  // Right price-axis manual scaling detector (never triggers on horizontal wheel zoom)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !hasCandles) return;
+
+    const getRightAxisWidth = (): number => {
+      try {
+        const w = chartRef.current?.priceScale("right").width();
+        return typeof w === "number" && w > 16 ? w : 72;
+      } catch {
+        return 72;
+      }
+    };
+
+    const syncAutoScaleFlag = () => {
+      try {
+        const opts = chartRef.current?.priceScale("right").options();
+        if (opts && opts.autoScale === false) {
+          setIsManualYScale(true);
+        }
+      } catch {
+        // Ignore teardown race
+      }
+    };
+
+    const onAxisDown = (ev: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      if (ev.clientX - rect.left >= rect.width - getRightAxisWidth()) {
+        isPriceAxisDragRef.current = true;
+      }
+    };
+
+    const onAxisMove = () => {
+      if (isPriceAxisDragRef.current) {
+        syncAutoScaleFlag();
+      }
+    };
+
+    const onAxisUp = () => {
+      if (isPriceAxisDragRef.current) {
+        syncAutoScaleFlag();
+        isPriceAxisDragRef.current = false;
+      }
+    };
+
+    const onAxisWheel = (ev: WheelEvent) => {
+      const rect = el.getBoundingClientRect();
+      if (ev.clientX - rect.left >= rect.width - getRightAxisWidth()) {
+        queueMicrotask(syncAutoScaleFlag);
+      }
+    };
+
+    el.addEventListener("pointerdown", onAxisDown, true);
+    window.addEventListener("pointermove", onAxisMove, true);
+    window.addEventListener("pointerup", onAxisUp, true);
+    el.addEventListener("wheel", onAxisWheel, { passive: true });
+    return () => {
+      el.removeEventListener("pointerdown", onAxisDown, true);
+      window.removeEventListener("pointermove", onAxisMove, true);
+      window.removeEventListener("pointerup", onAxisUp, true);
+      el.removeEventListener("wheel", onAxisWheel);
+    };
+  }, [hasCandles]);
 
   // Sync DrawingOverlayPrimitive state (cross-TF anchors + draft + selected handle)
   useEffect(() => {
@@ -723,28 +838,33 @@ export function LightweightChartPanel({
     });
   }, [drawingsVisible, drawings, draftDrawing, selectedDrawingId, candles]);
 
-  // Cursor-mode selection & handle dragging via capture-phase listener so normal chart panning works untouched
+  // Cursor-mode selection & 60fps handle dragging (single Undo commit on pointerup)
   useEffect(() => {
     const el = containerRef.current;
     if (!el || activeTool !== "cursor" || replayCutMode || !drawingsVisible) return;
 
     const onDown = (ev: PointerEvent) => {
-      if (ev.button !== 0 || drawings.length === 0) return;
+      if (ev.button !== 0 || drawingsRef.current.length === 0) return;
       const rect = el.getBoundingClientRect();
       const px = ev.clientX - rect.left;
       const py = ev.clientY - rect.top;
       const hit = drawingPrimRef.current?.hitTestDrawing(px, py) ?? null;
       if (!hit) {
-        onSelectDrawing?.(null);
+        onSelectDrawingRef.current?.(null);
         return;
       }
-      onSelectDrawing?.(hit.id);
+      onSelectDrawingRef.current?.(hit.id);
       if (hit.handleIndex !== null) {
-        const found = drawings.find((d) => d.id === hit.id);
+        const found = drawingsRef.current.find((d) => d.id === hit.id);
         if (found) {
           ev.stopPropagation();
           ev.preventDefault();
-          dragRef.current = { drawing: found, handleIndex: hit.handleIndex };
+          dragRef.current = {
+            drawing: found,
+            handleIndex: hit.handleIndex,
+            preview: found,
+            moved: false,
+          };
         }
       }
     };
@@ -754,7 +874,8 @@ export function LightweightChartPanel({
       if (!drag) return;
       const chart = chartRef.current;
       const series = seriesRef.current?.candles;
-      if (!chart || !series || candlesListRef.current.length === 0) return;
+      const list = candlesListRef.current;
+      if (!chart || !series || list.length === 0) return;
       const rect = el.getBoundingClientRect();
       const x = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
       const y = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
@@ -763,28 +884,48 @@ export function LightweightChartPanel({
       const rawLogical = chart.timeScale().coordinateToLogical(x);
       let candle: ChartCandlePoint | null = null;
       if (rawLogical !== null && Number.isFinite(rawLogical)) {
-        const idx = Math.max(0, Math.min(candlesListRef.current.length - 1, Math.round(rawLogical)));
-        candle = candlesListRef.current[idx] ?? null;
+        const idx = Math.max(0, Math.min(list.length - 1, Math.round(rawLogical)));
+        candle = list[idx] ?? null;
       }
-      const nextTime = candle ? candle.time : candlesListRef.current[candlesListRef.current.length - 1].time;
-      const nextPrice = magnetEnabled ? snapToOhlc(rawPrice, candle) : Math.round(rawPrice * 20) / 20;
+      const nextTime = candle ? candle.time : list[list.length - 1].time;
+      const nextPrice = magnetEnabledRef.current
+        ? snapToOhlc(rawPrice, candle)
+        : Math.round(rawPrice * 20) / 20;
       ev.stopPropagation();
       ev.preventDefault();
+
+      let nextPreview: ChartDrawingRecord;
       if (
         drag.handleIndex === 2 &&
         (drag.drawing.type === "long_pos" || drag.drawing.type === "short_pos")
       ) {
-        onUpdateDrawing?.({ ...drag.drawing, targetPrice: nextPrice });
+        if (drag.preview.targetPrice === nextPrice) return;
+        nextPreview = { ...drag.drawing, targetPrice: nextPrice };
       } else {
+        const curAnchor = drag.preview.anchors[drag.handleIndex];
+        if (curAnchor && curAnchor.time === nextTime && curAnchor.price === nextPrice) return;
         const nextAnchors = drag.drawing.anchors.map((a, idx) =>
           idx === drag.handleIndex ? { time: nextTime, price: nextPrice } : a,
         );
-        onUpdateDrawing?.({ ...drag.drawing, anchors: nextAnchors });
+        nextPreview = { ...drag.drawing, anchors: nextAnchors };
       }
+      drag.preview = nextPreview;
+      drag.moved = true;
+      drawingPrimRef.current?.setOptions({
+        visible: true,
+        drawings: drawingsRef.current.map((d) => (d.id === nextPreview.id ? nextPreview : d)),
+        draft: null,
+        selectedId: nextPreview.id,
+        candles: list,
+      });
     };
 
     const onUp = () => {
+      const drag = dragRef.current;
       dragRef.current = null;
+      if (drag && drag.moved) {
+        onUpdateDrawingRef.current?.(drag.preview);
+      }
     };
 
     el.addEventListener("pointerdown", onDown, true);
@@ -795,7 +936,7 @@ export function LightweightChartPanel({
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
     };
-  }, [activeTool, replayCutMode, drawingsVisible, drawings, magnetEnabled, onSelectDrawing, onUpdateDrawing]);
+  }, [activeTool, replayCutMode, drawingsVisible]);
 
   const rsiPoints = useMemo(
     () =>
@@ -1362,15 +1503,28 @@ export function LightweightChartPanel({
     if (dragRef.current) {
       const pt = resolvePointerAnchor(e.clientX, e.clientY);
       if (!pt) return;
-      const { drawing, handleIndex } = dragRef.current;
-      if (handleIndex === 2 && (drawing.type === "long_pos" || drawing.type === "short_pos")) {
-        onUpdateDrawing?.({ ...drawing, targetPrice: pt.price });
+      const drag = dragRef.current;
+      let nextPreview: ChartDrawingRecord;
+      if (
+        drag.handleIndex === 2 &&
+        (drag.drawing.type === "long_pos" || drag.drawing.type === "short_pos")
+      ) {
+        nextPreview = { ...drag.drawing, targetPrice: pt.price };
       } else {
-        const nextAnchors = drawing.anchors.map((a, idx) =>
-          idx === handleIndex ? { time: pt.time, price: pt.price } : a,
+        const nextAnchors = drag.drawing.anchors.map((a, idx) =>
+          idx === drag.handleIndex ? { time: pt.time, price: pt.price } : a,
         );
-        onUpdateDrawing?.({ ...drawing, anchors: nextAnchors });
+        nextPreview = { ...drag.drawing, anchors: nextAnchors };
       }
+      drag.preview = nextPreview;
+      drag.moved = true;
+      drawingPrimRef.current?.setOptions({
+        visible: true,
+        drawings: drawingsRef.current.map((d) => (d.id === nextPreview.id ? nextPreview : d)),
+        draft: null,
+        selectedId: nextPreview.id,
+        candles: candlesListRef.current,
+      });
       return;
     }
     if (draftDrawing && draftDrawing.anchors.length >= 1) {
@@ -1400,8 +1554,15 @@ export function LightweightChartPanel({
         e.stopPropagation();
         onSelectDrawing?.(hit.id);
         if (hit.handleIndex !== null) {
-          const found = drawings.find((d) => d.id === hit.id);
-          if (found) dragRef.current = { drawing: found, handleIndex: hit.handleIndex };
+          const found = drawingsRef.current.find((d) => d.id === hit.id);
+          if (found) {
+            dragRef.current = {
+              drawing: found,
+              handleIndex: hit.handleIndex,
+              preview: found,
+              moved: false,
+            };
+          }
         }
       } else {
         onSelectDrawing?.(null);
@@ -1424,7 +1585,17 @@ export function LightweightChartPanel({
     }
 
     if (activeTool === "text") {
-      setTextInput({ x: pt.x, y: pt.y, anchor: { time: pt.time, price: pt.price }, value: "" });
+      e.preventDefault();
+      textCommittedRef.current = false;
+      textEscapedRef.current = false;
+      const containerWidth = containerRef.current?.clientWidth || 320;
+      setTextInput({
+        x: pt.x,
+        y: pt.y,
+        containerWidth,
+        anchor: { time: pt.time, price: pt.price },
+        value: "",
+      });
       return;
     }
 
@@ -1455,7 +1626,28 @@ export function LightweightChartPanel({
   };
 
   const handleOverlayPointerUp = () => {
+    const drag = dragRef.current;
     dragRef.current = null;
+    if (drag && drag.moved) {
+      onUpdateDrawingRef.current?.(drag.preview);
+    }
+  };
+
+  const commitInlineText = (draft: NonNullable<typeof textInput>) => {
+    if (textCommittedRef.current || textEscapedRef.current) return;
+    textCommittedRef.current = true;
+    const trimmed = draft.value.trim();
+    setTextInput(null);
+    if (trimmed) {
+      onCommitDrawing?.({
+        id: generateDrawingId("tx"),
+        type: "text",
+        anchors: [draft.anchor],
+        color: DEFAULT_DRAWING_COLOR,
+        text: trimmed,
+      });
+      onToolAutoReset?.();
+    }
   };
 
   const hideOrRemoveIndicator = (id: EditableIndicatorId) => {
@@ -1798,7 +1990,6 @@ export function LightweightChartPanel({
         <div
           className="relative overflow-hidden rounded-b-lg"
           style={{ height, width: "100%" }}
-          onWheel={() => setIsManualYScale(true)}
         >
           <div ref={containerRef} style={{ height, width: "100%" }} />
 
@@ -1837,22 +2028,26 @@ export function LightweightChartPanel({
               placeholder="Type note & Enter…"
               onChange={(e) => setTextInput({ ...textInput, value: e.target.value })}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && textInput.value.trim()) {
-                  onCommitDrawing?.({
-                    id: generateDrawingId("tx"),
-                    type: "text",
-                    anchors: [textInput.anchor],
-                    color: DEFAULT_DRAWING_COLOR,
-                    text: textInput.value.trim(),
-                  });
-                  setTextInput(null);
-                  onToolAutoReset?.();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitInlineText(textInput);
                 } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  textEscapedRef.current = true;
                   setTextInput(null);
                 }
               }}
-              onBlur={() => setTextInput(null)}
-              style={{ left: Math.max(8, textInput.x), top: Math.max(8, textInput.y - 12) }}
+              onBlur={() => {
+                if (textEscapedRef.current) {
+                  setTextInput(null);
+                  return;
+                }
+                commitInlineText(textInput);
+              }}
+              style={{
+                left: Math.max(8, Math.min(Math.max(8, textInput.containerWidth - 188), textInput.x)),
+                top: Math.max(8, Math.min(Math.max(8, height - 36), textInput.y - 12)),
+              }}
               className="absolute z-30 w-44 rounded border border-[#2962ff] bg-[#0E131D] px-2 py-1 text-xs text-white shadow-xl outline-none"
             />
           )}

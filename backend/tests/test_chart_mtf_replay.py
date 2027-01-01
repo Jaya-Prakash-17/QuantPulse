@@ -209,6 +209,132 @@ def test_1h_replay_truncates_strictly_by_close_time() -> None:
     assert max_close <= pd.Timestamp("2024-06-11T07:30:00+00:00")
 
 
+def test_intraday_as_of_never_leaks_afternoon_eod_on_1d_1w_1m() -> None:
+    # Mon-Tue normal; Wed 2024-06-12 EOD has huge afternoon distortion (999/50/950)
+    daily_days = [
+        ("2024-05-31", 100.0, 104.0, 99.0, 103.0, 1000),
+        ("2024-06-10", 105.0, 108.0, 104.0, 107.0, 1200),
+        ("2024-06-11", 107.0, 110.0, 106.0, 109.0, 1300),
+        ("2024-06-12", 109.0, 999.0, 50.0, 950.0, 99999),  # EOD includes afternoon spike!
+    ]
+    d_full = _make_daily_df(daily_days)
+    w_full = resample_1d_to_htf(d_full, "1W")
+    m_full = resample_1d_to_htf(d_full, "1M")
+
+    # Intraday 1H bars for 2024-06-12: morning bar closes 10:15 IST (04:45 UTC),
+    # afternoon bar closes 14:15 IST (08:45 UTC) with the huge spike
+    intra_rows = [
+        {
+            "bar_open_time": pd.Timestamp("2024-06-12T03:45:00+00:00"),  # 09:15 IST
+            "bar_close_time": pd.Timestamp("2024-06-12T04:45:00+00:00"),  # 10:15 IST
+            "open": 109.0,
+            "high": 111.5,
+            "low": 108.5,
+            "close": 111.0,
+            "volume": 400,
+            "oi": pd.NA,
+            "is_closed": True,
+            "source": "NSE_HIST",
+        },
+        {
+            "bar_open_time": pd.Timestamp("2024-06-12T07:45:00+00:00"),  # 13:15 IST
+            "bar_close_time": pd.Timestamp("2024-06-12T08:45:00+00:00"),  # 14:15 IST
+            "open": 111.0,
+            "high": 999.0,
+            "low": 50.0,
+            "close": 950.0,
+            "volume": 99599,
+            "oi": pd.NA,
+            "is_closed": True,
+            "source": "NSE_HIST",
+        },
+    ]
+    intra_df = pd.DataFrame(intra_rows)
+    cutoff_mid = "2024-06-12T10:30:00+05:30"
+
+    # 1D mid-session uses morning intraday bar only — zero afternoon leakage
+    s_1d, _, _, partial_1d = slice_candles_as_of(
+        d_full, interval="1D", as_of_raw=cutoff_mid, intraday_df=intra_df
+    )
+    assert partial_1d is True
+    assert len(s_1d) == 4
+    assert s_1d.iloc[-1]["high"] == 111.5
+    assert s_1d.iloc[-1]["low"] == 108.5
+    assert s_1d.iloc[-1]["close"] == 111.0
+    assert int(s_1d.iloc[-1]["volume"]) == 400
+    assert bool(s_1d.iloc[-1]["is_closed"]) is False
+
+    # 1D mid-session with NO intraday bars drops 2024-06-12 completely (never leaks EOD)
+    s_1d_no_intra, _, _, partial_1d_none = slice_candles_as_of(
+        d_full, interval="1D", as_of_raw=cutoff_mid, intraday_df=None
+    )
+    assert partial_1d_none is False
+    assert len(s_1d_no_intra) == 3
+    assert s_1d_no_intra.iloc[-1]["close"] == 109.0
+
+    # 1W mid-session combines Mon-Tue 1D + Wed morning 1H only
+    s_1w, _, _, partial_1w = slice_candles_as_of(
+        w_full, interval="1W", as_of_raw=cutoff_mid, daily_df=d_full, intraday_df=intra_df
+    )
+    assert partial_1w is True
+    assert len(s_1w) == 2
+    assert s_1w.iloc[-1]["open"] == 105.0
+    assert s_1w.iloc[-1]["high"] == 111.5
+    assert s_1w.iloc[-1]["low"] == 104.0
+    assert s_1w.iloc[-1]["close"] == 111.0
+    assert int(s_1w.iloc[-1]["volume"]) == 2900
+
+    # 1M mid-session combines Mon-Tue 1D + Wed morning 1H only
+    s_1m, _, _, partial_1m = slice_candles_as_of(
+        m_full, interval="1M", as_of_raw=cutoff_mid, daily_df=d_full, intraday_df=intra_df
+    )
+    assert partial_1m is True
+    assert len(s_1m) == 2
+    assert s_1m.iloc[-1]["high"] == 111.5
+    assert s_1m.iloc[-1]["low"] == 104.0
+    assert s_1m.iloc[-1]["close"] == 111.0
+
+    # End-to-end router helper check on 1D & 1W mid-session
+    runtime = MagicMock()
+
+    def _fake_read(
+        ex: str, seg: str, iv: str, sym: str, tail_rows: int | None = None
+    ) -> pd.DataFrame:
+        if iv == "1W":
+            return w_full
+        if iv == "1D":
+            return d_full
+        if iv == "1H":
+            return intra_df
+        return pd.DataFrame()
+
+    with patch("backend.app.routers.screener.read_candles", side_effect=_fake_read):
+        p_1d = _load_chart_payload_sync(
+            exchange="NSE",
+            segment="CASH",
+            interval="1D",
+            symbol="TEST",
+            runtime=runtime,
+            limit=50,
+            as_of=cutoff_mid,
+        )
+        p_1w = _load_chart_payload_sync(
+            exchange="NSE",
+            segment="CASH",
+            interval="1W",
+            symbol="TEST",
+            runtime=runtime,
+            limit=50,
+            as_of=cutoff_mid,
+        )
+    assert p_1d["latest_bar_state"] == "PROVISIONAL"
+    assert p_1d["candles"][-1]["close"] == 111.0
+    assert p_1d["candles"][-1]["high"] == 111.5
+    assert p_1w["latest_bar_state"] == "PROVISIONAL"
+    assert p_1w["candles"][-1]["close"] == 111.0
+    assert p_1w["candles"][-1]["high"] == 111.5
+
+
 def test_chart_endpoint_rejects_invalid_as_of_with_422() -> None:
     app = create_app(
         enable_lockfile=False,
